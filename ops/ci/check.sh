@@ -9,6 +9,8 @@ scripts=(ops/deploy.sh ops/rollback.sh ops/health.sh ops/build-targets.sh ops/pr
   ops/magbot-guest-run ops/magbot-agent-ctl ops/ci/check.sh
   ops/agent-drift.sh ops/gitea-ci/bot-auth.sh ops/gitea-ci/admin-session.sh)
 for f in "${scripts[@]}"; do bash -n "$f"; done
+bash -n ops/video/h3/pi-h3-experiment.sh
+python3 ops/video/h3/test_pi_h3_prepare.py
 python3 ops/gitea-ci/tests/test_cleanup.py
 python3 -m py_compile ops/models/gpu-guard.py ops/idol/worker.py ops/idol/runner.py ops/idol/mesh.py ops/scene/worker.py ops/scene/scene.py ops/scene/rig.py ops/scene/face.py ops/scene/phonemes.py
 # A restart of the Idol worker must leave a running stage alone, and one of

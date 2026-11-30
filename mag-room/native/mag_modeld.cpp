@@ -430,7 +430,9 @@ static int health(int port) {
 struct Bot {
   std::string gpu_runtime, gpu_variant, active_gpu_variant;
   std::string id, label, unit, spec_hash, thinking_control, active_spec_hash;
-  int port = 0, numa = 0, ctx = 0, cpu_weight = 0;
+  int port = 0, numa = 0, ctx = 0, cpu_weight = 0, room_ctx = 0;
+  Val hardware_profiles;
+  std::string hardware_profile, active_hardware_profile, base_spec_hash;
   Artifact model, draft, mmproj; // weights; optional drafter; optional vision projector
 
   std::string state = "unknown", detail;
@@ -444,6 +446,53 @@ struct Bot {
   long long process_us = 0;      // when the unit of the server that is ready became active (monotonic)
   bool restart_pending = false, draft_active = false, mmproj_active = false;
 };
+
+static std::string sha256_hex(const std::string &s);
+
+static bool hardware_id(const std::string &id) {
+  return !id.empty() && id.size() <= 24 &&
+    std::all_of(id.begin(), id.end(), [](unsigned char c) {
+      return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-';
+    });
+}
+
+static bool valid_hardware(const Val &profiles, const std::string &id) {
+  const Val *p = hardware_id(id) ? profiles.find(id) : nullptr;
+  if (!p || !p->isObj()) return false;
+  const Val *ctx = p->find("ctx"), *room = p->find("room_ctx");
+  const Val *devices = p->find("devices"), *label = p->find("label");
+  return ctx && room && ctx->asNum() >= 8192 && ctx->asNum() <= 262144 &&
+         room->asNum() > 0 && room->asNum() < ctx->asNum() &&
+         devices && devices->isArr() && devices->size() >= 1 && devices->size() <= 3 &&
+         label && !label->asStr().empty();
+}
+
+static std::string hardware_path(const std::string &bot) {
+  return g_state_dir + "/" + bot + ".hardware";
+}
+
+static std::string selected_hardware(const Val &spec, const std::string &bot) {
+  const auto *profiles = spec.find("hardware_profiles");
+  const auto *def = spec.find("default_hardware_profile");
+  if (!profiles || !profiles->isObj() || !def) return "";
+  const auto path = hardware_path(bot);
+  const auto id = access(path.c_str(), F_OK) == 0 ? trim(read_file(path, 64)) : def->asStr();
+  return valid_hardware(*profiles, id) ? id : "";
+}
+
+static std::string hardware_hash(const std::string &base, const std::string &id) {
+  return id.empty() ? base : sha256_hex(base + "\n" + id);
+}
+
+static bool configure_hardware(Bot &b, const std::string &id) {
+  if (!valid_hardware(b.hardware_profiles, id)) return false;
+  b.hardware_profile = id;
+  const Val &profile = *b.hardware_profiles.find(id);
+  b.ctx = (int)profile.find("ctx")->asNum();
+  b.room_ctx = (int)profile.find("room_ctx")->asNum();
+  b.spec_hash = hardware_hash(b.base_spec_hash, id);
+  return true;
+}
 
 static bool flag(const std::string &bot, const char *name) {
   return access((g_state_dir + "/" + bot + "." + name).c_str(), F_OK) == 0;
@@ -552,6 +601,28 @@ static void update_cpu_weight(Bot &b) {
 
 static void apply_control(Bot &b, const std::string &verb) {
   logf(b.id + ": control " + verb);
+  if (verb.rfind("hw:", 0) == 0) {
+    const std::string id = verb.substr(3);
+    if (b.gpu_variant != "maya-glm53" || !valid_hardware(b.hardware_profiles, id)) {
+      logf(b.id + ": rejected hardware profile " + id);
+      return;
+    }
+    if (id == b.hardware_profile) return;
+    if (!write_atomic(hardware_path(b.id), id + "\n") || !configure_hardware(b, id)) {
+      logf(b.id + ": could not persist hardware profile");
+      return;
+    }
+    b.ever_ready = false;
+    b.started_once = false;
+    // The existing systemd job performs the stop before the new guarded
+    // process starts. A deliberately switched-off bot remains off.
+    if (!flag(b.id, "stopped")) {
+      thaw_if_frozen(b.unit);
+      systemctl("reset-failed", b.unit);
+      systemctl("restart", b.unit);
+    }
+    return;
+  }
   if (verb == "stop") {
     set_flag(b.id, "stopped", true);
     thaw_if_frozen(b.unit);
@@ -588,7 +659,8 @@ static void read_control(std::map<std::string, Bot> &bots) {
     if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && read(fd, buf, sizeof buf - 1) > 0) verb = trim(buf);
     close(fd);
     unlink(path.c_str());
-    for (const char *ok : {"start", "stop", "restart", "freeze", "thaw"})
+    if (verb.rfind("hw:", 0) == 0) apply_control(kv.second, verb);
+    else for (const char *ok : {"start", "stop", "restart", "freeze", "thaw"})
       if (verb == ok) apply_control(kv.second, verb);
   }
 }
@@ -613,6 +685,7 @@ static void step(Bot &b) {
   b.restart_pending = false;
   b.active_spec_hash.clear();
   b.active_gpu_variant.clear();
+  b.active_hardware_profile.clear();
 
   // Resume a download nobody is working on: one file at a time, only when
   // no process has it open (a second writer would corrupt it), and the
@@ -652,7 +725,14 @@ static void step(Bot &b) {
     if (spec.size() > 64 && spec[64] == ' ') {
       b.active_spec_hash = spec.substr(0,64);
       if (spec.find(" runtime=gfx906-dev-v2") != std::string::npos) b.active_gpu_variant = "gfx906-dev-v2";
-      else b.active_gpu_variant = "upstream";
+      else if (spec.find(" runtime=maya-glm53") != std::string::npos) {
+        b.active_gpu_variant = "maya-glm53";
+        const auto hw = spec.find(" hw=");
+        if (hw != std::string::npos) {
+          const auto id = trim(spec.substr(hw + 4));
+          if (valid_hardware(b.hardware_profiles, id)) b.active_hardware_profile = id;
+        }
+      } else b.active_gpu_variant = "upstream";
     }
     if (u.sub == "auto-restart") {
       // Change the next launch only while systemd is waiting after an actual
@@ -710,9 +790,14 @@ static void step(Bot &b) {
     return;
   }
   if (flag(b.id, "stopped")) { b.state = "stopped"; return; }
+  if (b.gpu_variant == "maya-glm53" && b.hardware_profile.empty()) {
+    b.state = "failed";
+    b.detail = "Kein gültiges Hardwareprofil gewählt";
+    return;
+  }
   if (!b.gpu_runtime.empty() && access(b.gpu_runtime.c_str(), X_OK) != 0) {
     b.state = "waiting_runtime";
-    b.detail = "llama.cpp für gfx906 fehlt oder wird gebaut";
+    b.detail = b.gpu_variant == "maya-glm53" ? "Maya gfx906 fehlt oder wird gebaut" : "llama.cpp für gfx906 fehlt oder wird gebaut";
     return;
   }
   // Give a provisioned local projector time to get its stamp on first start.
@@ -822,9 +907,19 @@ static void write_status(const std::map<std::string, Bot> &bots) {
     if (!b.gpu_runtime.empty()) v["gpu"] = "MI50";
     else v["numa"] = b.numa;
     v["ctx"] = b.ctx;
+    if (b.gpu_variant == "maya-glm53") {
+      v["hardware_profiles"] = b.hardware_profiles;
+      v["hardware_profile"] = b.hardware_profile;
+      v["hardware_active"] = b.active_hardware_profile;
+      v["backend"] = "maya-glm53";
+      v["slot_persistence"] = false;
+      const Val *active = b.hardware_profiles.find(b.active_hardware_profile);
+      v["room_ctx"] = active && active->find("room_ctx") ? active->find("room_ctx")->asNum() : (double)b.room_ctx;
+      if (active && active->find("ctx")) v["ctx"] = active->find("ctx")->asNum();
+    }
     v["spec_hash"] = b.active_spec_hash.empty() ? b.spec_hash : b.active_spec_hash; // active launch identity for prefix restore
     const std::string slot_variant = b.active_gpu_variant.empty() ? b.gpu_variant : b.active_gpu_variant;
-    v["slot_dir"] = g_state_dir + "/slots/" + b.id + (slot_variant == "gfx906-dev-v2" ? "/gfx906-dev-v2" : "");
+    v["slot_dir"] = g_state_dir + "/slots/" + b.id + (slot_variant == "gfx906-dev-v2" ? "/gfx906-dev-v2" : slot_variant == "maya-glm53" ? "/maya-glm53" : "");
     v["detail"] = b.detail;
     v["model"] = artifact_json(b.model);
     if (b.draft.configured) {
@@ -910,10 +1005,20 @@ int main(int argc, char **argv) {
     return sha256_hex(mj::dump(launch) + "\n" + rev + "\n" +
                       (gpu && gpu->asStr() == "mi50" ? gpu_launcher : launcher));
   };
+  if (args.size() == 2 && args[0] == "hardware-profile") {
+    const Val *bot = list ? list->find(args[1]) : nullptr;
+    if (!bot) return 78;
+    const auto id = selected_hardware(*bot, args[1]);
+    if (id.empty()) return 78;
+    std::cout << id << "\n";
+    return 0;
+  }
   if (!args.empty() && args[0] == "spec-hash") {
     const Val *bot = args.size() == 2 && list ? list->find(args[1]) : nullptr;
     if (!bot) return usage();
-    std::cout << spec_hash(*bot) << "\n";
+    const auto hw = selected_hardware(*bot, args[1]);
+    if (bot->find("hardware_profiles") && hw.empty()) return 78;
+    std::cout << hardware_hash(spec_hash(*bot), hw) << "\n";
     return 0;
   }
   if (args.size() == 2 && args[0] == "model-path") {
@@ -945,6 +1050,13 @@ int main(int argc, char **argv) {
           b.gpu_runtime += "/36e84ddb7e5792af6994ee79e12452ba4c918e63/hip-gfx906-dev-v2/bin/llama-server";
         else if (b.gpu_variant == "upstream")
           b.gpu_runtime += "/" + rev + "/hip-gfx906/bin/llama-server";
+        else if (b.gpu_variant == "maya-glm53") {
+          const Val *maya = kv.second.find("maya");
+          const Val *dir = maya ? maya->find("runtime") : nullptr;
+          b.gpu_runtime = dir && !dir->asStr().empty() ? dir->asStr() + "/build/maya" : "/nonexistent/maya";
+          if (const Val *hw = kv.second.find("hardware_profiles"); hw && hw->isObj())
+            b.hardware_profiles = *hw;
+        }
         else {
           std::cerr << "mag-modeld: unknown GPU runtime variant for " << b.id << "\n";
           return 78;
@@ -956,7 +1068,10 @@ int main(int argc, char **argv) {
       b.model = artifact_from(kv.second.find("model"), "model");
       b.draft = artifact_from(kv.second.find("draft"), "draft");
       b.mmproj = artifact_from(kv.second.find("mmproj"), "mmproj");
-      b.spec_hash = spec_hash(kv.second);
+      b.base_spec_hash = spec_hash(kv.second);
+      b.spec_hash = b.base_spec_hash;
+      if (b.gpu_variant == "maya-glm53")
+        configure_hardware(b, selected_hardware(kv.second, b.id));
       if (!b.model.configured || b.port <= 0) {
         std::cerr << "mag-modeld: bot " << b.id << " lacks model.path/port\n";
         return 78;

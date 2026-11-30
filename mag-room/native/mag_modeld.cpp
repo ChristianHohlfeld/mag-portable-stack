@@ -461,7 +461,7 @@ static bool valid_hardware(const Val &profiles, const std::string &id) {
   if (!p || !p->isObj()) return false;
   const Val *ctx = p->find("ctx"), *room = p->find("room_ctx");
   const Val *devices = p->find("devices"), *label = p->find("label");
-  return ctx && room && ctx->asNum() >= 8192 && ctx->asNum() <= 262144 &&
+  return ctx && room && ctx->asNum() >= 8192 && ctx->asNum() <= 524288 &&
          room->asNum() > 0 && room->asNum() < ctx->asNum() &&
          devices && devices->isArr() && devices->size() >= 1 && devices->size() <= 3 &&
          label && !label->asStr().empty();

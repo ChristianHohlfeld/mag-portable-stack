@@ -334,6 +334,7 @@
               devices: p => p.devices.length + '× MI50 · ' + p.devices.join(', '),
               host_policy: p => p.host_policy === 'local' ? 'GPU-NUMA lokal' : 'Beide NUMA-Knoten · Interleave',
               ctx: p => (p.ctx / 1024) + 'K',
+              cpu_lane: p => p.cpu_lane === 'auto' ? 'Auto' : String(p.cpu_lane),
               mtp: p => p.mtp ? 'Ein' : 'Aus'
             };
             const field = (k, title, hint) => {
@@ -370,7 +371,8 @@
               field('devices', 'Grafikkarten', 'Physische PCIe-Geräte'),
               field('host_policy', 'CPU / RAM', 'Lokale Bindung oder beide Speichercontroller'),
               field('ctx', 'Kontextfenster', 'Kapazität, nicht aktuell belegte Tokens'),
-              field('mtp', 'MTP', 'Geprüfte spekulative Decodierung; kein Turbo-Routing'),
+              field('cpu_lane', 'CPU-Experten-Threads', 'Auto oder feste Lane-Anzahl; 0 deaktiviert die CPU-Lane'),
+              field('mtp', 'MTP', 'Spekulative Decodierung anfordern; kein Turbo-Routing'),
               el('p', { class: 'fine', text: chosen.label + ' · Wechsel benötigt einen Modellneustart.' }),
               apply));
           }

@@ -289,6 +289,12 @@ def launch(a):
     runtime = Path(cfg["runtime"])
     runtime_check(runtime)
     pack = validate_manifest(cfg)
+    first = pack.parent / NAMES[0]
+    stamp = Path(conf["state_dir"]) / (a.bot + ".model.ok")
+    words = stamp.read_text().split(maxsplit=3)
+    require(len(words) == 4 and words[0] == str(SIZES[0])
+            and words[1] == str(int(first.stat().st_mtime)) and words[2] == HASHES[0]
+            and words[3].strip() == str(first), "Modeld verification stamp missing or stale")
     all_bdfs = cfg["devices"]
     require(len(all_bdfs) == 3, "Wrong physical GPU inventory")
     # Recompute the allowlist; never run unrecognised settings.

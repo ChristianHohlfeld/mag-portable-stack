@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# Explicit build only; no deploy hook, sudo, ROCm changes or downloads of weights.
+set -euo pipefail
+ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
+source "$ROOT/ops/host.sh"
+[[ $(id -un) == "$MAG_OWNER" && $# == 0 ]] || exit 78
+REV=38f1b77fdf4230abe6cffd8d6ea2a4b59ec01dda
+GGML=3cf03257f219afbe7334045ff7c6a06ac68c627d
+ROCM=$(readlink -f "$MAG_IDOL_BASE/rocm-6.3.4/current")
+[[ -x $ROCM/lib/llvm/bin/clang++ ]] || { echo "Existing MAG ROCm 6.3.4 missing" >&2; exit 78; }
+DIR=$(mag_render "$ROOT/ops/models/models.json" | jq -r '.runtime.dir')
+[[ $DIR == "$MAG_OWNER_HOME"/* ]] || exit 78
+OUT="$DIR/$REV/maya-gfx906"
+mkdir -p "$OUT"
+exec 9>"$OUT/.build.lock"
+flock 9
+[[ ! -e $OUT/ready ]] || { echo "Pinned Maya already built; do not overwrite a running runtime"; exit 0; }
+# A failed build stays isolated and can be retried. Never modify production llama.cpp.
+checkout() {
+  local url=$1 rev=$2 dir=$3
+  if [[ ! -d $dir/.git ]]; then
+    git init -q "$dir"
+    git -C "$dir" remote add origin "$url"
+    git -C "$dir" fetch --depth=1 origin "$rev"
+    git -C "$dir" checkout --detach FETCH_HEAD
+  fi
+  [[ $(git -C "$dir" rev-parse HEAD) == "$rev" ]] || exit 78
+  git -C "$dir" diff --quiet && git -C "$dir" diff --cached --quiet || exit 78
+}
+checkout https://github.com/mw00/project-maya.git "$REV" "$OUT/src"
+checkout https://github.com/ggml-org/llama.cpp.git "$GGML" "$OUT/ggml"
+export ROCM_PATH="$ROCM" HIP_PATH="$ROCM" PATH="$ROCM/bin:$PATH"
+# On Broadwell, native CPU selection includes AVX2, not AVX-512.
+cmake -S "$OUT/src" -B "$OUT/build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DMAYA_ENABLE_HIP=ON -DMAYA_ENABLE_CUDA=OFF -DMAYA_PREFILL_MMQ=ON \
+  -DMAYA_NATIVE_EXPERTS=ON -DMAYA_GGML_DIR="$OUT/ggml" -DMAYA_BUILD_TESTS=OFF \
+  -DCMAKE_HIP_ARCHITECTURES=gfx906 -DCMAKE_HIP_COMPILER="$ROCM/lib/llvm/bin/clang++" \
+  -DCMAKE_PREFIX_PATH="$ROCM;$ROCM/lib/cmake" -DCMAKE_BUILD_RPATH="$ROCM/lib"
+cmake --build "$OUT/build" --target maya -j "${MAG_BUILD_JOBS:-8}"
+"$ROCM/lib/llvm/bin/clang++" -x hip --offload-arch=gfx906 --rocm-path="$ROCM" -O2 -std=c++17 \
+  "$ROOT/ops/models/mi50-peer-test.hip.cpp" -L"$ROCM/lib" -lamdhip64 -Wl,-rpath,"$ROCM/lib" -o "$OUT/peer-test"
+"$ROCM/lib/llvm/bin/clang++" --rocm-path="$ROCM" -O2 -std=c++17 \
+  "$ROOT/ops/models/mi50-hip-inventory.cpp" -L"$ROCM/lib" -lamdhip64 -Wl,-rpath,"$ROCM/lib" -o "$OUT/hip-inventory"
+# Do not install unreviewed Python packages automatically. A dedicated venv
+# must be provisioned by the operator; never use Idol's Python environment.
+printf '%s\n' "$ROCM" > "$OUT/rocm-path"
+printf '%s\n' "$REV" > "$OUT/ready"
+echo "Maya gfx906 candidate built at $OUT (NOT deployed). HIP/model parity and API acceptance still required."

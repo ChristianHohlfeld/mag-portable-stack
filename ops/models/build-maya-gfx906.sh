@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # Explicit build only; no deploy hook, sudo, ROCm changes or downloads of weights.
 set -euo pipefail
+if [[ -z ${MAG_BUILD_PINNED:-} ]] && taskset -c "${MAG_BUILD_CPUS:-28-55}" true 2>/dev/null; then
+  MAG_BUILD_PINNED=1 exec taskset -c "${MAG_BUILD_CPUS:-28-55}" nice -n 19 bash "$0" "$@"
+fi
 ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
 source "$ROOT/ops/host.sh"
 [[ $(id -un) == "$MAG_OWNER" && $# == 0 ]] || exit 78
@@ -39,7 +42,7 @@ cmake -S "$OUT/src" -B "$OUT/build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
 cmake --build "$OUT/build" --target maya -j "${MAG_BUILD_JOBS:-8}"
 "$ROCM/lib/llvm/bin/clang++" -x hip --offload-arch=gfx906 --rocm-path="$ROCM" -O2 -std=c++17 \
   "$ROOT/ops/models/mi50-peer-test.hip.cpp" -L"$ROCM/lib" -lamdhip64 -Wl,-rpath,"$ROCM/lib" -o "$OUT/peer-test"
-"$ROCM/lib/llvm/bin/clang++" --rocm-path="$ROCM" -O2 -std=c++17 \
+"$ROCM/lib/llvm/bin/clang++" --rocm-path="$ROCM" -I"$ROCM/include" -O2 -std=c++17 \
   "$ROOT/ops/models/mi50-hip-inventory.cpp" -L"$ROCM/lib" -lamdhip64 -Wl,-rpath,"$ROCM/lib" -o "$OUT/hip-inventory"
 # Do not install unreviewed Python packages automatically. A dedicated venv
 # must be provisioned by the operator; never use Idol's Python environment.

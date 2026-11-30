@@ -125,15 +125,19 @@ def profiles(bdfs):
     for mask in range(1, 8):
         devices = [b for i, b in enumerate(bdfs) if mask & (1 << i)]
         for policy in ("interleave", "local"):
-            for ctx in (8192, 32768, 131072, 262144):
+            for ctx in (8192, 32768, 131072, 262144, 524288):
+                if ctx == 524288 and len(devices) != 3:
+                    continue
                 # Single-card long contexts leave too little room for weights and prefill.
                 if len(devices) == 1 and ctx > 32768:
                     continue
                 for mtp in (False, True):
-                    key = f"g{mask}-{policy[0]}-{ctx//1024}-{'m' if mtp else 'n'}"
-                    result[key] = {"devices": devices, "host_policy": policy, "ctx": ctx,
-                                   "room_ctx": ctx - min(8192, ctx // 4), "mtp": mtp,
-                                   "label": f"{len(devices)}× MI50 · {','.join(str(i+1) for i in range(3) if mask & (1<<i))} · {policy} · {ctx//1024}K · MTP {'on' if mtp else 'off'}"}
+                    base = f"g{mask}-{policy[0]}-{ctx//1024}-{'m' if mtp else 'n'}"
+                    for lane in (("auto", 0, 8, 14) if policy == "local" else ("auto", 0, 8, 14, 28)):
+                        key = base if lane == "auto" else f"{base}-c{lane}"
+                        result[key] = {"devices": devices, "host_policy": policy, "ctx": ctx,
+                                       "room_ctx": ctx - min(8192, ctx // 4), "mtp": mtp, "cpu_lane": lane,
+                                       "label": f"{len(devices)}× MI50 · {','.join(str(i+1) for i in range(3) if mask & (1<<i))} · {policy} · {ctx//1024}K · CPU {lane} · MTP {'on' if mtp else 'off'}"}
     return result
 
 
@@ -279,6 +283,8 @@ def hardware_command(profile, spec, node):
         require(profile["host_policy"] == "interleave", "Unknown memory policy")
         memory = "--interleave=all"
     require(cpus, "No allowed CPUs for selected hardware policy")
+    require(profile["cpu_lane"] == "auto" or profile["cpu_lane"] <= len(cpus),
+            "Requested CPU expert lanes exceed allowed CPUs")
     return ["numactl", "--physcpubind=" + ",".join(map(str, sorted(cpus))), memory]
 
 
@@ -330,6 +336,8 @@ def launch(a):
                 "MAYA_GLM_CPU_CAL": str(work / "cpu-cal.txt"),
                 "MAYA_WEB_UI": "0", "MAYA_UPDATE_CHECK": "0", "MAYA_PAR_MAX": "1",
                 "MAYA_GLM_NO_MTP": "0" if p["mtp"] else "1"})
+    if p["cpu_lane"] != "auto":
+        env["MAYA_GLM_CPU_LANE"] = str(p["cpu_lane"])
     if p["mtp"] and len(p["devices"]) == 1:
         env["MAYA_GLM_MTP_DECODE"] = "1"
     if not p["mtp"]:

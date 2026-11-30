@@ -4,7 +4,7 @@
 
 Target: Intel S2600CWR, dual Xeon E5-2680 v4 (AVX2), 512 GiB DDR4, three MI50 32 GiB on one PCIe Gen3 NUMA node. The GPU node is discovered, not assumed to be NUMA0. Host memory for a large model may span both sockets; GPU placement and CPU memory policy are separate decisions. Do not bind a >256 GiB hybrid allocation to one socket. Keep existing production models and runtime unchanged.
 
-This PR implements PCI topology and all-pairs peer correctness preflight, not a production three-GPU server. The existing run-mi50.sh remains limited to one/two GPUs and full offload. Do not extend its ordinal regex or add unsupported split flags to circumvent that limit. The current modeld local_dir selection rejects multiple GGUF files; a sharded/full-model backend must validate the entire manifest instead.
+This draft implements the PCI topology and peer correctness gate plus an explicit opt-in Maya GLM-5.3 Full backend and hardware controls in the existing bot frontend. The normal single/dual MI50 llama.cpp paths and committed models.json remain unchanged. No deployment, runtime upgrade, model replacement or model download happens automatically. The candidate is not host-qualified.
 
 ## Hardware gate
 
@@ -41,16 +41,47 @@ Sources:
 
 The published MI50 source-build parity work used ROCm 7.2.0 and four MI50 on dual EPYC, with Flash models. The full-model long-context results were on NVIDIA V100S. Neither validates three MI50 on MAG's ROCm 6.3.4, and AMD KV streaming remains unqualified. Inkling 2 Small is a secondary candidate only after its gfx906 multi-GPU route is verified; the release's two-GPU Inkling improvement specifically describes NVIDIA.
 
-## Build and integration gates (not implemented by this preflight PR)
+## Build and explicit provisioning
 
-1. Fetch the exact source commit into an isolated user-owned checkout. Inspect that revision's build options and dependency pins. Build HIP gfx906 only against a compatible, explicitly approved ROCm; do not run the upstream auto-setup or change MAG's existing ROCm 6.3.4/Idol stack. If incompatible, stop with the specific compiler/library error. A new ROCm runtime or shared upgrade is a separate reviewed change. Do not claim a successful build from a source inspection.
-2. Run the upstream gfx906 parity suite on each selected card. Prove mapping from physical BDFs to runtime logical ordinals, not presumed [0,1,2]. Test selected-device isolation and P2P on/off (if upstream supports an explicit switch). Verify identical-reference logits or deterministic decode within appropriate tolerances; no silent data corruption.
-3. Build a separate opt-in backend adapter rather than grafting Maya flags onto llama-server. The adapter must keep MAG's model supervisor, shared GPU lock, process group termination, Idol priority, model status, cancellation, API/reasoning/tool-call semantics and rollback. Validate loopback-only binding, health/readiness and streaming; no standalone dashboard or public API exposure by default. Keep slot/cache formats separate; never claim compatibility with llama.cpp slot snapshots. Existing bots, CPU affinity, and deployment defaults remain unchanged until explicitly switched.
-4. Benchmark one, two, then three MI50 on the same NUMA node; compare local vs both-socket CPU/host-memory policy for hybrid experts. Keep CPU allocations disjoint from other running workloads or explicitly release those workloads using the supervisor in a maintenance window. No NVMe expert reads in the steady-state target; distinguish mmap-backed resident RAM from actual device reads and page faults.
-5. For the primary model, compare MTP off/on with unchanged model routing; start with GPU-resident KV, then independently qualify streaming. Measure resident expert fraction, cache hit/miss bytes, CPU expert time, PCIe traffic, memory high-water marks, power, and errors. Stop on OOM, swap pressure, correctness regressions or thermal issues. Never label speculative acceptance rate as total throughput.
+Run from the reviewed checkout as the MAG owner. The build reuses the existing ROCm 6.3.4 installation; failure is a blocker, not permission to change ROCm, kernel, BIOS or Idol. The source and ggml revisions are pinned. The upstream Python HTTP adapter runs inside the existing model process group, not as a separate MAG web application.
+
+```sh
+bash ops/models/build-maya-gfx906.sh
+# Set RUNTIME to the directory printed by the build.
+# Provision a separate reviewed Python environment for Maya's pinned source.
+# Use that environment's python executable as MAYA_PYTHON.
+MODEL_DIR="$HOME/models/glm53-full-iq2"
+python3 ops/models/maya-glm53.py download --model-dir "$MODEL_DIR"
+python3 ops/models/maya-glm53.py prepare \
+  --runtime "$RUNTIME" --model-dir "$MODEL_DIR" --python "$MAYA_PYTHON" \
+  --bdfs BDF_A BDF_B BDF_C --cpus 28-55 \
+  --output "$HOME/maya-glm53-candidate.json"
+```
+
+The explicit downloader uses six revision-pinned GGUF URLs and SHA256 checks, resumes partial downloads, and does not replace existing artifacts. Preparation verifies every shard, builds a separate derived pack, verifies the entire pack and writes an identity-bound manifest. The model revision is `346b3591c7f28d1a23716f97a065ecf12ec14771`. The current upstream Python dependencies must be provisioned separately after review; no automatic pip installs or dependency upgrades are included.
+
+After the reviewed integration is installed by the normal MAG release path, and only in a maintenance window, explicitly select the candidate:
+
+```sh
+sudo bash ops/models/configure-maya-glm53.sh enable "$HOME/maya-glm53-candidate.json"
+```
+
+This saves the original Qwen configuration, stops only that bot through modeld and changes its local specification. It remains stopped until the owner presses Start in the existing frontend. To restore its original backend:
+
+```sh
+sudo bash ops/models/configure-maya-glm53.sh restore
+```
+
+## Frontend controls
+
+The owner can select any configured subset of the three physical PCI devices, GPU-local NUMA memory binding or both-socket interleaving, CPU expert lanes (auto, 0, 8, 14 and, for interleave, 28), context capacity (8K, 32K, 128K, 256K and an experimental three-GPU 512K option), and MTP off/on. Single-GPU context is limited to 32K. All selected settings are validated against the host-generated whitelist. One Apply requests one model restart; it does not start a stopped bot. Desired and actual active hardware are separate status values. No hot GPU reassignment, free-form flags, firmware changes, clocks or power-cap adjustment. Actual fit is checked at launch; the 512K option is not a validated capacity claim.
+
+Initial profile: all three cards, interleaved host RAM, 128K capacity, automatic CPU expert lanes, MTP requested. Existing CPU masks are preserved by default. Local memory binding is deliberately rejected without conservative free-RAM headroom. Launch verifies HIP ordinals against actual BDFs and runs peer correctness for each selected pair inside the shared GPU lock. Expert placement and prefill are automatic; the RAM-resident mode fails rather than enabling SSD expert offload. GPU-resident INT8 KV is used; unqualified HIP KV streaming remains off. No route-skipping Turbo.
+
+Maya exposes its own API and in-process context, not llama.cpp snapshot files. The room does not claim persistent slot support; erase requires a real model restart. Existing auxiliary operations that need llama.cpp save/restore are not yet qualified for this text-only backend.
 
 ## Acceptance
 
 Record exact commit, model hash/quant, ROCm, kernel, BDFs, memory policy, clocks, power, prompt/seed and context. Run fixed prompt/decode cases at 8K, 32K, 128K and 256K actually occupied tokens, not merely configured ctx; distinguish cold/warm prefill, TTFT, decode and accepted MTP tokens. For the large model target compare 25–30 t/s decode at 128K against actual measurements and coding test outcomes on identical repository tasks. No speed or quality guarantee. Require zero P2P data mismatches, successful cancellation/Idol preemption and restoration of the prior model before considering deployment.
 
-Rollback for this PR: no deployment changes; simply stop the diagnostic and return to existing supervisor workflow. No automatic downloads, model replacement, service stop, kernel/BIOS changes or merge.
+For 128K occupied prompt tokens choose a 256K configured capacity; for 256K occupied choose the experimental 512K triple profile and verify fit. Use ops/models/bench-maya-glm53.py with an actual coding prompt file and minimum occupied-token gate. A passing fixture or native P2P test is not a full-model numerical parity test. Host build, GPU isolation, actual inference, tool-call/reasoning compatibility, restart/Idol handoff, power/thermal behavior, RAM residency, benchmark and rollback are required before promotion. No merge or deploy is performed by this draft.

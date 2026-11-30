@@ -18,12 +18,16 @@ BDFS = ["0000:01:00.0", "0000:02:00.0", "0000:03:00.0"]
 class MayaTest(unittest.TestCase):
     def test_profiles(self):
         profiles = maya.profiles(BDFS)
-        self.assertEqual(len(profiles), 88)
+        self.assertEqual(len(profiles), 414)
         p = profiles["g7-i-128-m"]
         self.assertEqual(p["devices"], BDFS)
         self.assertEqual(p["ctx"], 131072)
         self.assertEqual(p["room_ctx"], 122880)
         self.assertTrue(p["mtp"])
+        self.assertEqual(p["cpu_lane"], "auto")
+        self.assertEqual(profiles["g7-i-512-m-c28"]["cpu_lane"], 28)
+        self.assertNotIn("g3-i-512-m", profiles)
+        self.assertNotIn("g7-l-512-m-c28", profiles)
         self.assertEqual(profiles["g5-l-32-n"]["devices"], [BDFS[0], BDFS[2]])
         self.assertNotIn("g1-i-256-m", profiles)
         self.assertTrue(all(len(k) <= 24 for k in profiles))

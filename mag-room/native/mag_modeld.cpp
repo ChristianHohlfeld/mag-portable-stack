@@ -737,7 +737,7 @@ static void step(Bot &b) {
     if (u.sub == "auto-restart") {
       // Change the next launch only while systemd is waiting after an actual
       // failure. A restart counter on a running unit describes past failures.
-      if (b.observed_start && !b.ever_ready && u.result != "success" &&
+      if (b.gpu_variant != "maya-glm53" && b.observed_start && !b.ever_ready && u.result != "success" &&
           (b.draft_active || (b.mmproj_active && !b.mmproj.required))) {
         const char *part = b.mmproj_active && !b.mmproj.required ? "mmproj.off" : "draft.off";
         if (!flag(b.id, part)) {
@@ -760,7 +760,9 @@ static void step(Bot &b) {
         status >> gpu_state >> generation;
       }
       const int code = u.active == "active" && (b.gpu_runtime.empty() || generation > 0) ? health(b.port) : 0;
-      if (code == 200) {
+      if (code == 200 && (b.gpu_variant != "maya-glm53" ||
+                          (!b.active_hardware_profile.empty() && b.active_hardware_profile == b.hardware_profile &&
+                           b.active_spec_hash == b.spec_hash))) {
         if (b.state != "ready") b.ready_since = time(nullptr);
         b.state = "ready";
         b.ever_ready = true;
@@ -828,6 +830,10 @@ static void step(Bot &b) {
   if (u.active == "failed") {
     b.state = "failed";
     b.detail = "Start fehlgeschlagen (" + u.result + ")";
+    if (b.gpu_variant == "maya-glm53") {
+      const auto detail = trim(read_file(g_state_dir + "/slots/" + b.id + "/.maya-error", 512));
+      if (!detail.empty()) b.detail += ": " + detail;
+    }
     // StartLimit hit or a hard error: try again every 10 minutes.
     if (b.started_once && now - b.last_start < std::chrono::minutes(10)) return;
     systemctl("reset-failed", b.unit);
@@ -995,6 +1001,7 @@ int main(int argc, char **argv) {
   const std::string lib = config.substr(0, config.find_last_of('/') + 1);
   const std::string launcher = read_file(lib + "run.sh");
   const std::string gpu_launcher = read_file(lib + "run-mi50.sh") + read_file(lib + "gpu-guard.py");
+  const std::string maya_launcher = read_file(lib + "maya-glm53.py") + read_file(lib + "mi50-topology.py");
   // UI-only thinking capability must not restart a 200-second CPU warmup.
   auto spec_hash = [&](const Val &bot) {
     Val launch = bot;
@@ -1002,8 +1009,11 @@ int main(int argc, char **argv) {
       launch.obj->erase(std::remove_if(launch.obj->begin(), launch.obj->end(),
         [](const auto &kv) { return kv.first == "thinking_control"; }), launch.obj->end());
     const auto *gpu = bot.find("gpu");
+    const auto *variant = bot.find("gpu_runtime_variant");
+    const bool maya = variant && variant->asStr() == "maya-glm53";
     return sha256_hex(mj::dump(launch) + "\n" + rev + "\n" +
-                      (gpu && gpu->asStr() == "mi50" ? gpu_launcher : launcher));
+                      (gpu && gpu->asStr() == "mi50" ? gpu_launcher : launcher) +
+                      (maya ? maya_launcher : ""));
   };
   if (args.size() == 2 && args[0] == "hardware-profile") {
     const Val *bot = list ? list->find(args[1]) : nullptr;

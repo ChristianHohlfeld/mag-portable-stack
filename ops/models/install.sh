@@ -41,7 +41,7 @@ install_if_changed() {
   touch "$pending"
   mv -f "$dest.next" "$dest"
 }
-for f in run.sh run-mi50.sh gpu-guard.py mi50-mtp.py fetch.sh build-draft.sh; do
+for f in run.sh run-mi50.sh gpu-guard.py mi50-mtp.py maya-glm53.py mi50-topology.py fetch.sh build-draft.sh; do
   install_if_changed "$SOURCE/ops/models/$f" "$LIB/$f" 0755
 done
 # Paths and the unit's user follow this host's owner (ops/host.env).

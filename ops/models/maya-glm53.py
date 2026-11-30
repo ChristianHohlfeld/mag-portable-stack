@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Explicit GLM-5.3 Full candidate preparation and guarded launch; no downloads."""
 import argparse
+import fcntl
 import hashlib
 import importlib.util
 import itertools
@@ -154,7 +155,41 @@ def pack_paths(pack):
     return files
 
 
+def download(a):
+    model = a.model_dir.absolute()
+    model.mkdir(parents=True, exist_ok=True)
+    require(not model.is_symlink(), "Refuse symlinked model directory")
+    # Explicit command, exactly one writer; never overwrite existing weights.
+    with (model / ".mag-download.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        for name, size, digest in zip(NAMES, SIZES, HASHES):
+            final = model / name
+            if final.exists() or final.is_symlink():
+                verified_file(final, digest, size)
+                continue
+            part = model / (name + ".part")
+            if part.exists() or part.is_symlink():
+                require(identity(part)[2] <= size, f"Oversized partial file: {part}")
+            if not part.exists() or part.stat().st_size != size:
+                url = f"https://huggingface.co/{MODEL_REPO}/resolve/{MODEL_REV}/UD-IQ2_M/{name}"
+                subprocess.run(["curl", "--fail", "--location", "--retry", "3",
+                                "--continue-at", "-", "--output", str(part), url],
+                               env=clean_env(), check=True)
+            verified_file(part, digest, size)
+            os.link(part, final)  # atomically refuse an existing destination
+            part.unlink()
+            print(f"Verified {final}", flush=True)
+
+
 def prepare(a):
+    model = a.model_dir.absolute()
+    require(model.is_dir() and not model.is_symlink(), "Model directory missing")
+    with (model / ".mag-download.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        prepare_locked(a)
+
+
+def prepare_locked(a):
     runtime, model, python = map(lambda p: p.absolute(), (a.runtime, a.model_dir, a.python))
     require(len(a.bdfs) == 3, "Preparation requires three MI50 BDFs")
     check_devices(a.bdfs)
@@ -175,6 +210,12 @@ def prepare(a):
                     "--gguf", str(model / NAMES[0]), "--out", str(temp), "--compat-bf16"],
                    env=env, check=True)
     pack_paths(temp)
+    # Match the pinned upstream pack_step's sources.json format.
+    atomic_json(temp / "sources.json", {"files": [
+        {"name": n, "size": size, "mtime_ns": (model / n).stat().st_mtime_ns}
+        for n, size in zip(NAMES, SIZES)]})
+    for n in NAMES:
+        require(identity(model / n) == entries[n]["identity"], f"Shard changed while packing: {n}")
     # No replacement or deletion of model data; failed pack builds stay isolated.
     temp.rename(pack)
     for p in pack_paths(pack):
@@ -304,8 +345,13 @@ def launch(a):
     again = subprocess.check_output([str(a.config.parent / "mag-modeld"), "--config",
                                      str(a.config), "hardware-profile", a.bot], text=True).strip()
     require(again == selected, "Profile changed during startup; retry via supervisor")
-    (slots / ".spec").write_text(f"{hash_} draft={int(p['mtp'])} mmproj=0 runtime=maya-glm53 hw={selected}\n")
     prefix = hardware_command(p, spec, node)
+    error_file = slots / ".maya-error"
+    if error_file.exists():
+        error_file.unlink()
+    spec_temp = slots / ".spec.maya-next"
+    spec_temp.write_text(f"{hash_} draft={int(p['mtp'])} mmproj=0 runtime=maya-glm53 hw={selected}\n")
+    os.replace(spec_temp, slots / ".spec")
     cmd = prefix + [cfg["python"], str(runtime / "src/serve/server.py"), "--engine", "maya",
                     "--config", str(config), "--host", "127.0.0.1", "--port", str(spec["port"])]
     print("Maya profile:", selected, "NUMA", node, "HIP", server["gpu"], flush=True)
@@ -315,6 +361,8 @@ def launch(a):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="action", required=True)
+    d = sub.add_parser("download")
+    d.add_argument("--model-dir", type=Path, required=True)
     p = sub.add_parser("prepare")
     p.add_argument("--runtime", type=Path, required=True)
     p.add_argument("--model-dir", type=Path, required=True)
@@ -327,9 +375,15 @@ def main():
     r.add_argument("--bot", required=True)
     a = parser.parse_args()
     try:
-        (prepare if a.action == "prepare" else launch)(a)
+        {"download": download, "prepare": prepare, "launch": launch}[a.action](a)
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
         print("MAG Maya:", exc, file=sys.stderr)
+        if a.action == "launch":
+            try:
+                state = Path(read_json(a.config)["state_dir"])
+                (state / "slots" / a.bot / ".maya-error").write_text(str(exc)[:512] + "\n")
+            except (OSError, ValueError, KeyError):
+                pass
         return 78
     return 0
 

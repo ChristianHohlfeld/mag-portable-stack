@@ -438,8 +438,104 @@ esac
             sys.stderr.write(err)
 
 
+def test_hardware_profiles():
+    """Root modeld accepts only configured hardware IDs and reports actual activation."""
+    with tempfile.TemporaryDirectory(prefix="model-hardware-") as work:
+        root = pathlib.Path(work)
+        state, run = root / "state", root / "run"
+        slots = state / "slots/qwen"
+        for p in (state / "control", slots, run):
+            p.mkdir(parents=True)
+        model = root / "fixture.gguf"
+        model.write_bytes(b"GGUF" + b"x"*128)
+        runtime = root / "maya/build/maya"
+        runtime.parent.mkdir(parents=True)
+        runtime.touch()
+        runtime.chmod(0o755)
+        port = free_port()
+        def profile(n, ctx):
+            return {"devices": [f"0000:0{i}:00.0" for i in range(1, n+1)],
+                    "host_policy": "interleave", "ctx": ctx, "room_ctx": ctx-2048,
+                    "mtp": True, "label": f"{n} GPUs"}
+        conf = {"runtime": {"rev": "0"*40, "dir": str(root)}, "state_dir": str(state),
+                "auto_download": False, "bots": {"qwen": {"gpu": "mi50", "port": port,
+                "gpu_runtime_variant": "maya-glm53", "maya": {"runtime": str(runtime.parent.parent)},
+                "model": {"path": str(model), "local": True,
+                          "sha256": hashlib.sha256(model.read_bytes()).hexdigest()},
+                "hardware_profiles": {"g1-i-8-m": profile(1, 8192), "g7-i-128-m": profile(3, 131072)},
+                "default_hardware_profile": "g7-i-128-m"}}}
+        config = root / "models.json"
+        config.write_text(json.dumps(conf))
+        (state / "qwen.stopped").touch()
+        fake = root / "systemctl"
+        fake.write_text(f"""#!/bin/sh
+echo "$@" >> {root}/calls
+case "$1" in
+ show) if [ -e {root}/active ]; then echo ActiveState=active; else echo ActiveState=inactive; fi
+       echo SubState=running; echo Result=success; echo FreezerState=running ;;
+ start|restart) touch {root}/active ;;
+ stop) rm -f {root}/active ;;
+esac
+""")
+        fake.chmod(0o755)
+        env = dict(os.environ, MAG_MODELS_RUN=str(run), MAG_MODELD_SYSTEMCTL=str(fake),
+                   MAG_MODELD_POLL_MS="200")
+        cmd = [str(BIN), "--config", str(config)]
+        httpd = http.server.HTTPServer(("127.0.0.1", port), Health)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        proc = subprocess.Popen(cmd, env=env, stderr=subprocess.PIPE, text=True)
+        def wait(predicate, seconds=20):
+            deadline = time.monotonic() + seconds
+            while time.monotonic() < deadline:
+                try:
+                    status = json.loads((run / "status.json").read_text())["bots"]["qwen"]
+                    if predicate(status):
+                        return status
+                except (OSError, ValueError, KeyError):
+                    pass
+                time.sleep(.1)
+            raise AssertionError("Maya profile state did not converge")
+        def ctl(action):
+            subprocess.check_call(cmd + ["ctl", "qwen", action], env=env)
+        def spec_hash():
+            return subprocess.check_output(cmd + ["spec-hash", "qwen"], text=True).strip()
+        def active(hardware, generation):
+            (slots / ".spec").write_text(f"{spec_hash()} draft=1 mmproj=0 runtime=maya-glm53 hw={hardware}\n")
+            (slots / ".gpu").write_text(f"running {generation}\n")
+        try:
+            s = wait(lambda s: s["state"] == "stopped")
+            assert s["hardware_profile"] == "g7-i-128-m" and not s["slot_persistence"], s
+            initial = spec_hash()
+            ctl("hw:invalid")
+            time.sleep(.5)
+            assert not (state / "qwen.hardware").exists()
+            ctl("hw:g1-i-8-m")
+            s = wait(lambda s: s["hardware_profile"] == "g1-i-8-m")
+            assert s["state"] == "stopped" and s["ctx"] == 8192
+            assert spec_hash() != initial
+            assert "restart --no-block mag-model@qwen" not in (root / "calls").read_text()
+            ctl("start")
+            active("g1-i-8-m", 100)
+            wait(lambda s: s["state"] == "ready" and s["hardware_active"] == "g1-i-8-m")
+            ctl("hw:g7-i-128-m")
+            s = wait(lambda s: s["hardware_profile"] == "g7-i-128-m" and s["state"] != "ready")
+            assert s["hardware_active"] == "g1-i-8-m", s
+            active("g7-i-128-m", 200)
+            s = wait(lambda s: s["state"] == "ready" and s["hardware_active"] == "g7-i-128-m")
+            assert s["ctx"] == 131072 and s["since"] == 200 and spec_hash() == initial, s
+            assert (root / "calls").read_text().count("restart --no-block mag-model@qwen.service") == 1
+        finally:
+            proc.terminate()
+            err = proc.communicate(timeout=10)[1]
+            httpd.shutdown()
+            httpd.server_close()
+            if sys.exc_info()[0]:
+                sys.stderr.write(err)
+
+
 if __name__ == "__main__":
     test_unit_refresh()
     test_hip_build()
     test_mi50_mtp()
+    test_hardware_profiles()
     main()

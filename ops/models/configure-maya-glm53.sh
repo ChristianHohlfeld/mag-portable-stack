@@ -53,10 +53,27 @@ prev=$(mktemp "$LIB/.maya-previous.XXXXXXXX")
 cp "$CONF" "$prev"
 chmod 0644 "$tmp"
 mv -f "$tmp" "$CONF"
-if ! systemctl restart mag-modeld.service; then
+accepted() {
+  local since=$1
+  for ((j=0;j<20;j++)); do
+    if "$MODELD" status | jq -e --arg mode "$mode" --argjson since "$since" '
+      .updated >= $since and (.bots.qwen != null) and
+      (if $mode == "enable" then .bots.qwen.backend == "maya-glm53" and
+       (.bots.qwen.hardware_profile | type == "string" and length > 0)
+       else (.bots.qwen.backend // "") != "maya-glm53" end)
+    ' >/dev/null 2>&1; then return 0; fi
+    sleep 1
+  done
+  return 1
+}
+since=$(date +%s)
+if ! systemctl restart mag-modeld.service || ! accepted "$since"; then
   mv -f "$prev" "$CONF"
   systemctl restart mag-modeld.service || true
-  echo "Supervisor restart failed; old config restored; Qwen remains stopped" >&2
+  if [[ $mode == enable ]]; then
+    mv "$BACKUP" "$BACKUP.rejected.$(date +%s)"
+  fi
+  echo "Supervisor did not accept the configuration; old config restored; Qwen remains stopped" >&2
   exit 78
 fi
 rm -f -- "$prev"

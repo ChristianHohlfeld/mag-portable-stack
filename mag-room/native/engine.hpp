@@ -820,7 +820,10 @@ public:
     const bool mode_switch = verb == "mode:maya" || verb == "mode:qwen";
     const Val snapshot = models_snapshot();
     const Val *current = snapshot.find(bot);
-    if (bot == "qwen" && current && (jbool(*current, "mode_transaction") || jbool(*current, "recovery_required"))) return false;
+    if (bot == "qwen" && current) {
+      if (jbool(*current, "mode_transaction") || jbool(*current, "recovery_required")) return false;
+      if (const Val *status = current->find("mode_switch"); status && jstr(*status, "status") == "switching") return false;
+    }
     if (mode_switch) {
       if (bot != "qwen" || !current || jstr(*current, "model_mode").empty() ||
           jstr(*current, "model_mode") == verb.substr(5) ||

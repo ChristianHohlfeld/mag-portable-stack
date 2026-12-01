@@ -288,7 +288,7 @@ def preflight(candidate, original):
     runtime = Path(cfg["runtime"])
     require((runtime / "ready").read_text().strip() == m.REV and
             os.access(runtime / "build/maya", os.X_OK), "Maya runtime is not ready")
-    need = m.capacity_check(devices, p["ctx"])
+    need = m.capacity_check(devices, p["ctx"], quant=cfg.get("quant", "iq2"))
     m.hardware_command(p, original, nodes, need)
     return candidate
 

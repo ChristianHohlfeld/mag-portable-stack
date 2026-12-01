@@ -398,6 +398,45 @@ def hardware_command(profile, spec, nodes, required_ram=None):
     return ["numactl", "--physcpubind=" + ",".join(map(str, sorted(cpus))), memory], (headroom + GIB - 1) // GIB
 
 
+def qualification_profiles(spec, ctx, policy, tune_cpu=False, required_ram=None):
+    """Fixed GPU set; compare eligible NUMA placements, never change count."""
+    cfg = spec["maya"]
+    bdfs, nodes = cfg["devices"], tuple(cfg["numa_nodes"])
+    valid = profiles(bdfs, nodes)
+    require(spec["hardware_profiles"] == valid, "Candidate hardware profile schema changed")
+    require(tuple(check_devices(bdfs)) == nodes, "GPU NUMA placement changed")
+    need = required_ram if required_ram is not None else capacity_check(bdfs, ctx, idle=True)
+    mask = (1 << len(bdfs)) - 1
+    selected = []
+    rejected = []
+    for mode in ("local", "interleave"):
+        if policy != "auto" and mode != policy:
+            continue
+        base = f"g{mask}-{mode[0]}-{ctx//1024}"
+        for mtp in ("n", "m"):
+            for lane in (("auto", 0, 8, 14, 28) if tune_cpu else ("auto",)):
+                pid = f"{base}-{mtp}" + ("" if lane == "auto" else f"-c{lane}")
+                if pid not in valid:
+                    continue
+                try:
+                    hardware_command(valid[pid], spec, nodes, need)
+                except (OSError, ValueError) as exc:
+                    rejected.append({"profile": pid, "reason": str(exc)})
+                    continue
+                selected.append(pid)
+    require(selected, "No feasible fixed-count profile for requested NUMA policy/context: " + str(rejected))
+    return {"profiles": selected, "rejected": rejected, "devices": bdfs,
+            "numa_nodes": list(nodes), "ctx": ctx, "required_ram_bytes": need}
+
+
+def plan(a):
+    spec = read_json(a.config)["bots"]["qwen"]
+    require(spec["gpu_runtime_variant"] == "maya-glm53", "Maya is not configured")
+    with contextlib.redirect_stdout(sys.stderr):
+        result = qualification_profiles(spec, a.ctx, a.numa, a.tune_cpu)
+    print(json.dumps(result))
+
+
 def validated_peer_mode(runtime, devices, env):
     """Enable Maya's opt-in direct PCIe path only after the actual native peer test."""
     # The caller already owns MAG's exclusive GPU guard. Native bidirectional
@@ -619,6 +658,11 @@ def main():
     cap = sub.add_parser("capacity")
     cap.add_argument("--bdfs", nargs="+", required=True)
     cap.add_argument("--ctx", type=int, required=True)
+    pl = sub.add_parser("plan")
+    pl.add_argument("--config", type=Path, required=True)
+    pl.add_argument("--ctx", type=int, required=True)
+    pl.add_argument("--numa", choices=("auto", "local", "interleave"), default="auto")
+    pl.add_argument("--tune-cpu", action="store_true")
     q = sub.add_parser("parity")
     q.add_argument("--runtime", type=Path, required=True)
     q.add_argument("--bdfs", nargs="+", required=True)
@@ -628,7 +672,7 @@ def main():
     a = parser.parse_args()
     try:
         {"download": download, "prepare": prepare, "parity": parity, "launch": launch,
-         "discover": discover, "capacity": capacity}[a.action](a)
+         "discover": discover, "capacity": capacity, "plan": plan}[a.action](a)
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
         print("MAG Maya:", exc, file=sys.stderr)
         if a.action == "launch":

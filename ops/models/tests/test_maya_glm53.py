@@ -94,5 +94,94 @@ class MayaTest(unittest.TestCase):
                 maya.verified_file(p / "link")
 
 
+bench_spec = importlib.util.spec_from_file_location(
+    "bench_maya", Path(__file__).resolve().parents[1] / "bench-maya-glm53.py")
+bench = importlib.util.module_from_spec(bench_spec)
+bench_spec.loader.exec_module(bench)
+
+
+class BenchmarkTest(unittest.TestCase):
+    def chunks(self):
+        return [
+            {"id": "test", "choices": [{"index": 0, "delta": {"role": "assistant", "content": ""}, "finish_reason": None}]},
+            {"id": "test", "choices": [{"index": 0, "delta": {"reasoning_content": "working"}, "finish_reason": None}]},
+            {"id": "test", "choices": [{"index": 0, "delta": {"content": "result"}, "finish_reason": None}]},
+            {"id": "test", "choices": [{"index": 0, "delta": {}, "finish_reason": "length"}],
+             "usage": {"prompt_tokens": 131072, "completion_tokens": 256, "total_tokens": 131328,
+                       "prompt_tokens_details": {"cached_tokens": 1024}},
+             "timings": {"cache_n": 1024, "prompt_n": 130048,
+                         "predicted_n": 256, "predicted_ms": 10000.0,
+                         "predicted_per_second": 25.6}},
+        ]
+
+    def measure(self, chunks, done=True):
+        lines = [b": keep-alive\n\n"]
+        lines += [("data: " + json.dumps(chunk) + "\n").encode() for chunk in chunks]
+        if done:
+            lines.append(b"data: [DONE]\n")
+        return bench.measure_stream(lines, 0.0, 131072, 128, 256, 25.0,
+                                    clock=iter((20.0, 30.0)).__next__)
+
+    def test_complete_stream(self):
+        result = self.measure(self.chunks())
+        self.assertTrue(result["passed"])
+        self.assertEqual(result["ttft_s"], 20.0)
+        self.assertEqual(result["cached_tokens"], 1024)
+        self.assertAlmostEqual(result["end_to_end_tps"], 256 / 30)
+
+    def test_below_threshold(self):
+        chunks = self.chunks()
+        chunks[-1]["timings"]["predicted_per_second"] = 24.9
+        self.assertFalse(self.measure(chunks)["passed"])
+
+    def test_truncated_stream(self):
+        with self.assertRaises(RuntimeError):
+            self.measure(self.chunks(), done=False)
+        with self.assertRaises(RuntimeError):
+            self.measure(self.chunks()[:-1])
+        with self.assertRaises(RuntimeError):
+            self.measure([self.chunks()[0], self.chunks()[-1]])
+
+    def test_invalid_engine_statistics(self):
+        for value in (float("nan"), float("inf"), -1, 0, True, "1000"):
+            with self.subTest(value=value):
+                chunks = self.chunks()
+                chunks[-1]["timings"]["predicted_per_second"] = value
+                with self.assertRaises(RuntimeError):
+                    self.measure(chunks)
+        for field, value in (("predicted_n", 1), ("prompt_n", 1), ("cache_n", 0),
+                             ("predicted_ms", float("nan"))):
+            with self.subTest(field=field):
+                chunks = self.chunks()
+                chunks[-1]["timings"][field] = value
+                with self.assertRaises(RuntimeError):
+                    self.measure(chunks)
+
+    def test_short_or_truncated_prompt_or_completion(self):
+        for field, value in (("prompt_tokens", 131071), ("completion_tokens", 1),
+                             ("completion_tokens", 257), ("total_tokens", 1)):
+            with self.subTest(field=field, value=value):
+                chunks = self.chunks()
+                chunks[-1]["usage"][field] = value
+                with self.assertRaises(RuntimeError):
+                    self.measure(chunks)
+
+    def test_midstream_error_or_wrong_id(self):
+        chunks = self.chunks()
+        chunks.insert(2, {"error": {"message": "engine died"}})
+        with self.assertRaises(RuntimeError):
+            self.measure(chunks)
+        chunks = self.chunks()
+        chunks[2]["id"] = "other-request"
+        with self.assertRaises(RuntimeError):
+            self.measure(chunks)
+
+    def test_unexpected_post_terminal_chunk(self):
+        chunks = self.chunks()
+        chunks.append(chunks[2])
+        with self.assertRaises(RuntimeError):
+            self.measure(chunks)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -156,7 +156,7 @@ def recover(lib, boot_id, inactive):
     return True
 
 
-def restore_transaction(lib, path, txn, conf, state, retire=True):
+def restore_transaction(lib, path, txn, conf, state, retire=True, keep_stopped=False):
     # Keep the journal through every mutation; a second power cut retries.
     remove(state / "control/qwen")
     if txn.get("kind") == "switch":
@@ -172,7 +172,10 @@ def restore_transaction(lib, path, txn, conf, state, retire=True):
     conf["bots"]["qwen"] = txn["original"]
     write_json(lib / "models.json", conf, 0o644)
     restore_flag(state / "qwen.hardware", txn["hardware"])
-    restore_flag(state / "qwen.stopped", txn["stopped"])
+    if keep_stopped:
+        atomic_write(state / "qwen.stopped", b"1\n", 0o644)
+    else:
+        restore_flag(state / "qwen.stopped", txn["stopped"])
     if retire:
         remove(path)
 
@@ -199,7 +202,7 @@ def unit_property(unit, prop):
 
 def boot_hook_installed():
     unit = "mag-maya-recovery.service"
-    return (unit in unit_property("mag-modeld.service", "Requires").split()
+    return (unit in unit_property("mag-modeld.service", "Wants").split()
             and unit in unit_property("mag-modeld.service", "After").split()
             and unit_property(unit, "LoadState") == "loaded")
 
@@ -341,7 +344,7 @@ def switch(lib, boot_id, target_mode):
         require(before and before["gpu"] == "mi50" and backend(before) != "maya-glm53",
                 "Original Qwen backup unavailable")
         target, after = before, None
-    txn = {"schema": 1, "kind": "switch", "boot_id": boot_id, "state_dir": str(state),
+    txn = {"schema": 1, "kind": "switch", "target_mode": target_mode, "boot_id": boot_id, "state_dir": str(state),
            "original": original, "target": target, "backup_before": before, "backup_after": after,
            "stopped": snapshot(state / "qwen.stopped"), "hardware": snapshot(state / "qwen.hardware")}
     write_json(journal, txn)
@@ -364,18 +367,42 @@ def switch(lib, boot_id, target_mode):
     except Exception:
         # Keep the journal until rollback is durable. A forced kill/power
         # failure leaves it for the boot recovery hook instead.
-        stop_qwen(lib, state)
-        path, saved, current, state = get_transaction(lib)
-        restore_transaction(lib, path, saved, current, state, retire=False)
-        systemctl("restart", "mag-modeld.service")
-        # No model load is required before clearing a fully restored config.
-        remove(path)
+        abort_switch(lib, boot_id, target_mode)
         raise
+
+
+def abort_switch(lib, boot_id, mode):
+    journal = lib / "maya-qualification.json"
+    if not journal.exists():
+        return False
+    tx = read_json(journal)
+    if tx.get("kind") != "switch" or tx.get("target_mode") != mode or tx["boot_id"] != boot_id:
+        return False
+    path, saved, current, state = get_transaction(lib)
+    stop_qwen(lib, state)
+    restore_transaction(lib, path, saved, current, state, retire=False, keep_stopped=True)
+    systemctl("restart", "mag-modeld.service")
+    # Keep the new supervisor stopped until it acknowledges the original
+    # backend. Then restore the original start/stop intent, without waiting
+    # for the other model's weights to load.
+    resume(lib, state, {"mode": 0o644}, backend(saved["original"]) == "maya-glm53", timeout=60)
+    if saved["stopped"] is None:
+        systemctl("reset-failed", "mag-model@qwen.service", timeout=15)
+    restore_flag(state / "qwen.stopped", saved["stopped"])
+    remove(path)
+    return True
+
+
+def switch_status(lib, mode, status, message=""):
+    state = state_path(read_json(lib / "models.json"))
+    write_json(state / "qwen.switch-status.json",
+               {"mode": mode, "status": status, "message": str(message)[:512],
+                "boot_id": BOOT_ID.read_text().strip()}, 0o644)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("begin", "finish", "boot", "register", "switch"))
+    parser.add_argument("action", choices=("begin", "finish", "boot", "register", "switch", "abort-switch"))
     parser.add_argument("--candidate", type=Path)
     parser.add_argument("--comparison", type=Path)
     parser.add_argument("--mode", choices=("qwen", "maya"))
@@ -391,7 +418,11 @@ def main():
             return 0
         if read_json(journal)["boot_id"] == boot_id:
             return 0
-    with (LIB / ".install.lock").open("a") as lock:
+    with contextlib.ExitStack() as stack:
+        if a.action in ("begin", "register", "switch", "abort-switch"):
+            deploy_lock = stack.enter_context(Path("/run/lock/mag-private-deploy.lock").open("a"))
+            fcntl.flock(deploy_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        lock = stack.enter_context((LIB / ".install.lock").open("a"))
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if a.action == "begin":
             require(boot_hook_installed(), "Recovery boot dependency not installed")
@@ -404,7 +435,25 @@ def main():
             register(LIB, a.candidate, a.comparison)
         elif a.action == "switch":
             require(boot_hook_installed() and a.mode, "Recovery boot dependency and mode required")
-            switch(LIB, boot_id, a.mode)
+            switch_status(LIB, a.mode, "switching")
+            try:
+                switch(LIB, boot_id, a.mode)
+            except Exception as exc:
+                switch_status(LIB, a.mode, "failed", exc)
+                raise
+            else:
+                switch_status(LIB, a.mode, "complete")
+        elif a.action == "abort-switch":
+            if abort_switch(LIB, boot_id, a.mode):
+                switch_status(LIB, a.mode, "failed", "Interrupted switch rolled back")
+            else:
+                # A kill before writing the journal must not leave the UI busy.
+                state = state_path(read_json(LIB / "models.json"))
+                status = state / "qwen.switch-status.json"
+                if status.exists():
+                    value = read_json(status)
+                    if value.get("mode") == a.mode and value.get("status") == "switching":
+                        switch_status(LIB, a.mode, "failed", "Switch interrupted before cutover")
         else:
             if recover(LIB, boot_id, lambda: unit_property("mag-model@qwen.service", "ActiveState") in ("inactive", "failed")):
                 print("Recovered interrupted Maya qualification; original Qwen intent restored.")

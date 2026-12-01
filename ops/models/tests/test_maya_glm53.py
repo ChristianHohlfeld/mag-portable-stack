@@ -137,6 +137,83 @@ class MayaTest(unittest.TestCase):
                             maya.parity_output(["test"], None, gpu, priority)
                         start.assert_not_called()
 
+    def test_fixed_counts_and_mixed_numa(self):
+        four = BDFS + ["0000:04:00.0"]
+        for n in range(1, 5):
+            cards = four[:n]
+            entries = maya.profiles(cards, [1] * n)
+            mask = (1 << n) - 1
+            self.assertEqual(entries[f"g{mask}-i-32-n"]["devices"], cards)
+            self.assertEqual(entries[f"g{mask}-l-32-n"]["numa_nodes"], [1])
+            self.assertTrue(all(1 <= len(p["devices"]) <= n for p in entries.values()))
+            self.assertEqual(len({tuple(p["devices"]) for p in entries.values()}), (1 << n) - 1)
+        mixed = maya.profiles(four, (0, 0, 1, 1))
+        self.assertIn("g15-i-512-n", mixed)
+        self.assertNotIn("g15-l-32-n", mixed)
+        self.assertEqual(mixed["g15-i-32-n"]["numa_nodes"], [0, 1])
+        self.assertIn("g12-l-32-n", mixed)
+        self.assertNotIn("g3-i-512-n", mixed)
+
+    def test_device_selection_prefers_single_island_without_count_reduction(self):
+        four = BDFS + ["0000:04:00.0"]
+        nodes = dict(zip(four, (0, 1, 1, 1)))
+        inspect = lambda cards: tuple(nodes[b] for b in cards)
+        cards, placement = maya.choose_devices(four, 3, inspect)
+        self.assertEqual(cards, four[1:])
+        self.assertEqual(placement, [1, 1, 1])
+        self.assertEqual(maya.choose_devices(four, 4, inspect)[0], four)
+        with self.assertRaises(ValueError):
+            maya.choose_devices(four[:1], 2, inspect)
+
+        def reject_mixed(cards):
+            result = inspect(cards)
+            if len(set(result)) > 1:
+                raise ValueError("unsafe topology")
+            return result
+        with self.assertRaises(ValueError):
+            maya.choose_devices(four, 4, reject_mixed)
+
+    def test_capacity_floor_scales_with_cards_and_context(self):
+        g = maya.GIB
+        one = maya.required_host_ram([32*g], 32768)
+        two = maya.required_host_ram([32*g]*2, 32768)
+        four = maya.required_host_ram([32*g]*4, 32768)
+        self.assertGreater(one, two)
+        self.assertGreater(two, four)
+        self.assertGreater(four, maya.HOST_HEADROOM)
+        self.assertGreater(maya.required_host_ram([32*g]*4, 524288), four)
+        self.assertGreater(maya.required_host_ram([16*g], 32768), one)
+
+    def test_fixed_count_numa_plan(self):
+        four = BDFS + ["0000:04:00.0"]
+        nodes = [0, 0, 1, 1]
+        spec = {"maya": {"devices": four, "numa_nodes": nodes},
+                "hardware_profiles": maya.profiles(four, nodes), "cpus": "28-55"}
+        with patch.object(maya, "check_devices", return_value=tuple(nodes)), \
+                patch.object(maya, "hardware_command", return_value=(["numactl"], 32)):
+            plan = maya.qualification_profiles(spec, 32768, "auto", required_ram=1)
+            self.assertEqual(plan["profiles"], ["g15-i-32-n", "g15-i-32-m"])
+            self.assertEqual(plan["devices"], four)
+            with self.assertRaises(ValueError):
+                maya.qualification_profiles(spec, 32768, "local", required_ram=1)
+        nodes = [1]*4
+        spec["maya"]["numa_nodes"] = nodes
+        spec["hardware_profiles"] = maya.profiles(four, nodes)
+        with patch.object(maya, "check_devices", return_value=tuple(nodes)), \
+                patch.object(maya, "hardware_command", return_value=(["numactl"], 32)):
+            plan = maya.qualification_profiles(spec, 32768, "auto", required_ram=1)
+            self.assertEqual(plan["profiles"], ["g15-l-32-n", "g15-l-32-m",
+                                                "g15-i-32-n", "g15-i-32-m"])
+        with patch.object(maya, "check_devices", return_value=(0, 0, 0, 0)):
+            with self.assertRaisesRegex(ValueError, "placement changed"):
+                maya.qualification_profiles(spec, 32768, "auto", required_ram=1)
+
+    def test_four_card_peer_plan(self):
+        four = BDFS + ["0000:04:00.0"]
+        with patch.object(maya.subprocess, "run") as run:
+            self.assertEqual(maya.validated_peer_mode(Path("/runtime"), four, {}), "1")
+            self.assertEqual(run.call_count, 6)
+
 
 bench_spec = importlib.util.spec_from_file_location(
     "bench_maya", Path(__file__).resolve().parents[1] / "bench-maya-glm53.py")

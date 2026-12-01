@@ -117,7 +117,7 @@ wait_ready g7-i-256-m
 # Run a real user-supplied coding prompt, not synthetic token padding. A 128K
 # occupied context is not a 128K configured window. Store only timing/usage.
 python3 "$ROOT/ops/models/bench-maya-glm53.py" --port "$PORT" --prompt "$PROMPT" \
-  --min-prompt-tokens 131072 --max-new 256 --repeat 2 | tee "$REPORT/long-context.jsonl"
+  --min-prompt-tokens 131072 --max-new 256 --repeat 2 --min-decode-tps 25 | tee "$REPORT/long-context.jsonl"
 # Exercise a real hardware change and verify the new process/profile.
 sudo -n "$MODELD" ctl qwen hw:g7-i-256-n
 wait_ready g7-i-256-n
@@ -132,4 +132,4 @@ wait_ready g7-i-128-m
 sudo -n bash "$CONFIGURE" restore
 cutover=0
 if [[ $ORIGINAL_STATE != stopped ]]; then sudo -n "$MODELD" ctl qwen start; fi
-echo "Host smoke/long-context runs completed. Review the report for performance, correctness and remaining acceptance checks; original model configuration restored."
+echo "Host smoke/long-context runs passed the 25 t/s MTP threshold. Review numerical correctness, coding quality and remaining acceptance checks; original model configuration restored."

@@ -243,7 +243,7 @@
   function botSheet(id) {
     let live = null;
     // Keep an unsubmitted hardware selection across SSE-driven sheet refreshes.
-    let hardwareDraft = '', hardwareSeen = '', hardwareSending = false;
+    let hardwareDraft = '', hardwareSeen = '', hardwareSending = false, modeSending = false;
     const opened = MAG.sheet(MAG.bot(id)?.name || id, (content, sheet) => {
       const b = MAG.bot(id);
       if (!b) return;
@@ -263,6 +263,13 @@
         add('Zustand', modelText(b) + (!b.enabled && m.state !== 'stopped' ? ' · pausiert, antwortet nicht' : ''));
         if (m.state === 'downloading' && f.total) add('Download', MAG.bytes(f.bytes) + ' von ' + MAG.bytes(f.total) + (f.rate > 1 ? ' · ' + MAG.bytes(f.rate) + '/s' : ''));
         if (m.detail && m.state !== 'downloading') add('Hinweis', m.detail);
+        const modeBusy = !!m.mode_transaction || m.mode_switch?.status === 'switching' || modeSending;
+        if (m.model_mode) {
+          add('Backend', m.model_mode === 'maya' ? 'Maya · GLM-5.3 Full' : 'Qwen · bestehender MAG-Stack');
+          if (m.recovery_required) add('Recovery', 'Unterbrochener Modellwechsel · Qwen bleibt aus');
+          else if (modeBusy) add('Modellwechsel', 'Läuft · warte auf Bestätigung des Supervisors');
+          else if (m.mode_switch?.status === 'failed') add('Modellwechsel', m.mode_switch.message || 'Fehlgeschlagen');
+        }
         if (m.draft) add('Drafter (MTP)', m.draft.active ? 'aktiv' : m.draft.ok ? 'bereit, aktiv nach Neustart' : 'nicht vorhanden');
         if (m.mmproj && !b.vision) add('Bilder sehen', m.mmproj.ok ? 'bereit, aktiv nach Neustart' : m.mmproj.total ? 'wird geladen ' + Math.floor(((m.mmproj.bytes || 0) / m.mmproj.total) * 100) + ' %' : 'nicht vorhanden');
         else add('Bilder', b.vision ? 'sieht sie selbst' : 'liest ihre Beschreibung');
@@ -319,6 +326,31 @@
         if (owner()) {
           if (b.busy) acts.append(el('button', { class: 'btn', text: 'Antwort stoppen', onclick: () => call('POST', '/api/stop', { bot: id }) }));
           const model = (action, label, danger) => el('button', { class: 'btn' + (danger ? ' danger' : ''), text: label, onclick: () => call('POST', '/api/bot/' + id + '/model', { action }).then(() => MAG.toast(label + ' angefordert')) });
+          if (m.model_mode) {
+            const toMaya = m.model_mode === 'qwen';
+            const target = toMaya ? 'maya' : 'qwen';
+            const available = !toMaya || m.maya_registered;
+            const modeButton = el('button', { class: 'btn', text: modeBusy ? 'Modellwechsel läuft …' :
+              toMaya ? 'Zu GLM-5.3 Full wechseln' : 'Zu Qwen zurückwechseln',
+              disabled: modeBusy || !available || m.recovery_required,
+              onclick: async () => {
+                if (!await MAG.confirm('Modell wechseln?', 'Nur dieser Bot wird entladen und neu geladen. Der Start-/Stopp-Zustand bleibt erhalten. Bei einem Fehler wird die vorherige Auswahl wiederhergestellt. Eine laufende Antwort endet.', 'Wechseln', true)) return;
+                modeSending = true;
+                sheet.refresh();
+                try {
+                  await call('POST', '/api/bot/' + id + '/model', { action: 'mode:' + target });
+                  MAG.toast('Modellwechsel angefordert');
+                } catch (_) { modeSending = false; sheet.refresh(); return; }
+                setTimeout(() => { modeSending = false; if (sheet.isConnected) sheet.refresh(); }, 12000);
+              } });
+            acts.append(el('div', { class: 'card', style: 'width:100%; min-width:0' },
+              el('h3', { text: 'Modell-Backend' }),
+              el('p', { class: 'fine', text: available ? 'Feste, geprüfte Hardwarekonfiguration · Auswahl bleibt nach Neustart erhalten.' :
+                'Maya benötigt ein vermessenes, ausdrücklich registriertes Profil. Qwen bleibt verfügbar.' }),
+              modeButton));
+            // No competing lifecycle/hardware changes during a transaction.
+            if (modeBusy || m.recovery_required) return;
+          }
           // Hardware profiles come only from the host supervisor, never free-form
           // shell/driver options. A single Apply is one restart, not four.
           const profiles = Object.entries(m.hardware_profiles || {});

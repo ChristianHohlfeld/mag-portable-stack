@@ -1,14 +1,14 @@
-# MAG: same-NUMA triple MI50 and full-model candidate (draft)
+# MAG: fixed 1–4 MI50, NUMA-aware full-model candidate (draft)
 
 ## Scope and invariants
 
-Target: Intel S2600CWR, dual Xeon E5-2680 v4 (AVX2), 512 GiB DDR4, three MI50 32 GiB on one PCIe Gen3 NUMA node. The GPU node is discovered, not assumed to be NUMA0. Host memory for a large model may span both sockets; GPU placement and CPU memory policy are separate decisions. Do not bind a >256 GiB hybrid allocation to one socket. Keep existing production models and runtime unchanged.
+Target: Intel S2600CWR, dual Xeon E5-2680 v4 (AVX2), up to 512 GiB DDR4, one to four MI50 32 GiB. Prefer a single PCIe Gen3 NUMA island where possible; mixed islands are supported only after native peer validation. The GPU node is discovered, not assumed to be NUMA0. Host memory for a large model may span both sockets; GPU placement and CPU memory policy are separate decisions. Do not bind a >256 GiB hybrid allocation to one socket. Keep existing production models and runtime unchanged.
 
 This draft implements the PCI topology and peer correctness gate plus an explicit opt-in Maya GLM-5.3 Full backend and hardware controls in the existing bot frontend. The normal single/dual MI50 llama.cpp paths and committed models.json remain unchanged. No deployment, runtime upgrade, model replacement or model download happens automatically. The candidate is not host-qualified.
 
 ## Hardware gate
 
-With all three cards installed, record actual slot/BDF mapping, negotiated PCIe link width/speed, BARs, NUMA, IOMMU/ACS topology, temperatures, power and available host memory. No assumption of x16 or of hardware P2P from same NUMA alone.
+With the selected one to four cards installed, record actual slot/BDF mapping, negotiated PCIe link width/speed, BARs, NUMA, IOMMU/ACS topology, temperatures, power and available host memory. No assumption of x16 or of hardware P2P from same NUMA alone.
 
 ```sh
 lspci -Dnn | grep -Ei 'VGA|Display|3D controller'
@@ -17,7 +17,7 @@ numactl --hardware
 bash ops/models/check-mi50-p2p.sh inspect BDF_A BDF_B BDF_C
 ```
 
-See [MI50-P2P-MAG.md](MI50-P2P-MAG.md) for BIOS/kernel evidence. A native test requires full framebuffer visibility, both relevant BARs below the exclusive 44-bit DMA limit and all three GPUs on one known NUMA node. Inspect is read-only and reports NOT MET without treating it as proof of hardware failure. Do not force 48-bit DMA, change ACS globally, write firmware, or change ROCm/kernel from a deploy.
+See [MI50-P2P-MAG.md](MI50-P2P-MAG.md) for BIOS/kernel evidence. A native test requires full framebuffer visibility, both relevant BARs below the exclusive 44-bit DMA limit and known NUMA placement for every selected GPU. Cross-NUMA native transfers must pass the same pairwise correctness tests; a single card needs no native peer BAR gate. Inspect is read-only and reports NOT MET without treating it as proof of hardware failure. Do not force 48-bit DMA, change ACS globally, write firmware, or change ROCm/kernel from a deploy.
 
 After releasing the GPU bot via its existing supervisor and ensuring Idol is idle, run as MAG owner in a maintenance window:
 
@@ -25,7 +25,7 @@ After releasing the GPU bot via its existing supervisor and ensuring Idol is idl
 bash ops/models/check-mi50-p2p.sh test BDF_A BDF_B BDF_C
 ```
 
-The test acquires the shared GPU lock once, checks Idol demand before each pair, and tests AB, AC and BC, with reads and writes in both directions. Each pair is bounded in userspace; a hardware hang may still require host recovery. Native test failure is not proof that host-staged inference cannot run. A pairwise pass is not collective validation; multi-GPU inference/collective correctness must still be verified. No automatic native-P2P attestation is written.
+The test acquires the shared GPU lock once, checks Idol demand before each pair, and tests all selected pairs (zero, one, three or six), with reads and writes in both directions. Each pair is bounded in userspace; a hardware hang may still require host recovery. Native test failure is not proof that host-staged inference cannot run. A pairwise pass is not collective validation; multi-GPU inference/collective correctness must still be verified. No automatic native-P2P attestation is written.
 
 ## Full-model backend candidate
 
@@ -39,7 +39,7 @@ Sources:
 - https://github.com/mw00/project-maya/blob/main/docs/GLM53.md
 - https://github.com/mw00/project-maya/blob/main/docs/MI50_VALIDATION.md
 
-The published MI50 source-build parity work used ROCm 7.2.0 and four MI50 on dual EPYC, with Flash models. The full-model long-context results were on NVIDIA V100S. Neither validates three MI50 on MAG's ROCm 6.3.4, and AMD KV streaming remains unqualified. Inkling 2 Small is a secondary candidate only after its gfx906 multi-GPU route is verified; the release's two-GPU Inkling improvement specifically describes NVIDIA.
+The published MI50 source-build parity work used ROCm 7.2.0 and four MI50 on dual EPYC, with Flash models. The full-model long-context results were on NVIDIA V100S. Neither validates the 1–4 MI50 configurations on MAG's ROCm 6.3.4, and AMD KV streaming remains unqualified. Inkling 2 Small is a secondary candidate only after its gfx906 multi-GPU route is verified; the release's two-GPU Inkling improvement specifically describes NVIDIA.
 
 ## Build and explicit provisioning
 
@@ -74,21 +74,30 @@ sudo bash ops/models/configure-maya-glm53.sh restore
 
 ## Frontend controls
 
-The owner can select any configured subset of the three physical PCI devices, GPU-local NUMA memory binding or both-socket interleaving, CPU expert lanes (auto, 0, 8, 14 and, for interleave, 28), context capacity (8K, 32K, 128K, 256K and an experimental three-GPU 512K option), and MTP off/on. Single-GPU context is limited to 32K. All selected settings are validated against the host-generated whitelist. One Apply requests one model restart; it does not start a stopped bot. Desired and actual active hardware are separate status values. No hot GPU reassignment, free-form flags, firmware changes, clocks or power-cap adjustment. Actual fit is checked at launch; the 512K option is not a validated capacity claim.
+The owner can explicitly choose a physical subset of the configured one to four MI50s. Changing RAM binding, context, CPU expert lanes or MTP cannot silently change the GPU set. Each profile carries the exact PCI BDFs and NUMA nodes; a changed slot/node mapping requires regenerating the candidate, not reinterpreting a stale profile ID. Context capacities: 8K, 32K, 128K, 256K and experimental 512K with three or four cards; one GPU is limited to 32K capacity. The same pinned weights/pack are reused after hardware expansion. One Apply requests one model restart, never starts a stopped bot, and leaves other bots untouched.
 
-Initial profile: all three cards, interleaved host RAM, 128K capacity, automatic CPU expert lanes, MTP requested. Existing CPU masks are preserved by default. Local memory binding is deliberately rejected without conservative free-RAM headroom. Launch verifies HIP ordinals against actual BDFs and runs peer correctness for each selected pair inside the shared GPU lock. Only after every selected pair passes does it explicitly request the pinned Maya direct PCIe path (`MAYA_GLM_P2P=1`); the upstream default is off. A single GPU explicitly leaves it disabled. A passed pair test and a requested native path are not proof that every engine transfer uses P2P. Expert placement and prefill are automatic; the RAM-resident mode fails rather than enabling SSD expert offload. GPU-resident INT8 KV is used; unqualified HIP KV streaming remains off. No route-skipping Turbo.
+Prefer a single GPU NUMA island when selecting a fixed count. For local RAM binding, require a single island, available local RAM and CPUs within the existing MAG reservation; interleave retains the existing CPU mask. For mixed GPU NUMA nodes only interleave profiles are offered. At launch check available RAM, actual free GPU memory, fixed BDF/node mapping and every selected peer pair. The conservative capacity floor reserves 32 GiB host RAM, 8 GiB additional weight overhead, 6 GiB per GPU for workspace and the INT8 KV cache (64,352 bytes/token); it is a preflight, not a fit guarantee. No automatic SSD expert spill, smaller model or silent CPU inference fallback. Local binding also adjusts the upstream RAM-headroom budget so remote-node memory is not counted as usable local capacity. The actual engine must still prove fit. Single GPU uses no P2P; multi-GPU requests native P2P only after each pair passes. If cross-socket P2P fails, the selected native profile is rejected; host-staged operation has not been qualified. No route-skipping Turbo or unqualified HIP KV streaming.
 
 Maya exposes its own API and in-process context, not llama.cpp snapshot files. The room does not claim persistent slot support; erase requires a real model restart. Existing auxiliary operations that need llama.cpp save/restore are not yet qualified for this text-only backend.
 
 ## Automated host qualification
 
-Run the following on MAG as its owner, from the reviewed checkout. The command discovers the three gfx906 PCI devices, builds the isolated runtime, checks topology, provisions the upstream Python dependencies in a dedicated venv (versions recorded), downloads/verifies the weights, deploys the reviewed software, and temporarily activates the candidate. Before starting the candidate, it builds eight selected upstream gfx906 parity targets in a separate build directory, then runs every target on each of the three PCI-identified MI50s (24 microchecks). The existing GPU lock is held, each test is bounded, and pending Idol demand aborts qualification and restores the original bot. Missing explicit PASS markers, nonzero exits, incorrect device isolation, or incomplete checks block the run. This is kernel-level evidence, not full-model numerical parity. It measures two runs per requested MTP-on and MTP-off profile at 128K actual prompt tokens in a 256K window, with MAG's default goal sampling (temperature 0.3, top-p 0.9, seed 1), a 512-token generation cap and at least 256 completion tokens. Both profiles must produce valid complete streams. Selection uses the slower repetition of each profile; at least one profile must reach 25 decoded t/s on both runs. Ties prefer MTP off. The comparison records cached tokens, TTFT, wall time, end-to-end rate and available draft counters; a requested MTP profile is not proof of actual drafting. It restores the original Qwen configuration after success or failure; model files remain. Existing CPU bots and Idol keep their own lifecycle. By default it builds a reproducible 131072+ token coding prompt from tracked MAG source using the live tokenizer and records the exact source ranges. Alternatively pass an actual UTF-8 coding prompt file fitting the window. No synthetic padding or fake result.
+Run as the MAG owner from a reviewed checkout. The hardware-only mode builds the pinned runtime and parity targets, discovers the selected devices, and checks all selected peer pairs plus eight kernel microchecks per card under the existing GPU lock. It does not download the model, deploy or stop services. If GPUs are busy it refuses the test; use the existing supervisor to release the GPU in a maintenance window.
 
 ```sh
-bash ops/models/qualify-maya-glm53.sh
-# Optional, experimental: actually occupy at least 256K in a 512K window.
-bash ops/models/qualify-maya-glm53.sh --context=256
+# Today: one MI50, even with insufficient RAM for GLM Full.
+bash ops/models/qualify-maya-glm53.sh --gpus=1 --hardware-only
+# Later: fixed count, actual inference only if RAM/VRAM checks pass.
+bash ops/models/qualify-maya-glm53.sh --gpus=2
+bash ops/models/qualify-maya-glm53.sh --gpus=3 --context=128
+bash ops/models/qualify-maya-glm53.sh --gpus=4 --context=256
+# Explicitly restrict NUMA policy or extend the lane comparison:
+bash ops/models/qualify-maya-glm53.sh --gpus=4 --numa=interleave --context=128 --tune-cpu
 ```
+
+With no count specified, detect all visible gfx906 cards (one to four); explicit counts never silently decrease. Prefer the fewest NUMA islands. Automatic occupied contexts: 8K for one, 32K for two, 128K for three/four. Explicit 256K occupied context uses an experimental 512K window and needs three or four cards. The full qualification refuses insufficient available RAM before weight download or cutover. It provisions the dedicated venv (versions recorded), validates/reuses the model pack and generates a new hardware-specific candidate in the report directory. Only then does the explicit maintenance command deploy, temporarily stop/switch the GPU bot and test it. The original CPU masks and other services are preserved. No production model change persists after qualification.
+
+The fixed-count benchmark compares feasible local/interleave placements and requested MTP off/on with two repetitions each; optional CPU-lane tuning compares auto, 0, 8, 14 and 28 where feasible. Every planned profile must complete both runs. The slower repetition determines the winner, with ties preferring MTP off, then local. MAG goal sampling, actual occupied context, 512-token generation cap, at least 256 completion tokens, TTFT, cache and draft counters are recorded. The unchanged target is 25 t/s; below-target baseline results remain in the report. An unavailable local policy is reported rather than silently selected. MTP requested is not proof of actual drafting. Hardware-only evidence and the throughput winner are not production certification. The original Qwen configuration is restored after success/failure.
 
 This explicit maintenance command is not part of automated deployment. Its logs and package/commit/topology evidence are saved under the owner's `.local/state/mag-maya-qualification/`. A throughput pass alone does not establish coding quality, numerical parity, tool compatibility, or safe operation at other profiles. The script has not run on MAG yet. A throughput winner is evidence, not an automatic production profile change. Native tuned IQ2_S dispatch and HIP KV streaming remain unqualified; do not enable either blindly.
 
@@ -96,4 +105,4 @@ This explicit maintenance command is not part of automated deployment. Its logs 
 
 Record exact commit, model hash/quant, ROCm, kernel, BDFs, memory policy, clocks, power, prompt/seed and context. Run fixed prompt/decode cases at 8K, 32K, 128K and 256K actually occupied tokens, not merely configured ctx; distinguish cold/warm prefill, TTFT, decode and accepted MTP tokens. For the large model target compare 25–30 t/s decode at 128K against actual measurements and coding test outcomes on identical repository tasks. No speed or quality guarantee. Require zero P2P data mismatches, successful cancellation/Idol preemption and restoration of the prior model before considering deployment.
 
-For 128K occupied prompt tokens choose a 256K configured capacity; for 256K occupied choose the experimental 512K triple profile and verify fit. Use ops/models/bench-maya-glm53.py with an actual coding prompt file and minimum occupied-token gate. A passing fixture or native P2P test is not a full-model numerical parity test. Host build, GPU isolation, actual inference, tool-call/reasoning compatibility, restart/Idol handoff, power/thermal behavior, RAM residency, benchmark and rollback are required before promotion. No merge or deploy is performed by this draft.
+For 128K occupied prompt tokens choose a 256K configured capacity; for 256K occupied choose the experimental 512K three- or four-GPU profile and verify fit. Use ops/models/bench-maya-glm53.py with an actual coding prompt file and minimum occupied-token gate. A passing fixture or native P2P test is not a full-model numerical parity test. Host build, GPU isolation, actual inference, tool-call/reasoning compatibility, restart/Idol handoff, power/thermal behavior, RAM residency, benchmark and rollback are required before promotion. No merge or deploy is performed by this draft.

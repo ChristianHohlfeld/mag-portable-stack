@@ -64,8 +64,10 @@ def inspect(root, ids):
         node, problems = inspect_device(root, bdf, require_peer=len(ids) > 1)
         nodes.append(node)
         failures.extend(f"{bdf}: {problem}" for problem in problems)
-    if len(set(nodes)) != 1 or nodes[0] < 0:
-        failures.append("Selected GPUs must all be on one known NUMA node")
+    if any(n < 0 for n in nodes):
+        failures.append("Each GPU must have a known NUMA node")
+    elif len(set(nodes)) > 1:
+        print("Cross-NUMA layout: interleave only; direct peer traffic requires native data validation")
     for a, b in itertools.combinations(ids, 2):
         print(f"Required peer pair: {a} <-> {b}")
     for problem in failures:

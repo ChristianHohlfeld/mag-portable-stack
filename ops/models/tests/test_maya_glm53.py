@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """No GPU, network, or real model required for manifest/profile regression tests."""
+import contextlib
 import hashlib
+import io
 import importlib.util
 import json
 from pathlib import Path
 import tempfile
+import sys
 import unittest
 from unittest.mock import patch
 
@@ -109,6 +112,30 @@ class MayaTest(unittest.TestCase):
             with self.assertRaises(maya.subprocess.CalledProcessError):
                 maya.validated_peer_mode(Path("/runtime"), BDFS, {})
             self.assertEqual(run.call_count, 2)
+
+    def test_parity_process_output_and_exit(self):
+        with tempfile.TemporaryDirectory() as td, contextlib.redirect_stdout(io.StringIO()):
+            root = Path(td)
+            with (root / "gpu").open("w+b") as gpu, (root / "priority").open("w+b") as priority:
+                out = maya.parity_output([sys.executable, "-c", "print('PASS')"], None, gpu, priority, 5)
+                self.assertEqual(out.strip(), "PASS")
+                with self.assertRaises(ValueError):
+                    maya.parity_output([sys.executable, "-c", "print('PASS'); raise SystemExit(1)"],
+                                       None, gpu, priority, 5)
+                with self.assertRaises(maya.subprocess.TimeoutExpired):
+                    maya.parity_output([sys.executable, "-c", "import time; time.sleep(60)"],
+                                       None, gpu, priority, 0.1)
+
+    def test_parity_refuses_pending_idol_demand(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            with (root / "gpu").open("w+b") as gpu, (root / "priority").open("w+b") as priority:
+                with (root / "priority").open("rb") as demand:
+                    maya.fcntl.flock(demand, maya.fcntl.LOCK_EX | maya.fcntl.LOCK_NB)
+                    with patch.object(maya.subprocess, "Popen") as start:
+                        with self.assertRaisesRegex(ValueError, "Idol demand"):
+                            maya.parity_output(["test"], None, gpu, priority)
+                        start.assert_not_called()
 
 
 bench_spec = importlib.util.spec_from_file_location(

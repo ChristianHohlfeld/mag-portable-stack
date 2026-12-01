@@ -5,8 +5,12 @@ set -Eeuo pipefail
 ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
 source "$ROOT/ops/host.sh"
 [[ $(id -un) == "$MAG_OWNER" ]] || { echo "Run as MAG owner, not root" >&2; exit 78; }
-[[ $# == 1 && -r $1 && -f $1 ]] || { echo "Usage: bash $0 LONG_CODING_PROMPT.txt (at least 128K actual tokens)" >&2; exit 64; }
-PROMPT=$(realpath "$1")
+[[ $# -le 1 ]] || { echo "Usage: bash $0 [LONG_CODING_PROMPT.txt]" >&2; exit 64; }
+PROMPT=""
+if [[ $# == 1 ]]; then
+  [[ -r $1 && -f $1 ]] || exit 64
+  PROMPT=$(realpath "$1")
+fi
 REV=38f1b77fdf4230abe6cffd8d6ea2a4b59ec01dda
 RUNTIME="$(mag_render "$ROOT/ops/models/models.json" | jq -er '.runtime.dir')/$REV/maya-gfx906"
 MODEL="$MAG_OWNER_HOME/models/glm53-full-iq2"
@@ -114,7 +118,11 @@ done
 "$MODELD" status | jq -e '.bots.qwen | .state=="stopped" and .hardware_profile=="g7-i-256-m"' >/dev/null
 sudo -n "$MODELD" ctl qwen start
 wait_ready g7-i-256-m
-# Run a real user-supplied coding prompt, not synthetic token padding. A 128K
+if [[ -z $PROMPT ]]; then
+  PROMPT="$REPORT/coding-prompt.txt"
+  python3 "$ROOT/ops/models/make-maya-coding-prompt.py" --repo "$ROOT" --port "$PORT" --out "$PROMPT"
+fi
+# Run a real coding prompt, not synthetic token padding. A 128K
 # occupied context is not a 128K configured window. Store only timing/usage.
 python3 "$ROOT/ops/models/bench-maya-glm53.py" --port "$PORT" --prompt "$PROMPT" \
   --min-prompt-tokens 131072 --max-new 256 --repeat 2 --min-decode-tps 25 | tee "$REPORT/long-context.jsonl"

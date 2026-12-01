@@ -624,6 +624,29 @@ static bool stale_recovery() {
     !txn.find("boot_id") || txn.find("boot_id")->asStr() != boot;
 }
 
+static bool orphaned_qualification() {
+  if (!journal_present()) return false;
+  Val txn;
+  if (!mj::parse(read_file(g_lib_dir + "maya-qualification.json", 4 << 20), txn) ||
+      !txn.find("kind") || txn.find("kind")->asStr() != "qualification" ||
+      !txn.find("boot_id") ||
+      txn.find("boot_id")->asStr() != trim(read_file("/proc/sys/kernel/random/boot_id", 128))) return false;
+  const auto *pid = txn.find("owner_pid"), *start = txn.find("owner_start");
+  if (!pid || !start) return false; // legacy journal needs explicit recovery
+  const auto n = pid->asNum();
+  if (n < 2 || n > 4194304 || n != static_cast<int>(n) || start->asStr().empty()) return false;
+  const auto stat = read_file("/proc/" + std::to_string(static_cast<int>(n)) + "/stat", 8192);
+  const auto close = stat.rfind(')');
+  if (close == std::string::npos) return true;
+  std::istringstream fields(stat.substr(close + 1));
+  std::string value;
+  for (int i = 0; i <= 19; ++i) {
+    if (!(fields >> value)) return true;
+    if (i == 0 && (value == "Z" || value == "X" || value == "x")) return true;
+  }
+  return value != start->asStr();
+}
+
 static Val switch_status() {
   Val status;
   if (!mj::parse(read_file(g_state_dir + "/qwen.switch-status.json", 4096), status) ||
@@ -634,7 +657,7 @@ static Val switch_status() {
 }
 
 static bool recovery_blocked() {
-  if (stale_recovery()) return true;
+  if (stale_recovery() || orphaned_qualification()) return true;
   if (!journal_present()) return false;
   Val txn;
   if (!mj::parse(read_file(g_lib_dir + "maya-qualification.json", 4 << 20), txn)) return true;
@@ -652,7 +675,7 @@ static bool registered_maya() {
 
 static void apply_control(Bot &b, const std::string &verb) {
   logf(b.id + ": control " + verb);
-  if (b.id == "qwen" && stale_recovery()) return;
+  if (b.id == "qwen" && (stale_recovery() || orphaned_qualification())) return;
   if (verb == "mode:maya" || verb == "mode:qwen") {
     if (b.id != "qwen" || b.gpu_runtime.empty() || journal_present()) return;
     if (verb == "mode:maya" && (b.gpu_variant == "maya-glm53" || !registered_maya())) return;
@@ -1172,6 +1195,7 @@ int main(int argc, char **argv) {
   std::map<std::string, std::string> last;
   logf("mag-modeld: " + std::to_string(bots.size()) + " bots from " + config);
   time_t pruned = 0;
+  auto next_orphan_recovery = Clock::time_point::min();
   while (!g_stop) {
     if (time(nullptr) - pruned > 3600) {
       pruned = time(nullptr);
@@ -1186,6 +1210,13 @@ int main(int argc, char **argv) {
         if (active == "active" || active == "activating" || active == "reloading") systemctl("stop", kv.second.unit);
         kv.second.state = "failed";
         kv.second.detail = "Maya-Recovery erforderlich; Qwen bleibt aus";
+        if (orphaned_qualification() && Clock::now() >= next_orphan_recovery) {
+          // No synchronous recovery in the supervisor's polling loop.
+          // A still-running configuration helper may own install.lock;
+          // the bounded service retries on the next interval in that case.
+          systemctl("start", "mag-maya-orphan-recovery.service");
+          next_orphan_recovery = Clock::now() + std::chrono::seconds(30);
+        }
         continue;
       }
       step(kv.second);

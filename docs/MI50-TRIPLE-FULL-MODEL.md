@@ -82,10 +82,10 @@ Maya exposes its own API and in-process context, not llama.cpp snapshot files. T
 
 ## Automated host qualification
 
-Run the following on MAG as its owner, from the reviewed checkout. The command discovers the three gfx906 PCI devices, builds the isolated runtime, checks topology, provisions the upstream Python dependencies in a dedicated venv (versions recorded), downloads/verifies the weights, deploys the reviewed software, and temporarily activates the candidate. It measures two runs with MTP on and off at 128K actual prompt tokens in a 256K window, requiring at least 25 decoded t/s on the MTP-on runs. It restores the original Qwen configuration after success or failure; model files remain. Existing CPU bots and Idol keep their own lifecycle. Use an actual UTF-8 repository coding prompt containing at least 131072 tokens and fitting the configured window. No synthetic padding or fake result.
+Run the following on MAG as its owner, from the reviewed checkout. The command discovers the three gfx906 PCI devices, builds the isolated runtime, checks topology, provisions the upstream Python dependencies in a dedicated venv (versions recorded), downloads/verifies the weights, deploys the reviewed software, and temporarily activates the candidate. It measures two runs with MTP on and off at 128K actual prompt tokens in a 256K window, requiring at least 25 decoded t/s on the MTP-on runs. It restores the original Qwen configuration after success or failure; model files remain. Existing CPU bots and Idol keep their own lifecycle. By default it builds a reproducible 131072+ token coding prompt from tracked MAG source using the live tokenizer and records the exact source ranges. Alternatively pass an actual UTF-8 coding prompt file fitting the window. No synthetic padding or fake result.
 
 ```sh
-bash ops/models/qualify-maya-glm53.sh /path/to/long-coding-prompt.txt
+bash ops/models/qualify-maya-glm53.sh
 ```
 
 This explicit maintenance command is not part of automated deployment. Its logs and package/commit/topology evidence are saved under the owner's `.local/state/mag-maya-qualification/`. A throughput pass alone does not establish coding quality, numerical parity, tool compatibility, or safe operation at other profiles. The script has not run on MAG yet.

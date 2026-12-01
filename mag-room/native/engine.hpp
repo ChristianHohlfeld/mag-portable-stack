@@ -817,7 +817,16 @@ public:
     static const std::set<std::string> verbs = {"start", "stop", "restart", "freeze", "thaw"};
     if (!find(bot)) return false;
     const bool hardware = starts_with(verb, "hw:");
-    if (hardware) {
+    const bool mode_switch = verb == "mode:maya" || verb == "mode:qwen";
+    const Val snapshot = models_snapshot();
+    const Val *current = snapshot.find(bot);
+    if (bot == "qwen" && current && (jbool(*current, "mode_transaction") || jbool(*current, "recovery_required"))) return false;
+    if (mode_switch) {
+      if (bot != "qwen" || !current || jstr(*current, "model_mode").empty() ||
+          jstr(*current, "model_mode") == verb.substr(5) ||
+          (verb == "mode:maya" && !jbool(*current, "maya_registered"))) return false;
+      if (const Val *status = current->find("mode_switch"); status && jstr(*status, "status") == "switching") return false;
+    } else if (hardware) {
       const auto id = verb.substr(3);
       if (id.empty() || id.size() > 24 ||
           !std::all_of(id.begin(), id.end(), [](unsigned char c) {
@@ -829,7 +838,7 @@ public:
       if (!profiles || !profiles->isObj() || !profiles->find(id)) return false;
     } else if (!verbs.count(verb)) return false;
     const bool ok = write_atomic(room_.cfg.models_control + "/" + bot, verb + "\n", 0660);
-    if (ok && (verb == "stop" || verb == "restart" || hardware)) stop(bot);
+    if (ok && (verb == "stop" || verb == "restart" || hardware || mode_switch)) stop(bot);
     return ok;
   }
 

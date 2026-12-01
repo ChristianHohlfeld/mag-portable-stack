@@ -98,6 +98,7 @@ class MayaTest(unittest.TestCase):
 
     def test_native_peer_mode_requires_all_pairs(self):
         with patch.object(maya.subprocess, "run") as run:
+            run.return_value.stdout = "PASS: direct peer read/write, both directions, data checked.\n"
             self.assertEqual(maya.validated_peer_mode(Path("/runtime"), BDFS[:1], {}), "0")
             run.assert_not_called()
             self.assertEqual(maya.validated_peer_mode(Path("/runtime"), BDFS, {}), "1")
@@ -108,7 +109,8 @@ class MayaTest(unittest.TestCase):
 
     def test_peer_failure_does_not_enable_native_mode(self):
         with patch.object(maya.subprocess, "run",
-                          side_effect=[None, maya.subprocess.CalledProcessError(3, "peer-test")]) as run:
+                          side_effect=[maya.subprocess.CompletedProcess([], 0, "PASS: direct peer read/write, both directions, data checked.\n"),
+                                       maya.subprocess.CalledProcessError(3, "peer-test")]) as run:
             with self.assertRaises(maya.subprocess.CalledProcessError):
                 maya.validated_peer_mode(Path("/runtime"), BDFS, {})
             self.assertEqual(run.call_count, 2)
@@ -213,9 +215,23 @@ class MayaTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "placement changed"):
                 maya.qualification_profiles(spec, 32768, "auto", required_ram=1)
 
+    def test_staged_transfer_policy_never_enables_peer_access(self):
+        four = BDFS + ["0000:04:00.0"]
+        with patch.object(maya.subprocess, "run") as run:
+            run.return_value.stdout = "PASS: host-staged read/write, both directions, data checked.\n"
+            self.assertEqual(maya.validated_peer_mode(Path("/runtime"), four, {}, "staged"), "0")
+            self.assertEqual(run.call_count, 6)
+            self.assertTrue(all(call.args[0][-1] == "--staged" for call in run.call_args_list))
+            run.return_value.stdout = ""
+            with self.assertRaisesRegex(ValueError, "Missing transfer integrity"):
+                maya.validated_peer_mode(Path("/runtime"), four, {}, "staged")
+        with self.assertRaises(ValueError):
+            maya.validated_peer_mode(Path("/runtime"), four, {}, "untrusted")
+
     def test_four_card_peer_plan(self):
         four = BDFS + ["0000:04:00.0"]
         with patch.object(maya.subprocess, "run") as run:
+            run.return_value.stdout = "PASS: direct peer read/write, both directions, data checked.\n"
             self.assertEqual(maya.validated_peer_mode(Path("/runtime"), four, {}), "1")
             self.assertEqual(run.call_count, 6)
 

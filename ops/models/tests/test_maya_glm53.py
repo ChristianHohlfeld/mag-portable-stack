@@ -173,6 +173,11 @@ class MayaTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             maya.choose_devices(four, 4, reject_mixed)
 
+    def test_linux_available_ram_parser(self):
+        self.assertEqual(maya.parse_mem_available("MemTotal: 12345 kB\nMemAvailable:     8192 kB\n"), 8192*1024)
+        with self.assertRaises(ValueError):
+            maya.parse_mem_available("MemTotal: 12345 kB\n")
+
     def test_capacity_floor_scales_with_cards_and_context(self):
         g = maya.GIB
         one = maya.required_host_ram([32*g], 32768)

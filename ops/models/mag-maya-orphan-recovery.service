@@ -1,0 +1,16 @@
+# Started only by modeld when a temporary qualification owner disappeared.
+[Unit]
+Description=MAG abandoned Maya qualification recovery
+After=network.target
+ConditionPathExists=/usr/local/lib/mag-models/maya-qualification.json
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I /usr/local/lib/mag-models/maya-recovery.py recover-orphan
+TimeoutStartSec=10min
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/usr/local/lib/mag-models /var/lib/mag-models /run/lock
+PrivateTmp=yes

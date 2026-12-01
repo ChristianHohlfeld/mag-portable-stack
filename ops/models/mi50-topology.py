@@ -12,13 +12,13 @@ BDF = re.compile(r"[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]", re.ASCII)
 
 
 def validate_ids(ids):
-    if len(ids) not in (2, 3) or len(set(ids)) != len(ids):
-        raise ValueError("Select exactly two or three distinct PCI BDFs")
+    if not 1 <= len(ids) <= 4 or len(set(ids)) != len(ids):
+        raise ValueError("Select one to four distinct PCI BDFs")
     if any(not BDF.fullmatch(bdf) for bdf in ids):
         raise ValueError("Use full lowercase PCI BDFs (domain:bus:device.function)")
 
 
-def inspect_device(root, bdf):
+def inspect_device(root, bdf, require_peer=True):
     p = root / bdf
 
     def read(name):
@@ -35,15 +35,17 @@ def inspect_device(root, bdf):
     print(f"{bdf}: NUMA {node}, VRAM {total/GIB:.3f} GiB, visible {visible/GIB:.3f} GiB")
     if node < 0:
         failures.append("NUMA unknown")
-    if not 31 * GIB <= total <= 32 * GIB or visible < total:
-        failures.append("32 GiB VRAM / full visibility required")
+    if not 31 * GIB <= total <= 32 * GIB:
+        failures.append("32 GiB physical VRAM required")
+    if require_peer and visible < total:
+        failures.append("Full VRAM visibility required for peer access")
     for idx in (0, 2):
         start, end, flags = resources[idx]
         size = end - start + 1 if start else 0
         print(f"  BAR{idx}: {start:#x}..{end:#x}, {size/GIB:.6f} GiB")
-        if not (0 < start <= end < DMA_LIMIT and flags & 0x200):
+        if require_peer and not (0 < start <= end < DMA_LIMIT and flags & 0x200):
             failures.append(f"BAR{idx} invalid or outside native 44-bit DMA range")
-        if idx == 0 and size < 32 * GIB:
+        if require_peer and idx == 0 and size < 32 * GIB:
             failures.append("BAR0 smaller than 32 GiB")
     for q in (p.resolve(), *p.resolve().parents):
         if (q / "current_link_width").exists():
@@ -59,7 +61,7 @@ def inspect(root, ids):
     nodes = []
     failures = []
     for bdf in ids:
-        node, problems = inspect_device(root, bdf)
+        node, problems = inspect_device(root, bdf, require_peer=len(ids) > 1)
         nodes.append(node)
         failures.extend(f"{bdf}: {problem}" for problem in problems)
     if len(set(nodes)) != 1 or nodes[0] < 0:
@@ -68,7 +70,7 @@ def inspect(root, ids):
         print(f"Required peer pair: {a} <-> {b}")
     for problem in failures:
         print("NOT MET:", problem, file=sys.stderr)
-    print("Native peer test preconditions:", "NOT MET" if failures else "PASS")
+    print("Hardware/peer test preconditions:", "NOT MET" if failures else "PASS")
     return not failures
 
 

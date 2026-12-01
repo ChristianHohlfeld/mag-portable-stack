@@ -93,6 +93,23 @@ class MayaTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 maya.verified_file(p / "link")
 
+    def test_native_peer_mode_requires_all_pairs(self):
+        with patch.object(maya.subprocess, "run") as run:
+            self.assertEqual(maya.validated_peer_mode(Path("/runtime"), BDFS[:1], {}), "0")
+            run.assert_not_called()
+            self.assertEqual(maya.validated_peer_mode(Path("/runtime"), BDFS, {}), "1")
+            self.assertEqual(run.call_count, 3)
+            self.assertEqual([x.args[0][-2:] for x in run.call_args_list],
+                             [[BDFS[0], BDFS[1]], [BDFS[0], BDFS[2]], [BDFS[1], BDFS[2]]])
+            self.assertTrue(all(x.kwargs["check"] for x in run.call_args_list))
+
+    def test_peer_failure_does_not_enable_native_mode(self):
+        with patch.object(maya.subprocess, "run",
+                          side_effect=[None, maya.subprocess.CalledProcessError(3, "peer-test")]) as run:
+            with self.assertRaises(maya.subprocess.CalledProcessError):
+                maya.validated_peer_mode(Path("/runtime"), BDFS, {})
+            self.assertEqual(run.call_count, 2)
+
 
 bench_spec = importlib.util.spec_from_file_location(
     "bench_maya", Path(__file__).resolve().parents[1] / "bench-maya-glm53.py")

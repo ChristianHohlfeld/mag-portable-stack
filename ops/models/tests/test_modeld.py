@@ -462,7 +462,8 @@ def test_hardware_profiles():
                 "gpu_runtime_variant": "maya-glm53", "maya": {"runtime": str(runtime.parent.parent)},
                 "model": {"path": str(model), "local": True,
                           "sha256": hashlib.sha256(model.read_bytes()).hexdigest()},
-                "hardware_profiles": {"g1-i-8-m": profile(1, 8192), "g7-i-128-m": profile(3, 131072)},
+                "hardware_profiles": {"g1-i-8-m": profile(1, 8192), "g3-i-32-m": profile(2, 32768),
+                                      "g7-i-128-m": profile(3, 131072), "g15-i-128-m": profile(4, 131072)},
                 "default_hardware_profile": "g7-i-128-m"}}}
         config = root / "models.json"
         config.write_text(json.dumps(conf))
@@ -524,6 +525,13 @@ esac
             s = wait(lambda s: s["state"] == "ready" and s["hardware_active"] == "g7-i-128-m")
             assert s["ctx"] == 131072 and s["since"] == 200 and spec_hash() == initial, s
             assert (root / "calls").read_text().count("restart --no-block mag-model@qwen.service") == 1
+            for pid, n, generation in (("g3-i-32-m", 2, 300), ("g15-i-128-m", 4, 400)):
+                ctl("hw:" + pid)
+                wait(lambda s: s["hardware_profile"] == pid and s["state"] != "ready")
+                active(pid, generation)
+                s = wait(lambda s: s["state"] == "ready" and s["hardware_active"] == pid)
+                assert len(s["hardware_profiles"][pid]["devices"]) == n, s
+            assert (root / "calls").read_text().count("restart --no-block mag-model@qwen.service") == 3
         finally:
             proc.terminate()
             err = proc.communicate(timeout=10)[1]

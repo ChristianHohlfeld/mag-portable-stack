@@ -67,6 +67,15 @@ class TopologyTest(unittest.TestCase):
         self.assertFalse(self.ready())
         self.assertTrue(self.ready([IDS[2]]))  # single GPU does not require full peer BAR
 
+    def test_staged_preconditions_do_not_require_full_peer_bar(self):
+        for i in range(4):
+            self.card(i, node=i//2, visible=16*G, bar_size=16*G)
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            self.assertFalse(topology.inspect(self.root, IDS))
+            self.assertTrue(topology.inspect(self.root, IDS, require_peer=False))
+            self.card(3, node=-1, visible=16*G, bar_size=16*G)
+            self.assertFalse(topology.inspect(self.root, IDS, require_peer=False))
+
     def test_duplicate_invalid_and_wrong_count(self):
         for ids in ([IDS[0]]*3, ["../bad", IDS[1]], [], IDS+["0000:05:00.0"]):
             with self.assertRaises(ValueError):

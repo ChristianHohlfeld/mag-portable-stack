@@ -6,7 +6,9 @@ if [[ -z ${MAG_BUILD_PINNED:-} ]] && taskset -c "${MAG_BUILD_CPUS:-28-55}" true 
 fi
 ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
 source "$ROOT/ops/host.sh"
-[[ $(id -un) == "$MAG_OWNER" && $# == 0 ]] || exit 78
+[[ $(id -un) == "$MAG_OWNER" && $# -le 1 ]] || exit 78
+MODE=${1:-runtime}
+[[ $MODE == runtime || $MODE == --parity ]] || exit 64
 REV=38f1b77fdf4230abe6cffd8d6ea2a4b59ec01dda
 GGML=3cf03257f219afbe7334045ff7c6a06ac68c627d
 ROCM=$(readlink -f "$MAG_IDOL_BASE/rocm-6.3.4/current")
@@ -35,8 +37,12 @@ if [[ -e $OUT/ready || -L $OUT/ready ]]; then
   }
   verify_checkout "$MAYA_URL" "$REV" "$OUT/src"
   verify_checkout "$GGML_URL" "$GGML" "$OUT/ggml"
-  echo "Pinned Maya already built; do not overwrite a running runtime"
-  exit 0
+  if [[ $MODE == runtime ]]; then
+    echo "Pinned Maya already built; do not overwrite a running runtime"
+    exit 0
+  fi
+elif [[ $MODE == --parity ]]; then
+  echo "Build the pinned runtime before its separate parity targets" >&2; exit 78
 fi
 # A failed fetch in an otherwise empty, unborn checkout can be resumed safely.
 # Do not delete, reset, or replace a checkout containing local work.
@@ -65,12 +71,26 @@ checkout "$MAYA_URL" "$REV" "$OUT/src"
 checkout "$GGML_URL" "$GGML" "$OUT/ggml"
 export ROCM_PATH="$ROCM" HIP_PATH="$ROCM" PATH="$ROCM/bin:$PATH"
 # On Broadwell, native CPU selection includes AVX2, not AVX-512.
-cmake -S "$OUT/src" -B "$OUT/build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+BUILD="$OUT/build"
+TESTS=OFF
+if [[ $MODE == --parity ]]; then
+  BUILD="$OUT/parity-build"
+  TESTS=ON
+fi
+cmake -S "$OUT/src" -B "$BUILD" -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DMAYA_ENABLE_HIP=ON -DMAYA_ENABLE_CUDA=OFF -DMAYA_PREFILL_MMQ=ON \
-  -DMAYA_NATIVE_EXPERTS=ON -DMAYA_GGML_DIR="$OUT/ggml" -DMAYA_BUILD_TESTS=OFF \
+  -DMAYA_NATIVE_EXPERTS=ON -DMAYA_GGML_DIR="$OUT/ggml" -DMAYA_BUILD_TESTS="$TESTS" \
   -DCMAKE_HIP_ARCHITECTURES=gfx906 -DCMAKE_HIP_COMPILER="$ROCM/lib/llvm/bin/clang++" \
   -DCMAKE_PREFIX_PATH="$ROCM;$ROCM/lib/cmake" -DCMAKE_BUILD_RPATH="$ROCM/lib"
-cmake --build "$OUT/build" --target maya -j "${MAG_BUILD_JOBS:-8}"
+if [[ $MODE == --parity ]]; then
+  # The same pinned sources/toolchain, but a separate build directory so an
+  # already-ready engine is never relinked while production may be using it.
+  cmake --build "$BUILD" -j "${MAG_BUILD_JOBS:-8}" --target \
+    hip_intrinsics hip_expert_kernel_bench glm_mv_bench glm_attn_bench \
+    hip_prefill_mmq_parity hip_expert_cache_staging hip_glm_handoff hip_prefill_native_batch
+  exit 0
+fi
+cmake --build "$BUILD" --target maya -j "${MAG_BUILD_JOBS:-8}"
 "$ROCM/lib/llvm/bin/clang++" -x hip --offload-arch=gfx906 --rocm-path="$ROCM" -O2 -std=c++17 \
   "$ROOT/ops/models/mi50-peer-test.hip.cpp" -L"$ROCM/lib" -lamdhip64 -Wl,-rpath,"$ROCM/lib" -o "$OUT/peer-test"
 "$ROCM/lib/llvm/bin/clang++" --rocm-path="$ROCM" -I"$ROCM/include" -O2 -std=c++17 \

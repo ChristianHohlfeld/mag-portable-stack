@@ -14,6 +14,8 @@ def main():
     ap.add_argument("--min-prompt-tokens", type=int, required=True)
     ap.add_argument("--max-new", type=int, default=256)
     ap.add_argument("--repeat", type=int, default=2)
+    ap.add_argument("--min-decode-tps", type=float, default=0,
+                    help="Fail acceptance if reported decode throughput is below this threshold")
     a = ap.parse_args()
     if not 1024 <= a.port <= 65535 or a.min_prompt_tokens < 1 or a.max_new < 1 or a.repeat < 1:
         ap.error("Invalid benchmark bounds")
@@ -28,6 +30,7 @@ def main():
         "max_tokens": a.max_new, "temperature": 0.0, "seed": 1, "stream": True,
         "stream_options": {"include_usage": True}, "return_progress": True,
         "chat_template_kwargs": {"enable_thinking": True}}
+    failed = False
     for run in range(a.repeat):
         req = urllib.request.Request(base + "/v1/chat/completions",
                 data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
@@ -53,10 +56,16 @@ def main():
             raise SystemExit(f"Insufficient actual occupied context/output: {usage}")
         # The server reports its own prefill/decode timings separately from
         # wall-clock TTFT; do not infer cold speed from a warmed request.
+        decode = timings.get("predicted_per_second")
+        if a.min_decode_tps and (not isinstance(decode, (int, float)) or decode < a.min_decode_tps):
+            failed = True
         print(json.dumps({"run": run + 1, "actual_prompt_tokens": actual,
             "cached_tokens": usage.get("prompt_tokens_details", {}).get("cached_tokens"),
             "completion_tokens": usage["completion_tokens"], "ttft_s": first - start,
-            "wall_s": end - start, "server_timings": timings}, sort_keys=True), flush=True)
+            "wall_s": end - start, "decode_tps": decode, "server_timings": timings}, sort_keys=True), flush=True)
+
+    if failed:
+        raise SystemExit("Required decode throughput not reached")
 
 
 if __name__ == "__main__":

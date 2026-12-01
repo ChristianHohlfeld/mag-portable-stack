@@ -9,10 +9,12 @@ import json
 import os
 from pathlib import Path
 import re
+import signal
 import stat
 import subprocess
 import sys
 import tempfile
+import time
 
 REV = "38f1b77fdf4230abe6cffd8d6ea2a4b59ec01dda"
 MODEL_REV = "346b3591c7f28d1a23716f97a065ecf12ec14771"
@@ -380,6 +382,109 @@ def launch(a):
     os.execvpe(cmd[0], cmd, env)
 
 
+# Selected pinned upstream microchecks; success requires the explicit marker,
+# not merely a zero exit status (a skipped test is not a pass).
+PARITY_CASES = (
+    ("hip_intrinsics", (), "HIP intrinsics parity OK:"),
+    ("hip_expert_kernel_bench", ("--parity-only",), "hip_expert_kernel_bench: PASS"),
+    ("glm_mv_bench", ("--parity-only",), "glm_mv_bench: PASS"),
+    ("glm_attn_bench", ("--parity-only",), "glm_attn_bench: PASS"),
+    ("hip_prefill_mmq_parity", (), "MMQ parity screen passed"),
+    ("hip_expert_cache_staging", (), "HIP expert staging: variable slots, repeated payloads, close/reopen passed"),
+    ("hip_glm_handoff", (), "PASS invalid decode/predicted/lookahead and prompt routing:"),
+    ("hip_prefill_native_batch", (), "Native prefill batch parity: PASS"),
+)
+
+
+def parity_priority(priority):
+    try:
+        fcntl.flock(priority, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        raise ValueError("Idol demand pending; stop qualification") from None
+    fcntl.flock(priority, fcntl.LOCK_UN)
+
+
+def parity_output(command, env, gpu, priority, seconds=180):
+    # No GPU access outside the existing shared lock. Keep it inherited by
+    # the test process if the qualification parent disappears. A demand from
+    # Idol cancels the test rather than waiting for its full deadline.
+    parity_priority(priority)
+    with tempfile.TemporaryFile() as output:
+        child = subprocess.Popen(command, env=env, stdout=output, stderr=subprocess.STDOUT,
+                                 start_new_session=True, pass_fds=(gpu.fileno(),))
+        deadline = time.monotonic() + seconds
+        try:
+            while child.poll() is None:
+                parity_priority(priority)
+                if time.monotonic() >= deadline:
+                    raise subprocess.TimeoutExpired(command, seconds)
+                time.sleep(0.2)
+            parity_priority(priority)
+        finally:
+            if child.poll() is None:
+                try:
+                    os.killpg(child.pid, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+                try:
+                    child.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    try:
+                        os.killpg(child.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                    child.wait()
+            output.seek(0)
+            report = output.read().decode("utf-8", errors="replace")
+            print(report, end="" if report.endswith("\n") else "\n", flush=True)
+        require(child.returncode == 0, f"Parity command failed: {command[0]} ({child.returncode})")
+        return report
+
+
+def parity(a):
+    runtime = a.runtime.absolute()
+    runtime_check(runtime)
+    require(len(a.bdfs) == 3, "Parity requires three physical MI50s")
+    check_devices(a.bdfs)
+    env = clean_env()
+    rocm = Path((runtime / "rocm-path").read_text().strip())
+    env["LD_LIBRARY_PATH"] = str(rocm / "lib")
+    build = runtime / "parity-build"
+    for test, _, _ in PARITY_CASES:
+        require((build / test).is_file() and os.access(build / test, os.X_OK),
+                f"Missing parity executable: {test}")
+    lock = os.environ.get("MAG_GPU_LOCK", "/var/lib/mag-idol/gpu.lock")
+
+    def interrupted(_signum, _frame):
+        raise InterruptedError("Parity interrupted")
+
+    previous = signal.signal(signal.SIGTERM, interrupted)
+    try:
+        with open(lock, "rb") as gpu, open(lock + ".idol", "rb") as priority:
+            fcntl.flock(gpu, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            inventory = parity_output([str(runtime / "hip-inventory")], env, gpu, priority, 30)
+            rows = [line.split() for line in inventory.splitlines()]
+            mapping = {row[1].lower(): row[0] for row in rows
+                       if len(row) == 3 and row[2].split(":")[0] == "gfx906"}
+            require(set(mapping) == set(a.bdfs), "Parity inventory does not match the three selected MI50s")
+            count = 0
+            for bdf in a.bdfs:
+                card_env = dict(env, HIP_VISIBLE_DEVICES=mapping[bdf])
+                visible = parity_output([str(runtime / "hip-inventory")], card_env, gpu, priority, 30)
+                rows = visible.split()
+                require(len(rows) == 3 and rows[0] == "0" and rows[1].lower() == bdf
+                        and rows[2].split(":")[0] == "gfx906", "Single-card HIP isolation not confirmed")
+                for name, args, marker in PARITY_CASES:
+                    print(f"Parity {bdf}: {name}", flush=True)
+                    result = parity_output([str(build / name), *args], card_env, gpu, priority)
+                    require(marker in result, f"Missing positive parity result: {name}")
+                    count += 1
+            require(count == 3 * len(PARITY_CASES), "Incomplete parity suite")
+            print(f"PASS: {count} selected gfx906 microchecks on three physical MI50s", flush=True)
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="action", required=True)
@@ -392,12 +497,15 @@ def main():
     p.add_argument("--bdfs", nargs=3, required=True)
     p.add_argument("--cpus", default="28-55")
     p.add_argument("--output", type=Path, required=True)
+    q = sub.add_parser("parity")
+    q.add_argument("--runtime", type=Path, required=True)
+    q.add_argument("--bdfs", nargs=3, required=True)
     r = sub.add_parser("launch")
     r.add_argument("--config", type=Path, required=True)
     r.add_argument("--bot", required=True)
     a = parser.parse_args()
     try:
-        {"download": download, "prepare": prepare, "launch": launch}[a.action](a)
+        {"download": download, "prepare": prepare, "parity": parity, "launch": launch}[a.action](a)
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
         print("MAG Maya:", exc, file=sys.stderr)
         if a.action == "launch":

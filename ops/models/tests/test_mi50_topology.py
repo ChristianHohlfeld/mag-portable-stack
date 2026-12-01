@@ -12,7 +12,7 @@ spec = importlib.util.spec_from_file_location(
 topology = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(topology)
 G = topology.GIB
-IDS = ["0000:01:00.0", "0000:02:00.0", "0000:03:00.0"]
+IDS = ["0000:01:00.0", "0000:02:00.0", "0000:03:00.0", "0000:04:00.0"]
 
 
 class TopologyTest(unittest.TestCase):
@@ -40,44 +40,45 @@ class TopologyTest(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             return topology.inspect(self.root, ids)
 
-    def test_three_same_node(self):
-        for i in range(3):
+    def test_one_to_four_same_node(self):
+        for i in range(4):
             self.card(i, node=1)
-        self.assertTrue(self.ready())
-        self.assertTrue(self.ready(IDS[:2]))
+        for n in range(1, 5):
+            self.assertTrue(self.ready(IDS[:n]))
 
     def test_mixed_or_unknown_numa(self):
-        for i in range(3):
+        for i in range(4):
             self.card(i)
         self.card(2, node=1)
-        self.assertFalse(self.ready())
+        self.assertTrue(self.ready())  # mixed NUMA is inspected, not presumed peer-capable
         self.card(2, node=-1)
         self.assertFalse(self.ready())
 
     def test_address_limit(self):
-        for i in range(3):
+        for i in range(4):
             self.card(i)
         self.card(2, base=1 << 44)
         self.assertFalse(self.ready())
 
     def test_partial_visibility(self):
-        for i in range(3):
+        for i in range(4):
             self.card(i)
         self.card(2, visible=16*G, bar_size=16*G)
         self.assertFalse(self.ready())
+        self.assertTrue(self.ready([IDS[2]]))  # single GPU does not require full peer BAR
 
     def test_duplicate_invalid_and_wrong_count(self):
-        for ids in ([IDS[0]]*3, ["../bad", IDS[1]], IDS[:1], IDS+["0000:04:00.0"]):
+        for ids in ([IDS[0]]*3, ["../bad", IDS[1]], [], IDS+["0000:05:00.0"]):
             with self.assertRaises(ValueError):
                 topology.validate_ids(ids)
 
     def test_pair_plan(self):
-        for i in range(3):
+        for i in range(4):
             self.card(i)
         output = io.StringIO()
         with contextlib.redirect_stdout(output):
             self.assertTrue(topology.inspect(self.root, IDS))
-        self.assertEqual(output.getvalue().count("Required peer pair:"), 3)
+        self.assertEqual(output.getvalue().count("Required peer pair:"), 6)
 
 
 if __name__ == "__main__":

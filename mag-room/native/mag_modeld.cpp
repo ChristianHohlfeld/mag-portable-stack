@@ -65,7 +65,16 @@ static std::string read_file(const std::string &path, size_t cap = 1 << 20) {
   return s;
 }
 
-static bool write_atomic(const std::string &path, const std::string &body, mode_t mode = 0644) {
+static bool sync_parent(const std::string &path) {
+  const auto parent = path.substr(0, path.find_last_of('/'));
+  int fd = open(parent.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+  if (fd < 0) return false;
+  const bool ok = fsync(fd) == 0;
+  close(fd);
+  return ok;
+}
+
+static bool write_atomic(const std::string &path, const std::string &body, mode_t mode = 0644, bool durable = false) {
   const std::string tmp = path + ".tmp";
   int fd = open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, mode);
   if (fd < 0) return false;
@@ -75,9 +84,10 @@ static bool write_atomic(const std::string &path, const std::string &body, mode_
     if (n <= 0) { close(fd); unlink(tmp.c_str()); return false; }
     off += (size_t)n;
   }
-  fchmod(fd, mode);
+  if (fchmod(fd, mode) != 0 || (durable && fsync(fd) != 0)) { close(fd); unlink(tmp.c_str()); return false; }
   close(fd);
-  return rename(tmp.c_str(), path.c_str()) == 0;
+  if (rename(tmp.c_str(), path.c_str()) != 0) { unlink(tmp.c_str()); return false; }
+  return !durable || sync_parent(path);
 }
 
 static std::string trim(std::string s) {
@@ -500,8 +510,9 @@ static bool flag(const std::string &bot, const char *name) {
 }
 static void set_flag(const std::string &bot, const char *name, bool on) {
   const std::string p = g_state_dir + "/" + bot + "." + name;
-  if (on) write_atomic(p, "1\n");
-  else unlink(p.c_str());
+  if (on) {
+    if (!write_atomic(p, "1\n", 0644, true)) logf("Cannot persist " + p);
+  } else if (unlink(p.c_str()) == 0 && !sync_parent(p)) logf("Cannot persist removal of " + p);
 }
 
 static void track(const std::string &bot, Artifact &a) {
@@ -622,6 +633,13 @@ static Val switch_status() {
   return status;
 }
 
+static bool recovery_blocked() {
+  if (stale_recovery()) return true;
+  if (!journal_present()) return false;
+  const Val status = switch_status();
+  return status.find("status") && status.find("status")->asStr() == "failed";
+}
+
 static bool registered_maya() {
   struct stat st{};
   return lstat((g_lib_dir + "maya-registered.json").c_str(), &st) == 0 && S_ISREG(st.st_mode);
@@ -646,7 +664,7 @@ static void apply_control(Bot &b, const std::string &verb) {
       return;
     }
     if (id == b.hardware_profile) return;
-    if (!write_atomic(hardware_path(b.id), id + "\n") || !configure_hardware(b, id)) {
+    if (!write_atomic(hardware_path(b.id), id + "\n", 0644, true) || !configure_hardware(b, id)) {
       logf(b.id + ": could not persist hardware profile");
       return;
     }
@@ -814,6 +832,9 @@ static void step(Bot &b) {
   b.ever_ready = false;
   b.observed_start = false;
 
+  // During a backend transaction a confirmed stopped unit must be reported
+  // as stopped even while its newly selected artifact is being verified.
+  if (b.id == "qwen" && journal_present() && flag(b.id, "stopped")) { b.state = "stopped"; return; }
   if (m.verify == Artifact::BAD) { b.state = "corrupt"; b.detail = m.verify_detail; return; }
   if (m.exists && m.expected() && m.size > m.expected()) {
     b.state = "corrupt";
@@ -956,7 +977,7 @@ static void write_status(const std::map<std::string, Bot> &bots) {
       v["maya_registered"] = registered_maya();
       v["mode_transaction"] = journal_present();
       v["mode_switch"] = switch_status();
-      v["recovery_required"] = stale_recovery();
+      v["recovery_required"] = recovery_blocked();
     }
     if (b.gpu_variant == "maya-glm53") {
       v["hardware_profiles"] = b.hardware_profiles;
@@ -1155,7 +1176,9 @@ int main(int argc, char **argv) {
     for (auto &kv : bots) {
       // A broken boot recovery must never block the other CPU bots or
       // launch the interrupted Qwen candidate. Recovery is scoped to Qwen.
-      if (kv.first == "qwen" && stale_recovery()) {
+      if (kv.first == "qwen" && recovery_blocked()) {
+        const auto active = unit_state(kv.second.unit).active;
+        if (active == "active" || active == "activating" || active == "reloading") systemctl("stop", kv.second.unit);
         kv.second.state = "failed";
         kv.second.detail = "Maya-Recovery erforderlich; Qwen bleibt aus";
         continue;

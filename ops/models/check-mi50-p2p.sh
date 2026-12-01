@@ -3,8 +3,8 @@
 set -euo pipefail
 ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
 mode=${1:-}
-[[ ( $# == 3 || $# == 4 ) && ( $mode == inspect || $mode == test ) ]] || {
-  echo "Usage: bash $0 inspect|test PCI_BDF_A PCI_BDF_B [PCI_BDF_C]" >&2
+[[ $# -ge 2 && $# -le 5 && ( $mode == inspect || $mode == test ) ]] || {
+  echo "Usage: bash $0 inspect|test PCI_BDF_A [PCI_BDF_B [PCI_BDF_C [PCI_BDF_D]]]" >&2
   exit 2
 }
 shift
@@ -14,6 +14,7 @@ if [[ $mode == inspect ]]; then
 fi
 # Native peer accesses are intentionally blocked when firmware/NUMA preconditions fail.
 "${inspect[@]}" --require-ready "$@"
+if [[ $# == 1 ]]; then echo "Single GPU: peer test not applicable"; exit 0; fi
 source "$ROOT/ops/host.sh"
 ROCM=$(readlink -f "$MAG_IDOL_BASE/rocm-6.3.4/current")
 [[ -x $ROCM/lib/llvm/bin/clang++ ]] || { echo "Existing MAG ROCm missing" >&2; exit 2; }
@@ -32,7 +33,7 @@ check_priority() {
 }
 check_priority
 "${inspect[@]}" --require-ready "$@"
-unset HIP_VISIBLE_DEVICES ROCR_VISIBLE_DEVICES CUDA_VISIBLE_DEVICES GPU_DEVICE_ORDINAL
+unset HIP_VISIBLE_DEVICES ROCR_VISIBLE_DEVICES CUDA_VISIBLE_DEVICES GPU_DEVICE_ORDINAL HSA_OVERRIDE_GFX_VERSION
 devices=("$@")
 pairs=0
 for ((i=0;i<${#devices[@]};i++)); do

@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import re
 import signal
+import shutil
 import stat
 import subprocess
 import sys
@@ -30,6 +31,15 @@ HASHES = [
     "b8f96f7183eba431e047c52adab9091b3e465819c83c8c42ed94697b63507708",
 ]
 NAMES = [f"GLM-5.3-UD-IQ2_M-{i:05d}-of-00006.gguf" for i in range(1, 7)]
+XS_REV = "2fb34fe0d9398f33782b6ece7dca1bb798f8b168"
+XS_NAMES = [f"GLM-5.3-Maya-XS-{i:05d}-of-00004.gguf" for i in range(1, 5)]
+XS_SIZES = [47680896576, 47406972992, 47620593024, 27281804864]
+XS_HASHES = [
+    "3c9b12e7d36c675e961185cd947841f650745abcb746b4c5042c2e97212cf75c",
+    "3be4fd84c71938ab39a6834c8e70aba411e766b80fb68cd48c5f95d8b6bb16d8",
+    "26ac27adf0d5d441aa10daf3cfb7eb7745447be26a8bce4cbdc7794f4c093fad",
+    "ef968744e05d5f062e203dc22146700db00e35c80655cc4880cfeee047500c26",
+]
 GIB = 1 << 30
 BDF = re.compile(r"[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]", re.ASCII)
 
@@ -37,6 +47,15 @@ BDF = re.compile(r"[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]", re.ASCII)
 def require(ok, message):
     if not ok:
         raise ValueError(message)
+
+
+def quant_info(quant):
+    # Both immutable model manifests come from G53_MODELS in pinned Maya maya.py.
+    if quant == "iq2":
+        return NAMES, SIZES, HASHES, MODEL_REPO, MODEL_REV, "UD-IQ2_M", "UD-IQ2_M"
+    if quant == "xs":
+        return XS_NAMES, XS_SIZES, XS_HASHES, "peasantsmith/GLM-5.3-Maya-GGUF", XS_REV, "Maya-XS", "Maya-XS"
+    raise ValueError("Unknown Full GLM quantization")
 
 
 def sha(path):
@@ -134,12 +153,12 @@ GPU_WORKSPACE = 6 * GIB
 KV_BYTES_PER_TOKEN = 64352  # pinned upstream docs/GLM53.md, INT8 resident KV
 
 
-def required_host_ram(vram, ctx):
+def required_host_ram(vram, ctx, quant="iq2"):
     require(vram and all(v >= 0 for v in vram), "Invalid VRAM inventory")
     require(8192 <= ctx <= 524288, "Invalid context capacity")
     usable = max(0, sum(max(0, v - GPU_WORKSPACE) for v in vram)
                  - ctx * KV_BYTES_PER_TOKEN)
-    return max(0, sum(SIZES) + 8 * GIB - usable) + HOST_HEADROOM
+    return max(0, sum(quant_info(quant)[1]) + 8 * GIB - usable) + HOST_HEADROOM
 
 
 def parse_mem_available(text):
@@ -152,7 +171,7 @@ def mem_available():
     return parse_mem_available(Path("/proc/meminfo").read_text())
 
 
-def capacity_check(devices, ctx, idle=False):
+def capacity_check(devices, ctx, idle=False, quant="iq2"):
     vram = []
     for b in devices:
         p = Path("/sys/bus/pci/devices") / b
@@ -160,7 +179,7 @@ def capacity_check(devices, ctx, idle=False):
         used = int((p / "mem_info_vram_used").read_text()) if idle else 0
         require(0 <= used <= total, "Invalid VRAM usage")
         vram.append(total - used)
-    need = required_host_ram(vram, ctx)
+    need = required_host_ram(vram, ctx, quant)
     available = mem_available()
     print(f"RAM capacity floor: {need/GIB:.1f} GiB available required; {available/GIB:.1f} GiB available",
           flush=True)
@@ -212,7 +231,7 @@ def discover(a):
 
 def capacity(a):
     check_devices(a.bdfs, a.transfer)
-    capacity_check(a.bdfs, a.ctx)
+    capacity_check(a.bdfs, a.ctx, quant=a.quant)
 
 
 def profiles(bdfs, nodes=None):
@@ -261,13 +280,28 @@ def pack_paths(pack):
 
 
 def download(a):
+    names, sizes, hashes, repo, revision, folder, _ = quant_info(a.quant)
     model = a.model_dir.absolute()
     model.mkdir(parents=True, exist_ok=True)
     require(not model.is_symlink(), "Refuse symlinked model directory")
     # Explicit command, exactly one writer; never overwrite existing weights.
     with (model / ".mag-download.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        for name, size, digest in zip(NAMES, SIZES, HASHES):
+        remaining = 0
+        for name, size in zip(names, sizes):
+            final, part = model / name, model / (name + ".part")
+            if final.exists() or final.is_symlink():
+                require(identity(final)[2] == size, f"Wrong size: {final}")
+                continue
+            have = identity(part)[2] if part.exists() or part.is_symlink() else 0
+            require(have <= size, f"Oversized partial file: {part}")
+            remaining += size - have
+        # Reserve disk space for dense pack and OS. This is a conservative floor,
+        # not a promise of the exact final pack size.
+        free = shutil.disk_usage(model).free
+        require(free >= remaining + 32 * GIB,
+                f"Insufficient disk: {free/GIB:.1f} GiB free; need {remaining/GIB:.1f} GiB remaining weights + 32 GiB reserve")
+        for name, size, digest in zip(names, sizes, hashes):
             final = model / name
             if final.exists() or final.is_symlink():
                 verified_file(final, digest, size)
@@ -276,7 +310,7 @@ def download(a):
             if part.exists() or part.is_symlink():
                 require(identity(part)[2] <= size, f"Oversized partial file: {part}")
             if not part.exists() or part.stat().st_size != size:
-                url = f"https://huggingface.co/{MODEL_REPO}/resolve/{MODEL_REV}/UD-IQ2_M/{name}"
+                url = f"https://huggingface.co/{repo}/resolve/{revision}/{folder}/{name}"
                 subprocess.run(["curl", "--fail", "--location", "--retry", "3",
                                 "--continue-at", "-", "--output", str(part), url],
                                env=clean_env(), check=True)
@@ -295,6 +329,7 @@ def prepare(a):
 
 
 def prepare_locked(a):
+    names, sizes, hashes, _, revision, _, label = quant_info(a.quant)
     runtime, model, python = map(lambda p: p.absolute(), (a.runtime, a.model_dir, a.python))
     nodes = check_devices(a.bdfs, a.transfer)
     runtime_check(runtime)
@@ -303,15 +338,15 @@ def prepare_locked(a):
                 "Build the staged-transfer parity executable first")
     require(python.is_file() and os.access(python, os.X_OK), "Dedicated Maya Python missing")
     require(model.is_dir() and not model.is_symlink(), "Model directory missing")
-    require({p.name for p in model.glob("*.gguf")} == set(NAMES), "Expected exactly the six pinned GGUF shards")
+    require({p.name for p in model.glob("*.gguf")} == set(names), "Expected exactly the selected pinned GGUF shards")
     pack = model / "mag-maya-pack"
     manifest = model / "mag-maya-manifest.json"
     if pack.exists() or manifest.exists():
         # The verified weights are independent of GPU count; keep them across upgrades.
-        validate_manifest({"manifest": str(manifest), "manifest_sha256": sha(manifest)})
+        validate_manifest({"manifest": str(manifest), "manifest_sha256": sha(manifest), "quant": a.quant})
     else:
         entries = {}
-        for n, size, digest in zip(NAMES, SIZES, HASHES):
+        for n, size, digest in zip(names, sizes, hashes):
             print(f"Verifying {n}", flush=True)
             entries[n] = verified_file(model / n, digest, size)
         pack = model / "mag-maya-pack"
@@ -320,14 +355,14 @@ def prepare_locked(a):
         env = clean_env()
         env["MAYA_GGUF_PY"] = str(runtime / "ggml/gguf-py")
         subprocess.run([str(python), str(runtime / "src/tools/iq_pack.py"),
-                        "--gguf", str(model / NAMES[0]), "--out", str(temp), "--compat-bf16"],
+                        "--gguf", str(model / names[0]), "--out", str(temp), "--compat-bf16"],
                        env=env, check=True)
         pack_paths(temp)
         # Match the pinned upstream pack_step's sources.json format.
         atomic_json(temp / "sources.json", {"files": [
             {"name": n, "size": size, "mtime_ns": (model / n).stat().st_mtime_ns}
-            for n, size in zip(NAMES, SIZES)]})
-        for n in NAMES:
+            for n, size in zip(names, sizes)]})
+        for n in names:
             require(identity(model / n) == entries[n]["identity"], f"Shard changed while packing: {n}")
         # No replacement or deletion of model data; failed pack builds stay isolated.
         temp.rename(pack)
@@ -335,14 +370,14 @@ def prepare_locked(a):
             entries[str(p.relative_to(model))] = verified_file(p)
         manifest = model / "mag-maya-manifest.json"
         require(not manifest.exists(), "Manifest already exists; refuse replacement")
-        atomic_json(manifest, {"schema": 1, "model_revision": MODEL_REV, "source_revision": REV, "files": entries})
+        atomic_json(manifest, {"schema": 1, "model_revision": revision, "source_revision": REV, "files": entries})
     default_ctx = 32768 if len(a.bdfs) == 1 else 131072
     default_profile = f"g{(1 << len(a.bdfs))-1}-i-{default_ctx//1024}-m"
-    out = {"gpu_runtime_variant": "maya-glm53", "label": "GLM-5.3 Full 744B · UD-IQ2_M" + (" · host-staged" if a.transfer == "staged" else ""),
+    out = {"gpu_runtime_variant": "maya-glm53", "label": f"GLM-5.3 Full 744B · {label}" + (" · host-staged" if a.transfer == "staged" else ""),
            "gpu": "mi50", "thinking_control": "toggle", "cpus": a.cpus, "threads": 28,
            "ctx": default_ctx, "room_ctx": default_ctx - min(8192, default_ctx // 4),
-           "model": {"path": str(model / NAMES[0]), "local": True, "size": SIZES[0], "sha256": HASHES[0]},
-           "maya": {"runtime": str(runtime), "python": str(python), "manifest": str(manifest),
+           "model": {"path": str(model / names[0]), "local": True, "size": sizes[0], "sha256": hashes[0]},
+           "maya": {"quant": a.quant, "runtime": str(runtime), "python": str(python), "manifest": str(manifest),
                     "manifest_sha256": sha(manifest), "devices": a.bdfs, "numa_nodes": list(nodes),
                     "transfer": a.transfer},
            "hardware_profiles": profiles(a.bdfs, nodes), "default_hardware_profile": default_profile,
@@ -353,17 +388,18 @@ def prepare_locked(a):
 
 
 def validate_manifest(cfg):
+    names, sizes, hashes, _, revision, _, _ = quant_info(cfg.get("quant", "iq2"))
     path = Path(cfg["manifest"])
     require(sha(path) == cfg["manifest_sha256"], "Pinned manifest changed")
     m = read_json(path)
-    require(m["schema"] == 1 and m["model_revision"] == MODEL_REV and m["source_revision"] == REV,
+    require(m["schema"] == 1 and m["model_revision"] == revision and m["source_revision"] == REV,
             "Wrong model or runtime manifest")
     root = path.parent
     pack = root / "mag-maya-pack"
-    expected = set(NAMES) | {str(p.relative_to(root)) for p in pack_paths(pack)}
+    expected = set(names) | {str(p.relative_to(root)) for p in pack_paths(pack)}
     require(set(m["files"]) == expected, "Manifest coverage changed")
-    require({p.name for p in root.glob("*.gguf")} == set(NAMES), "Unexpected GGUF shard set")
-    for n, size, digest in zip(NAMES, SIZES, HASHES):
+    require({p.name for p in root.glob("*.gguf")} == set(names), "Unexpected GGUF shard set")
+    for n, size, digest in zip(names, sizes, hashes):
         row = m["files"][n]
         require(row["sha256"] == digest and row["identity"][2] == size, f"Unpinned shard: {n}")
     for name, row in m["files"].items():
@@ -415,7 +451,7 @@ def qualification_profiles(spec, ctx, policy, tune_cpu=False, required_ram=None)
     require(spec["hardware_profiles"] == valid, "Candidate hardware profile schema changed")
     transfer = cfg.get("transfer", "native")
     require(tuple(check_devices(bdfs, transfer)) == nodes, "GPU NUMA placement changed")
-    need = required_ram if required_ram is not None else capacity_check(bdfs, ctx, idle=True)
+    need = required_ram if required_ram is not None else capacity_check(bdfs, ctx, idle=True, quant=cfg.get("quant", "iq2"))
     mask = (1 << len(bdfs)) - 1
     selected = []
     rejected = []
@@ -481,11 +517,12 @@ def launch(a):
     runtime = Path(cfg["runtime"])
     runtime_check(runtime)
     pack = validate_manifest(cfg)
-    first = pack.parent / NAMES[0]
+    names, sizes, hashes, _, _, _, _ = quant_info(cfg.get("quant", "iq2"))
+    first = pack.parent / names[0]
     stamp = Path(conf["state_dir"]) / (a.bot + ".model.ok")
     words = stamp.read_text().split(maxsplit=3)
-    require(len(words) == 4 and words[0] == str(SIZES[0])
-            and words[1] == str(int(first.stat().st_mtime)) and words[2] == HASHES[0]
+    require(len(words) == 4 and words[0] == str(sizes[0])
+            and words[1] == str(int(first.stat().st_mtime)) and words[2] == hashes[0]
             and words[3].strip() == str(first), "Modeld verification stamp missing or stale")
     all_bdfs = cfg["devices"]
     validate_bdfs(all_bdfs)
@@ -508,14 +545,14 @@ def launch(a):
     env["LD_LIBRARY_PATH"] = str(rocm / "lib")
     mapping = inventory_mapping(runtime, env)
     require(all(b in mapping for b in p["devices"]), "HIP inventory does not match configured BDFs")
-    required_ram = capacity_check(p["devices"], p["ctx"], idle=True)
+    required_ram = capacity_check(p["devices"], p["ctx"], idle=True, quant=cfg.get("quant", "iq2"))
     prefix, headroom = hardware_command(p, spec, active_nodes, required_ram)
     env["MAYA_GLM_P2P"] = validated_peer_mode(runtime, p["devices"], env, transfer)
     # The separate dual-link prefill optimization also uses direct peers.
     # Do not let it bypass the chosen transfer policy or the validated path.
     env["MAYA_GLM_DUAL_PREFILL"] = "0"
     slots = Path(conf["state_dir"]) / "slots" / a.bot
-    work = slots / "maya-glm53" / selected
+    work = slots / ("maya-glm53-xs" if cfg.get("quant") == "xs" else "maya-glm53") / selected
     work.mkdir(parents=True, exist_ok=True)
     # The model serves in RAM or fails. No quality-changing route skipping,
     # no disk conversation snapshots, no automatic model management or updates.
@@ -695,6 +732,8 @@ def main():
     q = sub.add_parser("parity")
     q.add_argument("--runtime", type=Path, required=True)
     q.add_argument("--bdfs", nargs="+", required=True)
+    for command in (d, p, cap):
+        command.add_argument("--quant", choices=("iq2", "xs"), default="iq2")
     for command in (p, inv, cap, q):
         command.add_argument("--transfer", choices=("native", "staged"), default="native")
     r = sub.add_parser("launch")

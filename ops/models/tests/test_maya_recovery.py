@@ -109,6 +109,42 @@ class RecoveryTest(unittest.TestCase):
         self.assertTrue(self.journal.exists())
         self.verify_other()
 
+    def test_owner_identity_is_pid_reuse_safe(self):
+        with patch.object(r, "process_identity", return_value="100"):
+            r.begin(self.lib, "old", self.qwen, owner_pid=123)
+            tx = r.read_json(self.journal)
+            self.assertTrue(r.owner_alive(tx))
+            self.assertFalse(r.recover_orphan(self.lib, "old"))
+        with patch.object(r, "process_identity", return_value="101"):
+            self.assertFalse(r.owner_alive(tx))
+
+    def test_same_boot_orphan_recovery_restores_only_qwen(self):
+        with patch.object(r, "process_identity", return_value="100"):
+            r.begin(self.lib, "old", self.qwen, owner_pid=123)
+        r.write_json(self.backup, self.qwen)
+        self.set_current(self.maya)
+        with patch.object(r, "process_identity", return_value=None), \
+                patch.object(r, "systemctl") as service, \
+                patch.object(r, "unit_property", return_value="inactive"):
+            self.assertTrue(r.recover_orphan(self.lib, "old"))
+            self.assertEqual(service.call_args_list[0].args, ("stop", "mag-model@qwen.service"))
+            self.assertEqual(service.call_args_list[1].args, ("restart", "mag-modeld.service"))
+        self.assertEqual(self.current(), self.qwen)
+        self.assertFalse(self.journal.exists())
+        self.assertFalse((self.state / "qwen.stopped").exists())
+        self.verify_other()
+
+    def test_orphan_recovery_preserves_journal_if_stop_fails(self):
+        with patch.object(r, "process_identity", return_value="100"):
+            r.begin(self.lib, "old", self.qwen, owner_pid=123)
+        self.set_current(self.maya)
+        with patch.object(r, "process_identity", return_value=None), \
+                patch.object(r, "systemctl", side_effect=OSError("stop failed")):
+            with self.assertRaises(OSError):
+                r.recover_orphan(self.lib, "old")
+        self.assertTrue(self.journal.exists())
+        self.assertEqual(self.current(), self.maya)
+
     def test_finish_requires_original_and_original_start_intent(self):
         r.begin(self.lib, "old", self.qwen)
         self.set_current(self.maya)

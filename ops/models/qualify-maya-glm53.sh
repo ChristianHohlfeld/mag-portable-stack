@@ -250,6 +250,7 @@ done
 # Every planned profile must complete both repetitions. Choose by the
 # slower run; tie-break toward no MTP, then local NUMA. No automatic promotion.
 jq -en --argjson target 25 --argjson minimum "$MIN_PROMPT" \
+  --arg candidate_sha256 "$(sha256sum "$CANDIDATE" | cut -d" " -f1)" --arg source_commit "$SOURCE_COMMIT" \
   --slurpfile plan "$REPORT/plan.json" --slurpfile runs "$REPORT/measurements.jsonl" '
   ($plan[0].profiles | sort) as $expected |
   ($runs | group_by(.profile) | map(
@@ -260,6 +261,7 @@ jq -en --argjson target 25 --argjson minimum "$MIN_PROMPT" \
   if ($profiles | map(.profile) | sort) != $expected then error("Incomplete profile comparison") else
     ($profiles | sort_by([.minimum_decode_tps, (.profile | test("-n($|-c)")), (.profile | test("-l-"))]) | last) as $winner |
     {target_tps: $target, minimum_prompt_tokens: $minimum, winner: $winner.profile,
+     candidate_sha256: $candidate_sha256, source_commit: $source_commit,
      devices: $plan[0].devices, numa_nodes: $plan[0].numa_nodes, transfer: $plan[0].transfer,
      rejected_profiles: $plan[0].rejected, minimum_decode_tps: $winner.minimum_decode_tps,
      met_target: ($winner.minimum_decode_tps >= $target), profiles: $profiles}

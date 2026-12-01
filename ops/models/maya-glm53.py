@@ -98,18 +98,22 @@ def load_topology():
     return module
 
 
-def check_devices(bdfs):
-    require(1 <= len(bdfs) <= 3 and len(bdfs) == len(set(bdfs))
+def validate_bdfs(bdfs):
+    require(1 <= len(bdfs) <= 4 and len(bdfs) == len(set(bdfs))
             and all(isinstance(b, str) and BDF.fullmatch(b) for b in bdfs),
-            "Select one to three distinct full PCI BDFs")
+            "Select one to four distinct full PCI BDFs")
+
+
+def check_devices(bdfs):
+    validate_bdfs(bdfs)
     topo = load_topology()
     nodes = []
     for b in bdfs:
-        node, issues = topo.inspect_device(Path("/sys/bus/pci/devices"), b)
+        node, issues = topo.inspect_device(Path("/sys/bus/pci/devices"), b, require_peer=len(bdfs) > 1)
         require(not issues, f"{b}: " + "; ".join(issues))
         nodes.append(node)
-    require(len(set(nodes)) == 1 and nodes[0] >= 0, "MI50s must share one known NUMA node")
-    return nodes[0]
+    require(all(node >= 0 for node in nodes), "Every MI50 needs a known NUMA node")
+    return tuple(nodes)
 
 
 def runtime_check(runtime):
@@ -121,14 +125,18 @@ def runtime_check(runtime):
     subprocess.run(["git", "-C", str(runtime / "src"), "diff", "--quiet", "HEAD"], check=True)
 
 
-def profiles(bdfs):
+def profiles(bdfs, nodes=None):
     # A finite, root-configured whitelist. No request can inject shell/env flags.
+    validate_bdfs(bdfs)
+    nodes = tuple(nodes) if nodes is not None else (0,) * len(bdfs)
+    require(len(nodes) == len(bdfs) and all(type(n) is int and n >= 0 for n in nodes), "Invalid NUMA inventory")
     result = {}
-    for mask in range(1, 8):
+    for mask in range(1, 1 << len(bdfs)):
         devices = [b for i, b in enumerate(bdfs) if mask & (1 << i)]
-        for policy in ("interleave", "local"):
+        selected_nodes = sorted({nodes[i] for i in range(len(bdfs)) if mask & (1 << i)})
+        for policy in (("interleave", "local") if len(selected_nodes) == 1 else ("interleave",)):
             for ctx in (8192, 32768, 131072, 262144, 524288):
-                if ctx == 524288 and len(devices) != 3:
+                if ctx == 524288 and len(devices) < 3:
                     continue
                 # Single-card long contexts leave too little room for weights and prefill.
                 if len(devices) == 1 and ctx > 32768:
@@ -138,8 +146,9 @@ def profiles(bdfs):
                     for lane in (("auto", 0, 8, 14) if policy == "local" else ("auto", 0, 8, 14, 28)):
                         key = base if lane == "auto" else f"{base}-c{lane}"
                         result[key] = {"devices": devices, "host_policy": policy, "ctx": ctx,
+                                       "numa_nodes": selected_nodes,
                                        "room_ctx": ctx - min(8192, ctx // 4), "mtp": mtp, "cpu_lane": lane,
-                                       "label": f"{len(devices)}× MI50 · {','.join(str(i+1) for i in range(3) if mask & (1<<i))} · {policy} · {ctx//1024}K · CPU {lane} · MTP {'on' if mtp else 'off'}"}
+                                       "label": f"{len(devices)}× MI50 · {','.join(str(i+1) for i in range(len(bdfs)) if mask & (1<<i))} · {policy} · {ctx//1024}K · CPU {lane} · MTP {'on' if mtp else 'off'}"}
     return result
 
 
@@ -197,45 +206,52 @@ def prepare(a):
 
 def prepare_locked(a):
     runtime, model, python = map(lambda p: p.absolute(), (a.runtime, a.model_dir, a.python))
-    require(len(a.bdfs) == 3, "Preparation requires three MI50 BDFs")
-    check_devices(a.bdfs)
+    nodes = check_devices(a.bdfs)
     runtime_check(runtime)
     require(python.is_file() and os.access(python, os.X_OK), "Dedicated Maya Python missing")
     require(model.is_dir() and not model.is_symlink(), "Model directory missing")
     require({p.name for p in model.glob("*.gguf")} == set(NAMES), "Expected exactly the six pinned GGUF shards")
-    entries = {}
-    for n, size, digest in zip(NAMES, SIZES, HASHES):
-        print(f"Verifying {n}", flush=True)
-        entries[n] = verified_file(model / n, digest, size)
     pack = model / "mag-maya-pack"
-    require(not pack.exists(), "Pack already exists; use a separate reviewed directory for a new pack")
-    temp = Path(tempfile.mkdtemp(prefix=".mag-pack-", dir=model))
-    env = clean_env()
-    env["MAYA_GGUF_PY"] = str(runtime / "ggml/gguf-py")
-    subprocess.run([str(python), str(runtime / "src/tools/iq_pack.py"),
-                    "--gguf", str(model / NAMES[0]), "--out", str(temp), "--compat-bf16"],
-                   env=env, check=True)
-    pack_paths(temp)
-    # Match the pinned upstream pack_step's sources.json format.
-    atomic_json(temp / "sources.json", {"files": [
-        {"name": n, "size": size, "mtime_ns": (model / n).stat().st_mtime_ns}
-        for n, size in zip(NAMES, SIZES)]})
-    for n in NAMES:
-        require(identity(model / n) == entries[n]["identity"], f"Shard changed while packing: {n}")
-    # No replacement or deletion of model data; failed pack builds stay isolated.
-    temp.rename(pack)
-    for p in pack_paths(pack):
-        entries[str(p.relative_to(model))] = verified_file(p)
     manifest = model / "mag-maya-manifest.json"
-    require(not manifest.exists(), "Manifest already exists; refuse replacement")
-    atomic_json(manifest, {"schema": 1, "model_revision": MODEL_REV, "source_revision": REV, "files": entries})
+    if pack.exists() or manifest.exists():
+        # The verified weights are independent of GPU count; keep them across upgrades.
+        validate_manifest({"manifest": str(manifest), "manifest_sha256": sha(manifest)})
+    else:
+        entries = {}
+        for n, size, digest in zip(NAMES, SIZES, HASHES):
+            print(f"Verifying {n}", flush=True)
+            entries[n] = verified_file(model / n, digest, size)
+        pack = model / "mag-maya-pack"
+        require(not pack.exists(), "Pack already exists; use a separate reviewed directory for a new pack")
+        temp = Path(tempfile.mkdtemp(prefix=".mag-pack-", dir=model))
+        env = clean_env()
+        env["MAYA_GGUF_PY"] = str(runtime / "ggml/gguf-py")
+        subprocess.run([str(python), str(runtime / "src/tools/iq_pack.py"),
+                        "--gguf", str(model / NAMES[0]), "--out", str(temp), "--compat-bf16"],
+                       env=env, check=True)
+        pack_paths(temp)
+        # Match the pinned upstream pack_step's sources.json format.
+        atomic_json(temp / "sources.json", {"files": [
+            {"name": n, "size": size, "mtime_ns": (model / n).stat().st_mtime_ns}
+            for n, size in zip(NAMES, SIZES)]})
+        for n in NAMES:
+            require(identity(model / n) == entries[n]["identity"], f"Shard changed while packing: {n}")
+        # No replacement or deletion of model data; failed pack builds stay isolated.
+        temp.rename(pack)
+        for p in pack_paths(pack):
+            entries[str(p.relative_to(model))] = verified_file(p)
+        manifest = model / "mag-maya-manifest.json"
+        require(not manifest.exists(), "Manifest already exists; refuse replacement")
+        atomic_json(manifest, {"schema": 1, "model_revision": MODEL_REV, "source_revision": REV, "files": entries})
+    default_ctx = 32768 if len(a.bdfs) == 1 else 131072
+    default_profile = f"g{(1 << len(a.bdfs))-1}-i-{default_ctx//1024}-m"
     out = {"gpu_runtime_variant": "maya-glm53", "label": "GLM-5.3 Full 744B · UD-IQ2_M",
            "gpu": "mi50", "thinking_control": "toggle", "cpus": a.cpus, "threads": 28,
-           "ctx": 131072, "room_ctx": 122880,
+           "ctx": default_ctx, "room_ctx": default_ctx - min(8192, default_ctx // 4),
            "model": {"path": str(model / NAMES[0]), "local": True, "size": SIZES[0], "sha256": HASHES[0]},
            "maya": {"runtime": str(runtime), "python": str(python), "manifest": str(manifest),
-                    "manifest_sha256": sha(manifest), "devices": a.bdfs},
-           "hardware_profiles": profiles(a.bdfs), "default_hardware_profile": "g7-i-128-m",
+                    "manifest_sha256": sha(manifest), "devices": a.bdfs, "numa_nodes": list(nodes)},
+           "hardware_profiles": profiles(a.bdfs, nodes), "default_hardware_profile": default_profile,
            "args": [], "mtp_args": []}
     require(not a.output.exists(), "Candidate output already exists")
     atomic_json(a.output, out)
@@ -271,9 +287,11 @@ def cpu_set(s):
     return out
 
 
-def hardware_command(profile, spec, node):
+def hardware_command(profile, spec, nodes):
     cpus = cpu_set(spec["cpus"]) & os.sched_getaffinity(0)
     if profile["host_policy"] == "local":
+        require(len(set(nodes)) == 1, "Local memory binding requires one GPU NUMA island")
+        node = nodes[0]
         cpus &= cpu_set(Path(f"/sys/devices/system/node/node{node}/cpulist").read_text().strip())
         # Conservative guard: local binding must have room even before GPU offload.
         mem = Path(f"/sys/devices/system/node/node{node}/meminfo").read_text()
@@ -315,15 +333,19 @@ def launch(a):
             and words[1] == str(int(first.stat().st_mtime)) and words[2] == HASHES[0]
             and words[3].strip() == str(first), "Modeld verification stamp missing or stale")
     all_bdfs = cfg["devices"]
-    require(len(all_bdfs) == 3, "Wrong physical GPU inventory")
+    validate_bdfs(all_bdfs)
+    nodes = tuple(cfg.get("numa_nodes", ()))
+    require(len(nodes) == len(all_bdfs), "Regenerate candidate for the current NUMA inventory")
     # Recompute the allowlist; never run unrecognised settings.
-    valid = profiles(all_bdfs)
+    valid = profiles(all_bdfs, nodes)
     selected = subprocess.check_output([str(a.config.parent / "mag-modeld"), "--config",
                     str(a.config), "hardware-profile", a.bot], text=True).strip()
     require(selected in valid and spec["hardware_profiles"].get(selected) == valid[selected],
             "Unrecognised or altered hardware profile")
     p = valid[selected]
-    node = check_devices(p["devices"])
+    active_nodes = check_devices(p["devices"])
+    require(active_nodes == tuple(nodes[all_bdfs.index(b)] for b in p["devices"]),
+            "GPU NUMA placement changed; regenerate candidate")
     require(all(b in all_bdfs for b in p["devices"]), "Unconfigured GPU")
     env = clean_env()
     rocm = Path((runtime / "rocm-path").read_text().strip())
@@ -368,7 +390,7 @@ def launch(a):
     again = subprocess.check_output([str(a.config.parent / "mag-modeld"), "--config",
                                      str(a.config), "hardware-profile", a.bot], text=True).strip()
     require(again == selected, "Profile changed during startup; retry via supervisor")
-    prefix = hardware_command(p, spec, node)
+    prefix = hardware_command(p, spec, active_nodes)
     error_file = slots / ".maya-error"
     if error_file.exists():
         error_file.unlink()
@@ -377,7 +399,7 @@ def launch(a):
     os.replace(spec_temp, slots / ".spec")
     cmd = prefix + [cfg["python"], str(runtime / "src/serve/server.py"), "--engine", "maya",
                     "--config", str(config), "--host", "127.0.0.1", "--port", str(spec["port"])]
-    print("Maya profile:", selected, "NUMA", node, "HIP", server["gpu"],
+    print("Maya profile:", selected, "NUMA", active_nodes, "HIP", server["gpu"],
           "validated P2P requested:", env["MAYA_GLM_P2P"], flush=True)
     os.execvpe(cmd[0], cmd, env)
 
@@ -444,7 +466,7 @@ def parity_output(command, env, gpu, priority, seconds=180):
 def parity(a):
     runtime = a.runtime.absolute()
     runtime_check(runtime)
-    require(len(a.bdfs) == 3, "Parity requires three physical MI50s")
+    validate_bdfs(a.bdfs)
     check_devices(a.bdfs)
     env = clean_env()
     rocm = Path((runtime / "rocm-path").read_text().strip())
@@ -466,7 +488,7 @@ def parity(a):
             rows = [line.split() for line in inventory.splitlines()]
             mapping = {row[1].lower(): row[0] for row in rows
                        if len(row) == 3 and row[2].split(":")[0] == "gfx906"}
-            require(set(mapping) == set(a.bdfs), "Parity inventory does not match the three selected MI50s")
+            require(set(a.bdfs) <= set(mapping), "Parity inventory does not match selected MI50s")
             count = 0
             for bdf in a.bdfs:
                 card_env = dict(env, HIP_VISIBLE_DEVICES=mapping[bdf])
@@ -479,8 +501,8 @@ def parity(a):
                     result = parity_output([str(build / name), *args], card_env, gpu, priority)
                     require(marker in result, f"Missing positive parity result: {name}")
                     count += 1
-            require(count == 3 * len(PARITY_CASES), "Incomplete parity suite")
-            print(f"PASS: {count} selected gfx906 microchecks on three physical MI50s", flush=True)
+            require(count == len(a.bdfs) * len(PARITY_CASES), "Incomplete parity suite")
+            print(f"PASS: {count} selected gfx906 microchecks on {len(a.bdfs)} physical MI50(s)", flush=True)
     finally:
         signal.signal(signal.SIGTERM, previous)
 
@@ -494,12 +516,12 @@ def main():
     p.add_argument("--runtime", type=Path, required=True)
     p.add_argument("--model-dir", type=Path, required=True)
     p.add_argument("--python", type=Path, required=True)
-    p.add_argument("--bdfs", nargs=3, required=True)
+    p.add_argument("--bdfs", nargs="+", required=True)
     p.add_argument("--cpus", default="28-55")
     p.add_argument("--output", type=Path, required=True)
     q = sub.add_parser("parity")
     q.add_argument("--runtime", type=Path, required=True)
-    q.add_argument("--bdfs", nargs=3, required=True)
+    q.add_argument("--bdfs", nargs="+", required=True)
     r = sub.add_parser("launch")
     r.add_argument("--config", type=Path, required=True)
     r.add_argument("--bot", required=True)

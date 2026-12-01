@@ -10,10 +10,11 @@ GPUS=auto
 NUMA=auto
 TRANSFER=native
 HARDWARE_ONLY=0
+DEPLOY_REVIEWED=0
 TUNE_CPU=0
 PROMPT=""
 usage() {
-  echo "Usage: bash $0 [--gpus=auto|1|2|3|4] [--numa=auto|local|interleave] [--transfer=native|staged] [--context=auto|8|32|128|256] [--hardware-only] [--tune-cpu] [LONG_CODING_PROMPT.txt]" >&2
+  echo "Usage: bash $0 [--gpus=auto|1|2|3|4] [--numa=auto|local|interleave] [--transfer=native|staged] [--context=auto|8|32|128|256] [--hardware-only] [--deploy-reviewed] [--tune-cpu] [LONG_CODING_PROMPT.txt]" >&2
   exit 64
 }
 while (( $# )); do
@@ -23,12 +24,14 @@ while (( $# )); do
     --context=auto|--context=8|--context=32|--context=128|--context=256) CONTEXT=${1#*=} ;;
     --transfer=native|--transfer=staged) TRANSFER=${1#*=} ;;
     --hardware-only) HARDWARE_ONLY=1 ;;
+    --deploy-reviewed) DEPLOY_REVIEWED=1 ;;
     --tune-cpu) TUNE_CPU=1 ;;
     --*) usage ;;
     *) [[ -z $PROMPT && -r $1 && -f $1 ]] || usage; PROMPT=$(realpath "$1") ;;
   esac
   shift
 done
+if (( HARDWARE_ONLY && DEPLOY_REVIEWED )); then usage; fi
 REV=38f1b77fdf4230abe6cffd8d6ea2a4b59ec01dda
 RUNTIME="$(mag_render "$ROOT/ops/models/models.json" | jq -er '.runtime.dir')/$REV/maya-gfx906"
 MODEL="$MAG_OWNER_HOME/models/glm53-full-iq2"
@@ -42,6 +45,8 @@ flock -n 8 || { echo "Qualification already running"; exit 78; }
 LIB=/usr/local/lib/mag-models
 MODELD="$LIB/mag-modeld"
 CONFIGURE="$ROOT/ops/models/configure-maya-glm53.sh"
+RECOVERY="$LIB/maya-recovery.py"
+JOURNAL="$LIB/maya-qualification.json"
 SOURCE_COMMIT=$(git -C "$ROOT" rev-parse HEAD)
 git -C "$ROOT" diff --quiet HEAD -- || { echo "Qualification requires an unchanged tracked checkout" >&2; exit 78; }
 printf '%s\n' "$SOURCE_COMMIT" > "$REPORT/source-commit"
@@ -88,6 +93,19 @@ python3 "$ROOT/ops/models/maya-glm53.py" capacity --ctx "$((WINDOW * 1024))" --t
 PORT=$(jq -er '.bots.qwen.port' "$LIB/models.json")
 CPU_MASK=$(jq -er '.bots.qwen.cpus' "$LIB/models.json")
 sudo -n true
+if sudo -n test -e "$JOURNAL"; then
+  echo "Unfinished Maya qualification; recover before continuing." >&2; exit 78
+fi
+# Default: never deploy the entire MAG stack from a benchmark command.
+installed_reviewed() {
+  [[ -r /opt/mag-stack/current/SOURCE_COMMIT && $(</opt/mag-stack/current/SOURCE_COMMIT) == "$SOURCE_COMMIT" ]] &&
+    cmp -s "$ROOT/ops/models/maya-recovery.py" "$RECOVERY" &&
+    cmp -s "$ROOT/ops/models/maya-glm53.py" "$LIB/maya-glm53.py" &&
+    cmp -s "$ROOT/ops/models/mi50-topology.py" "$LIB/mi50-topology.py"
+}
+if (( ! DEPLOY_REVIEWED )) && ! installed_reviewed; then
+  echo "Reviewed model integration not installed. Use normal reviewed deployment separately, or explicitly pass --deploy-reviewed in a maintenance window." >&2; exit 78
+fi
 jq -e '.bots.qwen.gpu == "mi50" and (.bots.qwen.gpu_runtime_variant // "") != "maya-glm53"' "$LIB/models.json" >/dev/null
 [[ ! -e $LIB/maya-original-qwen.json ]] || { echo "Restore prior candidate first"; exit 78; }
 # Use the pinned upstream installer dependency list, restricted to the
@@ -121,10 +139,14 @@ PY
 # the beginning of a large download.
 [[ $(git -C "$ROOT" rev-parse HEAD) == "$SOURCE_COMMIT" ]] &&
   git -C "$ROOT" diff --quiet HEAD -- || { echo "Checkout changed during preparation" >&2; exit 78; }
-sudo -n bash "$ROOT/ops/deploy.sh"
+if (( DEPLOY_REVIEWED )); then
+  echo "Explicit --deploy-reviewed: running normal MAG release deployment before qualification."
+  sudo -n bash "$ROOT/ops/deploy.sh"
+fi
+installed_reviewed || { echo "Reviewed integration not installed" >&2; exit 78; }
 jq -e '.bots.qwen | .gpu == "mi50" and (.gpu_runtime_variant // "") != "maya-glm53"' "$LIB/models.json" >/dev/null
 [[ ! -e $LIB/maya-original-qwen.json ]] || { echo "Restore prior candidate first" >&2; exit 78; }
-ORIGINAL_STATE=$("$MODELD" status | jq -er '.bots.qwen.state')
+ORIGINAL_STATE=""
 jq -e '.bots.qwen' "$LIB/models.json" > "$REPORT/original-qwen.json"
 cutover=0
 restore_original() {
@@ -133,11 +155,12 @@ restore_original() {
   fi
   jq -e --slurpfile original "$REPORT/original-qwen.json" '.bots.qwen == $original[0]' "$LIB/models.json" >/dev/null || return 79
   # Restore the original selection before attempting to resume its process.
-  cutover=0
   if [[ $ORIGINAL_STATE != stopped ]]; then
     sudo -n "$MODELD" ctl qwen start || return 79
     for ((j=0;j<30;j++)); do
       if "$MODELD" status | jq -e '.bots.qwen | (.backend // "") != "maya-glm53" and .state != "stopped" and .state != "failed" and .state != "corrupt"' >/dev/null; then
+        sudo -n /usr/bin/python3 -I "$RECOVERY" finish || return 79
+        cutover=0
         return 0
       fi
       sleep 1
@@ -146,6 +169,8 @@ restore_original() {
     return 79
   fi
   "$MODELD" status | jq -e '.bots.qwen | (.backend // "") != "maya-glm53" and .state == "stopped"' >/dev/null || return 79
+  sudo -n /usr/bin/python3 -I "$RECOVERY" finish || return 79
+  cutover=0
 }
 rollback() {
   local rc=$?
@@ -163,6 +188,7 @@ rollback() {
 trap rollback EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+ORIGINAL_STATE=$(sudo -n /usr/bin/python3 -I "$RECOVERY" begin --expected "$REPORT/original-qwen.json")
 cutover=1
 sudo -n bash "$CONFIGURE" enable "$CANDIDATE"
 # Qwen is now confirmed stopped by the supervisor. No tests run outside the

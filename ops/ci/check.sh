@@ -12,6 +12,7 @@ for f in "${scripts[@]}"; do bash -n "$f"; done
 python3 ops/gitea-ci/tests/test_cleanup.py
 python3 -B ops/models/tests/test_mi50_topology.py
 python3 -B ops/models/tests/test_maya_glm53.py
+python3 -B ops/models/tests/test_maya_recovery.py
 python3 -m py_compile ops/models/bench-maya-glm53.py ops/models/make-maya-coding-prompt.py
 python3 -m py_compile ops/models/gpu-guard.py ops/idol/worker.py ops/idol/runner.py ops/idol/mesh.py ops/scene/worker.py ops/scene/scene.py ops/scene/rig.py ops/scene/face.py ops/scene/phonemes.py
 # A restart of the Idol worker must leave a running stage alone, and one of

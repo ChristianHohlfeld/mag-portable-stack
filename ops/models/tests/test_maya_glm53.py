@@ -88,6 +88,49 @@ class MayaTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     maya.validate_manifest(cfg)
 
+    def test_xs_pinned_inventory_and_capacity(self):
+        names, sizes, hashes, repo, revision, folder, label = maya.quant_info("xs")
+        self.assertEqual(len(names), 4)
+        self.assertEqual(len(sizes), 4)
+        self.assertEqual(len(hashes), 4)
+        self.assertEqual(sum(sizes), 169990267456)
+        self.assertEqual(repo, "peasantsmith/GLM-5.3-Maya-GGUF")
+        self.assertEqual(revision, maya.XS_REV)
+        self.assertEqual(folder, "Maya-XS")
+        self.assertEqual(label, "Maya-XS")
+        self.assertLess(maya.required_host_ram([32 * maya.GIB], 32768, "xs"),
+                        maya.required_host_ram([32 * maya.GIB], 32768))
+        with self.assertRaises(ValueError):
+            maya.quant_info("flash")
+
+    def test_xs_manifest(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            names = ["xs-first.gguf", "xs-second.gguf"]
+            blobs = [b"GGUF" + b"x"*64, b"GGUF" + b"y"*64]
+            sizes = list(map(len, blobs))
+            hashes = [hashlib.sha256(b).hexdigest() for b in blobs]
+            with patch.multiple(maya, XS_NAMES=names, XS_SIZES=sizes, XS_HASHES=hashes):
+                for name, blob in zip(names, blobs):
+                    (root / name).write_bytes(blob)
+                pack = root / "mag-maya-pack"
+                (pack / "tokenizer").mkdir(parents=True)
+                (pack / "index.txt").write_text("# glm-dsa: trunk 78\n")
+                for name in ("native_experts.txt", "dense.bin", "tokenizer/vocab.json",
+                             "tokenizer/chat_template.jinja"):
+                    (pack / name).write_text("fixture")
+                entries = {name: maya.verified_file(root / name, digest, size)
+                           for name, digest, size in zip(names, hashes, sizes)}
+                for p in maya.pack_paths(pack):
+                    entries[str(p.relative_to(root))] = maya.verified_file(p)
+                manifest = root / "mag-maya-manifest.json"
+                maya.atomic_json(manifest, {"schema": 1, "model_revision": maya.XS_REV,
+                                           "source_revision": maya.REV, "files": entries})
+                cfg = {"manifest": str(manifest), "manifest_sha256": maya.sha(manifest), "quant": "xs"}
+                self.assertEqual(maya.validate_manifest(cfg), pack)
+                with self.assertRaises(ValueError):
+                    maya.validate_manifest(dict(cfg, quant="iq2"))
+
     def test_refuse_symlink(self):
         with tempfile.TemporaryDirectory() as td:
             p = Path(td)

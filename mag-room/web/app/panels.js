@@ -331,18 +331,20 @@
             const chosen = m.hardware_profiles[hardwareDraft];
             const key = (p, k) => k === 'devices' ? JSON.stringify(p.devices) : String(p[k]);
             const labels = {
-              devices: p => p.devices.length + '× MI50 · ' + p.devices.join(', '),
+              devices: p => p.devices.length + '× MI50 · ' + p.devices.join(', ') + (p.numa_nodes?.length ? ' · NUMA ' + p.numa_nodes.join('+') : ''),
               host_policy: p => p.host_policy === 'local' ? 'GPU-NUMA lokal' : 'Beide NUMA-Knoten · Interleave',
               ctx: p => (p.ctx / 1024) + 'K',
               cpu_lane: p => p.cpu_lane === 'auto' ? 'Auto' : String(p.cpu_lane),
               mtp: p => p.mtp ? 'Ein' : 'Aus'
             };
             const field = (k, title, hint) => {
-              // Prefer combinations that preserve the other selected values.
+              // Only explicit device selection may change physical GPU identity/count.
+              // NUMA, context, lane and MTP choices stay within the exact fixed set.
+              const scoped = k === 'devices' ? profiles : profiles.filter(([, p]) => key(p, 'devices') === key(chosen, 'devices'));
               const options = new Map();
-              for (const [, p] of profiles) options.set(key(p, k), labels[k](p));
+              for (const [, p] of scoped) options.set(key(p, k), labels[k](p));
               const change = value => {
-                const candidates = profiles.filter(([, p]) => key(p, k) === value);
+                const candidates = scoped.filter(([, p]) => key(p, k) === value);
                 const score = p => Object.keys(labels).filter(f => f !== k && key(p, f) === key(chosen, f)).length;
                 candidates.sort((a, b) => score(b[1]) - score(a[1]) || Math.abs(a[1].ctx - chosen.ctx) - Math.abs(b[1].ctx - chosen.ctx));
                 if (candidates.length) hardwareDraft = candidates[0][0];
@@ -368,8 +370,8 @@
               } });
             acts.append(el('div', { class: 'card', style: 'width:100%; min-width:0' },
               el('h3', { text: 'Hardware' }),
-              field('devices', 'Grafikkarten', 'Physische PCIe-Geräte'),
-              field('host_policy', 'CPU / RAM', 'Lokale Bindung oder beide Speichercontroller'),
+              field('devices', 'Grafikkarten', 'Feste physische PCIe-Geräte · kein automatischer Wechsel'),
+              field('host_policy', 'CPU / RAM', 'Lokale Bindung nur innerhalb einer NUMA-Insel; sonst Interleave'),
               field('ctx', 'Kontextfenster', 'Kapazität, nicht aktuell belegte Tokens'),
               field('cpu_lane', 'CPU-Experten-Threads', 'Auto oder feste Lane-Anzahl; 0 deaktiviert die CPU-Lane'),
               field('mtp', 'MTP', 'Spekulative Decodierung anfordern; kein Turbo-Routing'),

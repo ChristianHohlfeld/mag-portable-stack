@@ -53,6 +53,7 @@ static int g_quiet_s = 75;
 static bool g_auto_download = true;
 static std::string g_state_dir = "/var/lib/mag-models";
 static std::string g_run_dir = "/run/mag-models";
+static std::string g_lib_dir = "/usr/local/lib/mag-models/";
 
 static void logf(const std::string &line) { std::cerr << line << std::endl; }
 
@@ -599,8 +600,45 @@ static void update_cpu_weight(Bot &b) {
     logf(b.id + ": cannot set CPUWeight: " + trim(out));
 }
 
+static bool journal_present() {
+  struct stat st{};
+  return lstat((g_lib_dir + "maya-qualification.json").c_str(), &st) == 0;
+}
+
+static bool stale_recovery() {
+  if (!journal_present()) return false;
+  Val txn;
+  const auto boot = trim(read_file("/proc/sys/kernel/random/boot_id", 128));
+  return boot.empty() || !mj::parse(read_file(g_lib_dir + "maya-qualification.json", 4 << 20), txn) ||
+    !txn.find("boot_id") || txn.find("boot_id")->asStr() != boot;
+}
+
+static Val switch_status() {
+  Val status;
+  if (!mj::parse(read_file(g_state_dir + "/qwen.switch-status.json", 4096), status) ||
+      !status.find("boot_id") ||
+      status.find("boot_id")->asStr() != trim(read_file("/proc/sys/kernel/random/boot_id", 128)))
+    return Val::object();
+  return status;
+}
+
+static bool registered_maya() {
+  struct stat st{};
+  return lstat((g_lib_dir + "maya-registered.json").c_str(), &st) == 0 && S_ISREG(st.st_mode);
+}
+
 static void apply_control(Bot &b, const std::string &verb) {
   logf(b.id + ": control " + verb);
+  if (b.id == "qwen" && stale_recovery()) return;
+  if (verb == "mode:maya" || verb == "mode:qwen") {
+    if (b.id != "qwen" || b.gpu_runtime.empty() || journal_present()) return;
+    if (verb == "mode:maya" && (b.gpu_variant == "maya-glm53" || !registered_maya())) return;
+    if (verb == "mode:qwen" && b.gpu_variant != "maya-glm53") return;
+    const Val status = switch_status();
+    if (status.find("status") && status.find("status")->asStr() == "switching") return;
+    systemctl("start", verb == "mode:maya" ? "mag-maya-switch@maya.service" : "mag-maya-switch@qwen.service");
+    return;
+  }
   if (verb.rfind("hw:", 0) == 0) {
     const std::string id = verb.substr(3);
     if (b.gpu_variant != "maya-glm53" || !valid_hardware(b.hardware_profiles, id)) {
@@ -659,7 +697,7 @@ static void read_control(std::map<std::string, Bot> &bots) {
     if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && read(fd, buf, sizeof buf - 1) > 0) verb = trim(buf);
     close(fd);
     unlink(path.c_str());
-    if (verb.rfind("hw:", 0) == 0) apply_control(kv.second, verb);
+    if (verb.rfind("hw:", 0) == 0 || verb == "mode:maya" || verb == "mode:qwen") apply_control(kv.second, verb);
     else for (const char *ok : {"start", "stop", "restart", "freeze", "thaw"})
       if (verb == ok) apply_control(kv.second, verb);
   }
@@ -913,6 +951,13 @@ static void write_status(const std::map<std::string, Bot> &bots) {
     if (!b.gpu_runtime.empty()) v["gpu"] = "MI50";
     else v["numa"] = b.numa;
     v["ctx"] = b.ctx;
+    if (b.id == "qwen" && !b.gpu_runtime.empty()) {
+      v["model_mode"] = b.gpu_variant == "maya-glm53" ? "maya" : "qwen";
+      v["maya_registered"] = registered_maya();
+      v["mode_transaction"] = journal_present();
+      v["mode_switch"] = switch_status();
+      v["recovery_required"] = stale_recovery();
+    }
     if (b.gpu_variant == "maya-glm53") {
       v["hardware_profiles"] = b.hardware_profiles;
       v["hardware_profile"] = b.hardware_profile;
@@ -999,6 +1044,7 @@ int main(int argc, char **argv) {
   // Identity of a bot's launch configuration; run.sh records it at start.
   // The launcher is part of that identity: changed flags need a restart too.
   const std::string lib = config.substr(0, config.find_last_of('/') + 1);
+  g_lib_dir = lib;
   const std::string launcher = read_file(lib + "run.sh");
   const std::string gpu_launcher = read_file(lib + "run-mi50.sh") + read_file(lib + "gpu-guard.py");
   const std::string maya_launcher = read_file(lib + "maya-glm53.py") + read_file(lib + "mi50-topology.py");
@@ -1107,6 +1153,13 @@ int main(int argc, char **argv) {
     }
     read_control(bots);
     for (auto &kv : bots) {
+      // A broken boot recovery must never block the other CPU bots or
+      // launch the interrupted Qwen candidate. Recovery is scoped to Qwen.
+      if (kv.first == "qwen" && stale_recovery()) {
+        kv.second.state = "failed";
+        kv.second.detail = "Maya-Recovery erforderlich; Qwen bleibt aus";
+        continue;
+      }
       step(kv.second);
       const std::string now = kv.second.state + (kv.second.detail.empty() ? "" : " (" + kv.second.detail + ")");
       if (last[kv.first] != now) logf(kv.first + ": " + now);

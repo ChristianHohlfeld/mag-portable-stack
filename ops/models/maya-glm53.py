@@ -141,10 +141,14 @@ def required_host_ram(vram, ctx):
     return max(0, sum(SIZES) + 8 * GIB - usable) + HOST_HEADROOM
 
 
-def mem_available():
-    match = re.search(r"^MemAvailable:\\s+(\\d+) kB", Path("/proc/meminfo").read_text(), re.M)
+def parse_mem_available(text):
+    match = re.search(r"^MemAvailable:\s+(\d+) kB$", text, re.M)
     require(match, "Cannot establish host RAM availability")
     return int(match.group(1)) * 1024
+
+
+def mem_available():
+    return parse_mem_available(Path("/proc/meminfo").read_text())
 
 
 def capacity_check(devices, ctx, idle=False):

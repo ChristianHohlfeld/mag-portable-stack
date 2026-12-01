@@ -8,6 +8,7 @@ import argparse
 import base64
 import contextlib
 import fcntl
+import hashlib
 import json
 import importlib.util
 import math
@@ -314,7 +315,14 @@ def register(lib, candidate_file, comparison_file):
     conf = read_json(lib / "models.json")
     original = conf["bots"]["qwen"]
     require(backend(original) != "maya-glm53", "Return to Qwen before registering a new inventory")
-    candidate, evidence = selected_candidate(read_json(candidate_file), read_json(comparison_file))
+    require(candidate_file.is_file() and not candidate_file.is_symlink(), "Invalid candidate file")
+    data = candidate_file.read_bytes()
+    comparison = read_json(comparison_file)
+    require(hashlib.sha256(data).hexdigest() == comparison["candidate_sha256"],
+            "Candidate differs from the measured report")
+    release = Path("/opt/mag-stack/current/SOURCE_COMMIT").read_text().strip()
+    require(release == comparison["source_commit"], "Measurement is from a different installed release")
+    candidate, evidence = selected_candidate(json.loads(data), comparison)
     preflight(candidate, original)
     write_json(lib / "maya-registered.json", {"candidate": candidate, "evidence": evidence})
     print("Registered reviewed Maya winner:", evidence)
@@ -379,6 +387,7 @@ def abort_switch(lib, boot_id, mode):
     if tx.get("kind") != "switch" or tx.get("target_mode") != mode or tx["boot_id"] != boot_id:
         return False
     path, saved, current, state = get_transaction(lib)
+    switch_status(lib, mode, "switching", "Restoring previous backend")
     stop_qwen(lib, state)
     restore_transaction(lib, path, saved, current, state, retire=False, keep_stopped=True)
     systemctl("restart", "mag-modeld.service")
@@ -444,7 +453,12 @@ def main():
             else:
                 switch_status(LIB, a.mode, "complete")
         elif a.action == "abort-switch":
-            if abort_switch(LIB, boot_id, a.mode):
+            try:
+                rolled_back = abort_switch(LIB, boot_id, a.mode)
+            except Exception as exc:
+                switch_status(LIB, a.mode, "failed", exc)
+                raise
+            if rolled_back:
                 switch_status(LIB, a.mode, "failed", "Interrupted switch rolled back")
             else:
                 # A kill before writing the journal must not leave the UI busy.

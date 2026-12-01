@@ -1149,6 +1149,15 @@ private:
           bots[b->id] = v;
         }
       }
+      // Supervisor readiness is also used by the direct qualification CLI.
+      // Keep that private readiness out of room dispatch and prefix warmup.
+      if (Val *q = bots.find("qwen"); q && q->isObj()) {
+        const Val *mode = q->find("mode_switch");
+        if (jbool(*q, "mode_transaction") || (mode && jstr(*mode, "status") == "switching")) {
+          (*q)["maintenance_model_state"] = jstr(*q, "state");
+          if (!jbool(*q, "recovery_required")) (*q)["state"] = "maintenance";
+        }
+      }
       {
         std::lock_guard<std::mutex> lk(models_mu_);
         models_ = bots;
@@ -1161,6 +1170,15 @@ private:
             utimensat(AT_FDCWD, (room_.cfg.models_control + "/" + b->id + ".background").c_str(),
                       nullptr, AT_SYMLINK_NOFOLLOW);
           const Val *m = bots.find(b->id);
+          if (m && m->find("maintenance_model_state")) {
+            // A temporary test must not receive room turns, autonomous work
+            // or prefix prefill, even if its own HTTP endpoint is healthy.
+            if (b->cancel) b->cancel->stop();
+            if (b->peer_review_cancel) b->peer_review_cancel->stop();
+            b->want = false;
+            b->warm_pending = false;
+            b->cut_off = 0;
+          }
           const bool ready = m && jstr(*m, "state") == "ready";
           const double since = m ? jnum(*m, "since", 0) : 0;
           if (ready && since != b->model_since) {

@@ -101,12 +101,16 @@ def main():
     ap.add_argument("--max-new", type=int, default=256)
     ap.add_argument("--min-completion-tokens", type=int, default=128)
     ap.add_argument("--repeat", type=int, default=2)
+    ap.add_argument("--temperature", type=float, default=0.0)
+    ap.add_argument("--top-p", type=float, default=0.9)
+    ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--min-decode-tps", type=float, default=0,
                     help="Fail acceptance if reported decode throughput is below this threshold")
     a = ap.parse_args()
     if (not 1024 <= a.port <= 65535 or a.min_prompt_tokens < 1 or a.repeat < 1
             or not 1 <= a.min_completion_tokens <= a.max_new
-            or not math.isfinite(a.min_decode_tps) or a.min_decode_tps < 0):
+            or not math.isfinite(a.min_decode_tps) or a.min_decode_tps < 0
+            or not 0 <= a.temperature <= 2 or not 0 < a.top_p <= 1 or a.seed < 0):
         ap.error("Invalid benchmark bounds")
     base = f"http://127.0.0.1:{a.port}"
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -116,7 +120,8 @@ def main():
         raise SystemExit("Selected model is not ready or configured context is too small")
     body = {"model": health["model"], "messages": [
         {"role": "user", "content": a.prompt.read_text(encoding="utf-8")}],
-        "max_tokens": a.max_new, "temperature": 0.0, "seed": 1, "stream": True,
+        "max_tokens": a.max_new, "temperature": a.temperature, "top_p": a.top_p,
+        "seed": a.seed, "stream": True,
         "stream_options": {"include_usage": True}, "return_progress": True,
         "chat_template_kwargs": {"enable_thinking": True}}
     failed = False
@@ -128,7 +133,8 @@ def main():
             result = measure_stream(response, start, a.min_prompt_tokens,
                                     a.min_completion_tokens, a.max_new, a.min_decode_tps)
         failed |= not result["passed"]
-        print(json.dumps({"run": run + 1, **result}, sort_keys=True, allow_nan=False), flush=True)
+        print(json.dumps({"run": run + 1, "temperature": a.temperature, "top_p": a.top_p,
+                          "seed": a.seed, **result}, sort_keys=True, allow_nan=False), flush=True)
 
     if failed:
         raise SystemExit("Required decode throughput not reached")

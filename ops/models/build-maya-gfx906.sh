@@ -97,7 +97,7 @@ fi
 cmake --build "$BUILD" --target maya -j "${MAG_BUILD_JOBS:-8}"
 "$ROCM/lib/llvm/bin/clang++" -x hip --offload-arch=gfx906 --rocm-path="$ROCM" -O2 -std=c++17 \
   "$ROOT/ops/models/mi50-peer-test.hip.cpp" -L"$ROCM/lib" -lamdhip64 -Wl,-rpath,"$ROCM/lib" -o "$OUT/peer-test"
-"$ROCM/lib/llvm/bin/clang++" --rocm-path="$ROCM" -I"$ROCM/include" -O2 -std=c++17 \
+"${ROCM}/lib/llvm/bin/clang++" --rocm-path="$ROCM" -D__HIP_PLATFORM_AMD__=1 -I"$ROCM/include" -O2 -std=c++17 \
   "$ROOT/ops/models/mi50-hip-inventory.cpp" -L"$ROCM/lib" -lamdhip64 -Wl,-rpath,"$ROCM/lib" -o "$OUT/hip-inventory"
 # Do not install unreviewed Python packages automatically. A dedicated venv
 # must be provisioned by the operator; never use Idol's Python environment.

@@ -12,6 +12,10 @@ mode=${1:-}
 }
 exec 9>"$LIB/.install.lock"
 flock -n 9 || { echo "Model installation busy" >&2; exit 78; }
+JOURNAL="$LIB/maya-qualification.json"
+[[ -f $JOURNAL && ! -L $JOURNAL ]] && jq -e --arg boot "$(</proc/sys/kernel/random/boot_id)" '.kind == "qualification" and .boot_id == $boot' "$JOURNAL" >/dev/null || {
+  echo "Temporary cutover requires a live recovery journal; use the registered backend switch for permanent selection." >&2; exit 78;
+}
 STATE=$(jq -er '.state_dir | select(startswith("/var/lib/"))' "$CONF")
 [[ -x $MODELD && -r $LIB/maya-glm53.py && -r $LIB/mi50-topology.py ]] || exit 78
 tmp=$(mktemp "$LIB/.maya-config.XXXXXXXX")

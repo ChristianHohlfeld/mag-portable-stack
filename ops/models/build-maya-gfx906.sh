@@ -17,21 +17,52 @@ OUT="$DIR/$REV/maya-gfx906"
 mkdir -p "$OUT"
 exec 9>"$OUT/.build.lock"
 flock 9
-[[ ! -e $OUT/ready ]] || { echo "Pinned Maya already built; do not overwrite a running runtime"; exit 0; }
-# A failed build stays isolated and can be retried. Never modify production llama.cpp.
+# Never trust a ready marker alone, and never reset a modified source checkout.
+verify_checkout() {
+  local url=$1 rev=$2 dir=$3
+  [[ -d $dir/.git && ! -L $dir ]] || return 78
+  [[ $(git -C "$dir" remote get-url origin) == "$url" ]] || return 78
+  [[ $(git -C "$dir" rev-parse HEAD) == "$rev" ]] || return 78
+  git -C "$dir" diff --quiet HEAD -- || return 78
+}
+MAYA_URL=https://github.com/mw00/project-maya.git
+GGML_URL=https://github.com/ggml-org/llama.cpp.git
+if [[ -e $OUT/ready || -L $OUT/ready ]]; then
+  [[ -f $OUT/ready && ! -L $OUT/ready && $(<"$OUT/ready") == "$REV" &&
+     -f $OUT/rocm-path && $(<"$OUT/rocm-path") == "$ROCM" &&
+     -x $OUT/build/maya && -x $OUT/peer-test && -x $OUT/hip-inventory ]] || {
+    echo "Incomplete or incompatible ready runtime; preserve it for operator review." >&2; exit 78;
+  }
+  verify_checkout "$MAYA_URL" "$REV" "$OUT/src"
+  verify_checkout "$GGML_URL" "$GGML" "$OUT/ggml"
+  echo "Pinned Maya already built; do not overwrite a running runtime"
+  exit 0
+fi
+# A failed fetch in an otherwise empty, unborn checkout can be resumed safely.
+# Do not delete, reset, or replace a checkout containing local work.
 checkout() {
   local url=$1 rev=$2 dir=$3
+  [[ ! -L $dir ]] || return 78
   if [[ ! -d $dir/.git ]]; then
+    if [[ -e $dir ]]; then
+      [[ -d $dir && -z $(find "$dir" -mindepth 1 -maxdepth 1 -print -quit) ]] || return 78
+    fi
     git init -q "$dir"
-    git -C "$dir" remote add origin "$url"
-    git -C "$dir" fetch --depth=1 origin "$rev"
-    git -C "$dir" checkout --detach FETCH_HEAD
   fi
-  [[ $(git -C "$dir" rev-parse HEAD) == "$rev" ]] || exit 78
-  git -C "$dir" diff --quiet && git -C "$dir" diff --cached --quiet || exit 78
+  if ! git -C "$dir" rev-parse --verify HEAD >/dev/null 2>&1; then
+    [[ -z $(git -C "$dir" status --porcelain --untracked-files=all) ]] || return 78
+    if [[ -z $(git -C "$dir" remote) ]]; then
+      git -C "$dir" remote add origin "$url"
+    fi
+    [[ $(git -C "$dir" remote get-url origin) == "$url" ]] || return 78
+    git -C "$dir" fetch --depth=1 origin "$rev"
+    [[ $(git -C "$dir" rev-parse FETCH_HEAD) == "$rev" ]] || return 78
+    git -C "$dir" checkout --detach "$rev"
+  fi
+  verify_checkout "$url" "$rev" "$dir"
 }
-checkout https://github.com/mw00/project-maya.git "$REV" "$OUT/src"
-checkout https://github.com/ggml-org/llama.cpp.git "$GGML" "$OUT/ggml"
+checkout "$MAYA_URL" "$REV" "$OUT/src"
+checkout "$GGML_URL" "$GGML" "$OUT/ggml"
 export ROCM_PATH="$ROCM" HIP_PATH="$ROCM" PATH="$ROCM/bin:$PATH"
 # On Broadwell, native CPU selection includes AVX2, not AVX-512.
 cmake -S "$OUT/src" -B "$OUT/build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
@@ -47,5 +78,6 @@ cmake --build "$OUT/build" --target maya -j "${MAG_BUILD_JOBS:-8}"
 # Do not install unreviewed Python packages automatically. A dedicated venv
 # must be provisioned by the operator; never use Idol's Python environment.
 printf '%s\n' "$ROCM" > "$OUT/rocm-path"
-printf '%s\n' "$REV" > "$OUT/ready"
+printf '%s\n' "$REV" > "$OUT/.ready.next"
+mv -fT -- "$OUT/.ready.next" "$OUT/ready"
 echo "Maya gfx906 candidate built at $OUT (NOT deployed). HIP/model parity and API acceptance still required."

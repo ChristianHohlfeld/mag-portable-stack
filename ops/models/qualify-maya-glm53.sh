@@ -188,7 +188,7 @@ rollback() {
 trap rollback EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
-ORIGINAL_STATE=$(sudo -n /usr/bin/python3 -I "$RECOVERY" begin --expected "$REPORT/original-qwen.json")
+ORIGINAL_STATE=$(sudo -n /usr/bin/python3 -I "$RECOVERY" begin --owner-pid "$" --expected "$REPORT/original-qwen.json")
 cutover=1
 sudo -n bash "$CONFIGURE" enable "$CANDIDATE"
 # Qwen is now confirmed stopped by the supervisor. No tests run outside the

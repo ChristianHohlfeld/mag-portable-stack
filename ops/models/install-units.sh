@@ -14,7 +14,7 @@ install_unit() {
   mv -f "$target.next" "$target"
 }
 
-for unit in mag-maya-recovery.service mag-modeld.service mag-model@.service mag-model-fetch@.service mag-model-cpu-build.service mag-model-hip-build.service; do
+for unit in mag-maya-recovery.service mag-maya-switch@.service mag-modeld.service mag-model@.service mag-model-fetch@.service mag-model-cpu-build.service mag-model-hip-build.service; do
   install_unit "$unit" "$units/$unit"
 done
 install_unit mag-model-qwen.conf "$units/mag-model@qwen.service.d/20-mi50.conf"

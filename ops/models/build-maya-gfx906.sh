@@ -88,6 +88,10 @@ if [[ $MODE == --parity ]]; then
   cmake --build "$BUILD" -j "${MAG_BUILD_JOBS:-8}" --target \
     hip_intrinsics hip_expert_kernel_bench glm_mv_bench glm_attn_bench \
     hip_prefill_mmq_parity hip_expert_cache_staging hip_glm_handoff hip_prefill_native_batch
+  # Separate test executable: never relink the ready native runtime.
+  "$ROCM/lib/llvm/bin/clang++" -x hip --offload-arch=gfx906 --rocm-path="$ROCM" -O2 -std=c++17 \
+    "$ROOT/ops/models/mi50-peer-test.hip.cpp" -L"$ROCM/lib" -lamdhip64 -Wl,-rpath,"$ROCM/lib" -o "$BUILD/.staged-test.next"
+  mv -fT -- "$BUILD/.staged-test.next" "$BUILD/staged-test"
   exit 0
 fi
 cmake --build "$BUILD" --target maya -j "${MAG_BUILD_JOBS:-8}"

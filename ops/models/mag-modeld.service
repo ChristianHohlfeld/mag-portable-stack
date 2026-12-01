@@ -3,7 +3,7 @@
 [Unit]
 Description=MAG model supervisor (download, verify, start)
 After=network-online.target mag-maya-recovery.service
-Requires=mag-maya-recovery.service
+Wants=mag-maya-recovery.service
 Wants=network-online.target
 
 [Service]

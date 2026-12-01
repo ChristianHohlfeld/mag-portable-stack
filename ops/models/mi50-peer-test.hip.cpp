@@ -44,9 +44,49 @@ void test(int src,int dst,bool read,uint32_t seed){
     CHECK(hipFree(b));CHECK(hipSetDevice(src));CHECK(hipFree(a));
     if(bad||ms<=0)std::exit(3);
 }
+// Mirror Maya's explicit portable pinned-host transfer path, including
+// the cross-device event ordering. No peer access is enabled in this mode.
+void staged_test(int src,int dst,uint32_t seed){
+    constexpr int repetitions=4;
+    std::vector<uint32_t> want(N),got(N);
+    uint32_t *a=nullptr,*b=nullptr,*host=nullptr;
+    hipStream_t from=nullptr,to=nullptr;
+    hipEvent_t ready=nullptr;
+    CHECK(hipSetDevice(src));CHECK(hipMalloc(&a,bytes));
+    CHECK(hipHostMalloc(&host,bytes,hipHostMallocPortable));
+    CHECK(hipStreamCreateWithFlags(&from,hipStreamNonBlocking));
+    CHECK(hipEventCreateWithFlags(&ready,hipEventDisableTiming));
+    CHECK(hipSetDevice(dst));CHECK(hipMalloc(&b,bytes));
+    CHECK(hipStreamCreateWithFlags(&to,hipStreamNonBlocking));
+    for(int r=0;r<repetitions;++r){
+        for(auto &v:want){seed^=seed<<13;seed^=seed>>17;seed^=seed<<5;v=seed;}
+        CHECK(hipSetDevice(src));
+        CHECK(hipMemcpyAsync(a,want.data(),bytes,hipMemcpyHostToDevice,from));
+        CHECK(hipMemcpyAsync(host,a,bytes,hipMemcpyDeviceToHost,from));
+        CHECK(hipEventRecord(ready,from));
+        CHECK(hipSetDevice(dst));
+        CHECK(hipMemsetAsync(b,0,bytes,to));
+        CHECK(hipStreamWaitEvent(to,ready,0));
+        CHECK(hipMemcpyAsync(b,host,bytes,hipMemcpyHostToDevice,to));
+        CHECK(hipStreamSynchronize(to));
+        CHECK(hipMemcpy(got.data(),b,bytes,hipMemcpyDeviceToHost));
+        if(got!=want){std::fprintf(stderr,"Host-staged transfer data mismatch\\n");std::exit(3);}
+    }
+    CHECK(hipStreamDestroy(to));CHECK(hipFree(b));
+    CHECK(hipSetDevice(src));CHECK(hipStreamSynchronize(from));
+    CHECK(hipEventDestroy(ready));CHECK(hipStreamDestroy(from));
+    CHECK(hipHostFree(host));CHECK(hipFree(a));
+    std::printf("%d -> %d host-staged: %d verified transfers\\n",src,dst,repetitions);
+}
 int main(int argc,char **argv){
-    if(argc!=3)return 2;
+    const bool staged=argc==4 && std::strcmp(argv[3],"--staged")==0;
+    if(argc!=3&&!staged)return 2;
     int a=device(argv[1]),b=device(argv[2]);if(a==b)return 2;
+    if(staged){
+        staged_test(a,b,0x12345678u);staged_test(b,a,0xabcdef01u);
+        std::puts("PASS: host-staged read/write, both directions, data checked.");
+        return 0;
+    }
     int ab=0,ba=0;CHECK(hipDeviceCanAccessPeer(&ab,a,b));CHECK(hipDeviceCanAccessPeer(&ba,b,a));
     std::printf("Peer access: %d / %d\n",ab,ba);if(!ab||!ba)return 4;
     CHECK(hipSetDevice(a));CHECK(hipDeviceEnablePeerAccess(b,0));

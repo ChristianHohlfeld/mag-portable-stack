@@ -80,6 +80,16 @@ Initial profile: all three cards, interleaved host RAM, 128K capacity, automatic
 
 Maya exposes its own API and in-process context, not llama.cpp snapshot files. The room does not claim persistent slot support; erase requires a real model restart. Existing auxiliary operations that need llama.cpp save/restore are not yet qualified for this text-only backend.
 
+## Automated host qualification
+
+Run the following on MAG as its owner, from the reviewed checkout. The command discovers the three gfx906 PCI devices, builds the isolated runtime, checks topology, provisions the upstream Python dependencies in a dedicated venv (versions recorded), downloads/verifies the weights, deploys the reviewed software, and temporarily activates the candidate. It measures two runs with MTP on and off at 128K actual prompt tokens in a 256K window, requiring at least 25 decoded t/s on the MTP-on runs. It restores the original Qwen configuration after success or failure; model files remain. Existing CPU bots and Idol keep their own lifecycle. Use an actual UTF-8 repository coding prompt containing at least 131072 tokens and fitting the configured window. No synthetic padding or fake result.
+
+```sh
+bash ops/models/qualify-maya-glm53.sh /path/to/long-coding-prompt.txt
+```
+
+This explicit maintenance command is not part of automated deployment. Its logs and package/commit/topology evidence are saved under the owner's `.local/state/mag-maya-qualification/`. A throughput pass alone does not establish coding quality, numerical parity, tool compatibility, or safe operation at other profiles. The script has not run on MAG yet.
+
 ## Acceptance
 
 Record exact commit, model hash/quant, ROCm, kernel, BDFs, memory policy, clocks, power, prompt/seed and context. Run fixed prompt/decode cases at 8K, 32K, 128K and 256K actually occupied tokens, not merely configured ctx; distinguish cold/warm prefill, TTFT, decode and accepted MTP tokens. For the large model target compare 25–30 t/s decode at 128K against actual measurements and coding test outcomes on identical repository tasks. No speed or quality guarantee. Require zero P2P data mismatches, successful cancellation/Idol preemption and restoration of the prior model before considering deployment.

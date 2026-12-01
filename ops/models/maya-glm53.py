@@ -288,6 +288,17 @@ def hardware_command(profile, spec, node):
     return ["numactl", "--physcpubind=" + ",".join(map(str, sorted(cpus))), memory]
 
 
+def validated_peer_mode(runtime, devices, env):
+    """Enable Maya's opt-in direct PCIe path only after the actual native peer test."""
+    # The caller already owns MAG's exclusive GPU guard. Native bidirectional
+    # reads/writes must pass for every selected pair, not just GPU enumeration.
+    for left, right in itertools.combinations(devices, 2):
+        subprocess.run(["timeout", "--kill-after=5s", "30s", str(runtime / "peer-test"), left, right],
+                       env=env, check=True)
+    # Pinned Maya src/core/glm_window.cu: is_p2p_enabled defaults to false.
+    return "1" if len(devices) > 1 else "0"
+
+
 def launch(a):
     conf = read_json(a.config)
     spec = conf["bots"][a.bot]
@@ -321,11 +332,7 @@ def launch(a):
         if arch.split(":")[0] == "gfx906":
             mapping[bdf] = int(ordinal)
     require(all(b in mapping for b in p["devices"]), "HIP inventory does not match configured BDFs")
-    # Already inside the shared GPU guard: validate native reads and writes for
-    # every selected pair again, then hand the exact physical ordinals to Maya.
-    for left, right in itertools.combinations(p["devices"], 2):
-        subprocess.run(["timeout", "--kill-after=5s", "30s", str(runtime / "peer-test"), left, right],
-                       env=env, check=True)
+    env["MAYA_GLM_P2P"] = validated_peer_mode(runtime, p["devices"], env)
     slots = Path(conf["state_dir"]) / "slots" / a.bot
     work = slots / "maya-glm53" / selected
     work.mkdir(parents=True, exist_ok=True)
@@ -368,7 +375,8 @@ def launch(a):
     os.replace(spec_temp, slots / ".spec")
     cmd = prefix + [cfg["python"], str(runtime / "src/serve/server.py"), "--engine", "maya",
                     "--config", str(config), "--host", "127.0.0.1", "--port", str(spec["port"])]
-    print("Maya profile:", selected, "NUMA", node, "HIP", server["gpu"], flush=True)
+    print("Maya profile:", selected, "NUMA", node, "HIP", server["gpu"],
+          "validated P2P requested:", env["MAYA_GLM_P2P"], flush=True)
     os.execvpe(cmd[0], cmd, env)
 
 

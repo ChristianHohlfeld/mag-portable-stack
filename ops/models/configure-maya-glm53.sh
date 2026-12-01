@@ -23,11 +23,13 @@ if [[ $mode == enable ]]; then
     if $old.gpu != "mi50" or ($old.gpu_runtime_variant // "") == "maya-glm53" then error("Unexpected current Qwen configuration")
     elif ($new.gpu_runtime_variant != "maya-glm53" or $new.gpu != "mi50" or
           ($new.hardware_profiles | type) != "object" or
+          ($new.hardware_profiles[$new.default_hardware_profile] | type) != "object" or
+          (($new.maya.numa_nodes | length) != ($new.maya.devices | length)) or
           (($new.maya.devices | length) < 1 or ($new.maya.devices | length) > 4) or
           $new.model.local != true or
           ($new.model.sha256 | test("^[a-f0-9]{64}$") | not))
       then error("Invalid Maya candidate")
-    else .bots.qwen = ($new + {port: $old.port, room_name: $old.room_name}) end
+    else .bots.qwen = ($new + {port: $old.port, room_name: $old.room_name, cpus: $old.cpus, threads: $old.threads}) end
   ' "$CONF" > "$tmp"
 else
   [[ -f $BACKUP && ! -L $BACKUP ]] || { echo "No original Qwen backup" >&2; exit 78; }
@@ -47,6 +49,11 @@ if [[ $mode == enable ]]; then
   jq -e '.bots.qwen' "$CONF" > "$BACKUP.next"
   chmod 0600 "$BACKUP.next"
   mv -f "$BACKUP.next" "$BACKUP"
+  # Prior experimental profile IDs encode a different physical inventory.
+  # Archive, never reinterpret one as a new GPU subset on explicit cutover.
+  if [[ -e $STATE/qwen.hardware || -L $STATE/qwen.hardware ]]; then
+    mv -T -- "$STATE/qwen.hardware" "$STATE/qwen.hardware.previous.$(date +%s%N)"
+  fi
 fi
 # Keep the entire old configuration until the supervisor has accepted the new one.
 prev=$(mktemp "$LIB/.maya-previous.XXXXXXXX")

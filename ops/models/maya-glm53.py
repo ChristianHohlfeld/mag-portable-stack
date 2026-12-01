@@ -372,17 +372,22 @@ def cpu_set(s):
     return out
 
 
-def hardware_command(profile, spec, nodes):
+def hardware_command(profile, spec, nodes, required_ram=None):
     cpus = cpu_set(spec["cpus"]) & os.sched_getaffinity(0)
+    headroom = HOST_HEADROOM
     if profile["host_policy"] == "local":
         require(len(set(nodes)) == 1, "Local memory binding requires one GPU NUMA island")
         node = nodes[0]
         cpus &= cpu_set(Path(f"/sys/devices/system/node/node{node}/cpulist").read_text().strip())
-        # Conservative guard: local binding must have room even before GPU offload.
         mem = Path(f"/sys/devices/system/node/node{node}/meminfo").read_text()
         match = re.search(r"MemFree:\s+(\d+) kB", mem)
-        require(match and int(match.group(1))*1024 >= sum(SIZES) + HOST_HEADROOM,
-                "Local NUMA RAM headroom too small; use interleave")
+        require(match, "Cannot establish local NUMA free RAM")
+        local_free = int(match.group(1)) * 1024
+        require(required_ram is not None and local_free >= required_ram,
+                "Local NUMA RAM headroom too small; select explicit interleave profile")
+        # Upstream sizes its pinned RAM pool from machine-wide availability.
+        # Leave remote-node memory out of that budget when binding locally.
+        headroom += max(0, mem_available() - local_free)
         memory = f"--membind={node}"
     else:
         require(profile["host_policy"] == "interleave", "Unknown memory policy")
@@ -390,7 +395,7 @@ def hardware_command(profile, spec, nodes):
     require(cpus, "No allowed CPUs for selected hardware policy")
     require(profile["cpu_lane"] == "auto" or profile["cpu_lane"] <= len(cpus),
             "Requested CPU expert lanes exceed allowed CPUs")
-    return ["numactl", "--physcpubind=" + ",".join(map(str, sorted(cpus))), memory]
+    return ["numactl", "--physcpubind=" + ",".join(map(str, sorted(cpus))), memory], (headroom + GIB - 1) // GIB
 
 
 def validated_peer_mode(runtime, devices, env):
@@ -437,15 +442,15 @@ def launch(a):
     env["LD_LIBRARY_PATH"] = str(rocm / "lib")
     mapping = inventory_mapping(runtime, env)
     require(all(b in mapping for b in p["devices"]), "HIP inventory does not match configured BDFs")
-    capacity_check(p["devices"], p["ctx"], idle=True)
-    prefix = hardware_command(p, spec, active_nodes)
+    required_ram = capacity_check(p["devices"], p["ctx"], idle=True)
+    prefix, headroom = hardware_command(p, spec, active_nodes, required_ram)
     env["MAYA_GLM_P2P"] = validated_peer_mode(runtime, p["devices"], env)
     slots = Path(conf["state_dir"]) / "slots" / a.bot
     work = slots / "maya-glm53" / selected
     work.mkdir(parents=True, exist_ok=True)
     # The model serves in RAM or fails. No quality-changing route skipping,
     # no disk conversation snapshots, no automatic model management or updates.
-    env.update({"MAYA_GLM_RAM_HEADROOM_GB": "32", "MAYA_GLM_RESERVE_MB": "1536",
+    env.update({"MAYA_GLM_RAM_HEADROOM_GB": str(headroom), "MAYA_GLM_RESERVE_MB": "1536",
                 "MAYA_GLM_DROP_CACHE": "0", "MAYA_GLM_CKPTS": "0",
                 "MAYA_GLM_CPU_CAL": str(work / "cpu-cal.txt"),
                 "MAYA_WEB_UI": "0", "MAYA_UPDATE_CHECK": "0", "MAYA_PAR_MAX": "1",
@@ -571,6 +576,13 @@ def parity(a):
             mapping = {row[1].lower(): row[0] for row in rows
                        if len(row) == 3 and row[2].split(":")[0] == "gfx906"}
             require(set(a.bdfs) <= set(mapping), "Parity inventory does not match selected MI50s")
+            # Verify every requested peer pair, including cross-socket traffic.
+            # No native transfer is claimed merely because a BAR exists.
+            for left, right in itertools.combinations(a.bdfs, 2):
+                result = parity_output([str(runtime / "peer-test"), left, right],
+                                       env, gpu, priority, 60)
+                require("PASS: direct peer read/write, both directions, data checked." in result,
+                        "Native peer data validation did not complete")
             count = 0
             for bdf in a.bdfs:
                 card_env = dict(env, HIP_VISIBLE_DEVICES=mapping[bdf])

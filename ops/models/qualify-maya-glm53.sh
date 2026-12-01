@@ -5,7 +5,16 @@ set -Eeuo pipefail
 ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
 source "$ROOT/ops/host.sh"
 [[ $(id -un) == "$MAG_OWNER" ]] || { echo "Run as MAG owner, not root" >&2; exit 78; }
-[[ $# -le 1 ]] || { echo "Usage: bash $0 [LONG_CODING_PROMPT.txt]" >&2; exit 64; }
+CONTEXT=128
+case "${1:-}" in
+  --context=128|--context=256) CONTEXT=${1#*=}; shift ;;
+  --*) echo "Usage: bash $0 [--context=128|--context=256] [LONG_CODING_PROMPT.txt]" >&2; exit 64 ;;
+esac
+[[ $# -le 1 ]] || { echo "Usage: bash $0 [--context=128|--context=256] [LONG_CODING_PROMPT.txt]" >&2; exit 64; }
+MIN_PROMPT=$((CONTEXT * 1024))
+WINDOW=$((CONTEXT * 2))
+PROFILE_ON="g7-i-$WINDOW-m"
+PROFILE_OFF="g7-i-$WINDOW-n"
 PROMPT=""
 if [[ $# == 1 ]]; then
   [[ -r $1 && -f $1 ]] || exit 64
@@ -30,8 +39,9 @@ PORT=$(jq -er '.bots.qwen.port' "$LIB/models.json")
 sudo -n true
 jq -e '.bots.qwen.gpu == "mi50" and (.bots.qwen.gpu_runtime_variant // "") != "maya-glm53"' "$LIB/models.json" >/dev/null
 [[ ! -e $LIB/maya-original-qwen.json ]] || { echo "Restore prior candidate first"; exit 78; }
-ORIGINAL_STATE=$("$MODELD" status | jq -er '.bots.qwen.state')
-git -C "$ROOT" rev-parse HEAD > "$REPORT/source-commit"
+SOURCE_COMMIT=$(git -C "$ROOT" rev-parse HEAD)
+git -C "$ROOT" diff --quiet HEAD -- || { echo "Qualification requires an unchanged tracked checkout" >&2; exit 78; }
+printf '%s\n' "$SOURCE_COMMIT" > "$REPORT/source-commit"
 # Source and topology first: do not download 238 GB on a failed build or
 # unsuitable native peer topology.
 bash "$ROOT/ops/models/build-maya-gfx906.sh"
@@ -60,28 +70,51 @@ root, candidate, runtime, python, *bdfs = sys.argv[1:]
 spec = importlib.util.spec_from_file_location("maya", pathlib.Path(root)/"ops/models/maya-glm53.py")
 m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
 c = json.loads(pathlib.Path(candidate).read_text())
-assert c["maya"]["devices"] == bdfs and c["maya"]["runtime"] == runtime and c["maya"]["python"] == python
-assert c["hardware_profiles"] == m.profiles(bdfs), "Candidate profile schema changed"
+m.require(c["maya"]["devices"] == bdfs and c["maya"]["runtime"] == runtime and c["maya"]["python"] == python,
+          "Candidate device or runtime identity changed")
+m.require(c["hardware_profiles"] == m.profiles(bdfs), "Candidate profile schema changed")
 m.validate_manifest(c["maya"])
 PY
-# Normal deployment preserves model selections. The explicit local cutover
-# is the only step that changes the GPU bot's model. Never merge from here.
+# Recheck the reviewed source immediately before deployment; provisioning may
+# have taken hours. Capture the user's current model state at cutover, not at
+# the beginning of a large download.
+[[ $(git -C "$ROOT" rev-parse HEAD) == "$SOURCE_COMMIT" ]] &&
+  git -C "$ROOT" diff --quiet HEAD -- || { echo "Checkout changed during preparation" >&2; exit 78; }
 sudo -n bash "$ROOT/ops/deploy.sh"
-# If cutover or qualification fails after stopping Qwen, restore its saved
-# model config; only resume a bot that was not intentionally switched off.
+jq -e '.bots.qwen | .gpu == "mi50" and (.gpu_runtime_variant // "") != "maya-glm53"' "$LIB/models.json" >/dev/null
+[[ ! -e $LIB/maya-original-qwen.json ]] || { echo "Restore prior candidate first" >&2; exit 78; }
+ORIGINAL_STATE=$("$MODELD" status | jq -er '.bots.qwen.state')
+jq -e '.bots.qwen' "$LIB/models.json" > "$REPORT/original-qwen.json"
 cutover=0
+restore_original() {
+  if sudo -n test -f "$LIB/maya-original-qwen.json"; then
+    sudo -n bash "$CONFIGURE" restore || return 79
+  fi
+  jq -e --slurpfile original "$REPORT/original-qwen.json" '.bots.qwen == $original[0]' "$LIB/models.json" >/dev/null || return 79
+  # Restore the original selection before attempting to resume its process.
+  cutover=0
+  if [[ $ORIGINAL_STATE != stopped ]]; then
+    sudo -n "$MODELD" ctl qwen start || return 79
+    for ((j=0;j<30;j++)); do
+      if "$MODELD" status | jq -e '.bots.qwen | (.backend // "") != "maya-glm53" and .state != "stopped" and .state != "failed" and .state != "corrupt"' >/dev/null; then
+        return 0
+      fi
+      sleep 1
+    done
+    echo "Original configuration restored, but original bot resume not confirmed" >&2
+    return 79
+  fi
+  "$MODELD" status | jq -e '.bots.qwen | (.backend // "") != "maya-glm53" and .state == "stopped"' >/dev/null || return 79
+}
 rollback() {
   local rc=$?
   trap - EXIT INT TERM
-  if (( rc != 0 && cutover )); then
-    echo "Qualification failed; restoring original Qwen configuration."
-    if sudo -n test -f "$LIB/maya-original-qwen.json"; then
-      if ! sudo -n bash "$CONFIGURE" restore; then
-        echo "ROLLBACK FAILED: original configuration backup retained; Qwen needs operator recovery."
-        exit 79
-      fi
+  if (( cutover )); then
+    echo "Restoring original Qwen configuration."
+    if ! restore_original; then
+      echo "ROLLBACK OR RESUME FAILED: inspect saved configuration and modeld; operator recovery required." >&2
+      rc=79
     fi
-    if [[ $ORIGINAL_STATE != stopped ]]; then sudo -n "$MODELD" ctl qwen start || true; fi
   fi
   echo "Evidence: $REPORT"
   exit "$rc"
@@ -110,34 +143,48 @@ wait_ready() {
 }
 # Exercise the exact supervisor control path used by the frontend. A stopped
 # bot must stay stopped after applying a profile.
-sudo -n "$MODELD" ctl qwen hw:g7-i-256-m
+sudo -n "$MODELD" ctl qwen "hw:$PROFILE_ON"
 for ((i=0;i<30;i++)); do
-  if "$MODELD" status | jq -e '.bots.qwen | .state=="stopped" and .hardware_profile=="g7-i-256-m"' >/dev/null; then break; fi
+  if "$MODELD" status | jq -e --arg p "$PROFILE_ON" '.bots.qwen | .state=="stopped" and .hardware_profile==$p' >/dev/null; then break; fi
   sleep 1
 done
-"$MODELD" status | jq -e '.bots.qwen | .state=="stopped" and .hardware_profile=="g7-i-256-m"' >/dev/null
+"$MODELD" status | jq -e --arg p "$PROFILE_ON" '.bots.qwen | .state=="stopped" and .hardware_profile==$p' >/dev/null
 sudo -n "$MODELD" ctl qwen start
-wait_ready g7-i-256-m
+wait_ready "$PROFILE_ON"
 if [[ -z $PROMPT ]]; then
   PROMPT="$REPORT/coding-prompt.txt"
-  python3 "$ROOT/ops/models/make-maya-coding-prompt.py" --repo "$ROOT" --port "$PORT" --out "$PROMPT"
+  python3 "$ROOT/ops/models/make-maya-coding-prompt.py" --repo "$ROOT" --port "$PORT" --out "$PROMPT" --minimum "$MIN_PROMPT"
 fi
-# Run a real coding prompt, not synthetic token padding. A 128K
-# occupied context is not a 128K configured window. Store only timing/usage.
-python3 "$ROOT/ops/models/bench-maya-glm53.py" --port "$PORT" --prompt "$PROMPT" \
-  --min-prompt-tokens 131072 --max-new 256 --repeat 2 --min-decode-tps 25 | tee "$REPORT/long-context.jsonl"
-# Exercise a real hardware change and verify the new process/profile.
-sudo -n "$MODELD" ctl qwen hw:g7-i-256-n
-wait_ready g7-i-256-n
-python3 "$ROOT/ops/models/bench-maya-glm53.py" --port "$PORT" --prompt "$PROMPT" \
-  --min-prompt-tokens 131072 --max-new 256 --repeat 2 | tee "$REPORT/long-context-no-mtp.jsonl"
-# Return to the original candidate choice. This is not a quality or parity
-# certification: the owner still reviews numerical and coding acceptance.
-sudo -n "$MODELD" ctl qwen hw:g7-i-128-m
-wait_ready g7-i-128-m
-# Candidate is deliberately restored even on successful qualification.
-# Activation for normal use remains a separate explicit choice.
-sudo -n bash "$CONFIGURE" restore
-cutover=0
-if [[ $ORIGINAL_STATE != stopped ]]; then sudo -n "$MODELD" ctl qwen start; fi
-echo "Host smoke/long-context runs passed the 25 t/s MTP threshold. Review numerical correctness, coding quality and remaining acceptance checks; original model configuration restored."
+# Match MAG's default agentic coding sampling, not just greedy decode.
+# Complete both profiles before applying the speed threshold. Store only
+# timing/usage, including actual context occupancy and actual draft counters
+# when the engine reports them. Repeated inputs expose warm-prefix behavior.
+measure_profile() {
+  python3 "$ROOT/ops/models/bench-maya-glm53.py" --port "$PORT" --prompt "$PROMPT" \
+    --min-prompt-tokens "$MIN_PROMPT" --max-new 512 --min-completion-tokens 256 \
+    --temperature 0.3 --top-p 0.9 --repeat 2 | tee "$REPORT/$1.jsonl"
+}
+measure_profile "$PROFILE_ON"
+sudo -n "$MODELD" ctl qwen "hw:$PROFILE_OFF"
+wait_ready "$PROFILE_OFF"
+measure_profile "$PROFILE_OFF"
+# Select by the slower repetition, not the best single number. Never assume
+# requested MTP means drafting actually ran; the report preserves counters.
+jq -en --arg on "$PROFILE_ON" --arg off "$PROFILE_OFF" --argjson target 25 \
+  --argjson minimum "$MIN_PROMPT" --slurpfile a "$REPORT/$PROFILE_ON.jsonl" --slurpfile b "$REPORT/$PROFILE_OFF.jsonl" '
+  def row($profile; $runs):
+    if ($runs|length)!=2 or (all($runs[]; .passed and .actual_prompt_tokens >= $minimum and .completion_tokens >= 256)|not)
+    then error("Missing or invalid repetition") else
+    {profile: $profile, minimum_decode_tps: ($runs|map(.decode_tps)|min),
+     mean_decode_tps: ($runs|map(.decode_tps)|add/length),
+     runs: $runs} end;
+  [row($on; $a), row($off; $b)] as $profiles |
+  ($profiles | sort_by([.minimum_decode_tps, (.profile == $off)]) | last) as $winner |
+  {target_tps: $target, minimum_prompt_tokens: $minimum, winner: $winner.profile,
+   minimum_decode_tps: $winner.minimum_decode_tps, met_target: ($winner.minimum_decode_tps >= $target),
+   profiles: $profiles}' | tee "$REPORT/comparison.json"
+# Qualification always restores the original selection, even if the speed
+# target is missed. Passing is not numerical parity or coding certification.
+restore_original || { echo "Original model restoration/resume failed" >&2; exit 79; }
+jq -e '.met_target == true' "$REPORT/comparison.json" >/dev/null || { echo "25 t/s target not met on either profile" >&2; exit 78; }
+echo "Both profile measurements completed; at least one met 25 t/s on both repetitions. Original model configuration restored. Review parity, coding quality, cancellation and GPU handoff separately."

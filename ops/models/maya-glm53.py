@@ -105,12 +105,13 @@ def validate_bdfs(bdfs):
             "Select one to four distinct full PCI BDFs")
 
 
-def check_devices(bdfs):
+def check_devices(bdfs, transfer="native"):
     validate_bdfs(bdfs)
+    require(transfer in ("native", "staged"), "Unknown transfer policy")
     topo = load_topology()
     nodes = []
     for b in bdfs:
-        node, issues = topo.inspect_device(Path("/sys/bus/pci/devices"), b, require_peer=len(bdfs) > 1)
+        node, issues = topo.inspect_device(Path("/sys/bus/pci/devices"), b, require_peer=transfer == "native" and len(bdfs) > 1)
         require(not issues, f"{b}: " + "; ".join(issues))
         nodes.append(node)
     require(all(node >= 0 for node in nodes), "Every MI50 needs a known NUMA node")
@@ -204,13 +205,13 @@ def discover(a):
     env["LD_LIBRARY_PATH"] = str(Path((a.runtime / "rocm-path").read_text().strip()) / "lib")
     mapping = inventory_mapping(a.runtime, env)
     count = len(mapping) if a.gpus == "auto" else int(a.gpus)
-    cards, nodes = choose_devices(list(mapping), count)
+    cards, nodes = choose_devices(list(mapping), count, lambda cards: check_devices(cards, a.transfer))
     print(json.dumps({"devices": cards, "numa_nodes": nodes, "gpu_count": count,
-                      "available_ram_bytes": mem_available()}))
+                      "available_ram_bytes": mem_available(), "transfer": a.transfer}))
 
 
 def capacity(a):
-    check_devices(a.bdfs)
+    check_devices(a.bdfs, a.transfer)
     capacity_check(a.bdfs, a.ctx)
 
 
@@ -295,8 +296,11 @@ def prepare(a):
 
 def prepare_locked(a):
     runtime, model, python = map(lambda p: p.absolute(), (a.runtime, a.model_dir, a.python))
-    nodes = check_devices(a.bdfs)
+    nodes = check_devices(a.bdfs, a.transfer)
     runtime_check(runtime)
+    if a.transfer == "staged" and len(a.bdfs) > 1:
+        require(staged_test_path(runtime).is_file() and os.access(staged_test_path(runtime), os.X_OK),
+                "Build the staged-transfer parity executable first")
     require(python.is_file() and os.access(python, os.X_OK), "Dedicated Maya Python missing")
     require(model.is_dir() and not model.is_symlink(), "Model directory missing")
     require({p.name for p in model.glob("*.gguf")} == set(NAMES), "Expected exactly the six pinned GGUF shards")
@@ -334,12 +338,13 @@ def prepare_locked(a):
         atomic_json(manifest, {"schema": 1, "model_revision": MODEL_REV, "source_revision": REV, "files": entries})
     default_ctx = 32768 if len(a.bdfs) == 1 else 131072
     default_profile = f"g{(1 << len(a.bdfs))-1}-i-{default_ctx//1024}-m"
-    out = {"gpu_runtime_variant": "maya-glm53", "label": "GLM-5.3 Full 744B · UD-IQ2_M",
+    out = {"gpu_runtime_variant": "maya-glm53", "label": "GLM-5.3 Full 744B · UD-IQ2_M" + (" · host-staged" if a.transfer == "staged" else ""),
            "gpu": "mi50", "thinking_control": "toggle", "cpus": a.cpus, "threads": 28,
            "ctx": default_ctx, "room_ctx": default_ctx - min(8192, default_ctx // 4),
            "model": {"path": str(model / NAMES[0]), "local": True, "size": SIZES[0], "sha256": HASHES[0]},
            "maya": {"runtime": str(runtime), "python": str(python), "manifest": str(manifest),
-                    "manifest_sha256": sha(manifest), "devices": a.bdfs, "numa_nodes": list(nodes)},
+                    "manifest_sha256": sha(manifest), "devices": a.bdfs, "numa_nodes": list(nodes),
+                    "transfer": a.transfer},
            "hardware_profiles": profiles(a.bdfs, nodes), "default_hardware_profile": default_profile,
            "args": [], "mtp_args": []}
     require(not a.output.exists(), "Candidate output already exists")
@@ -408,7 +413,8 @@ def qualification_profiles(spec, ctx, policy, tune_cpu=False, required_ram=None)
     bdfs, nodes = cfg["devices"], tuple(cfg["numa_nodes"])
     valid = profiles(bdfs, nodes)
     require(spec["hardware_profiles"] == valid, "Candidate hardware profile schema changed")
-    require(tuple(check_devices(bdfs)) == nodes, "GPU NUMA placement changed")
+    transfer = cfg.get("transfer", "native")
+    require(tuple(check_devices(bdfs, transfer)) == nodes, "GPU NUMA placement changed")
     need = required_ram if required_ram is not None else capacity_check(bdfs, ctx, idle=True)
     mask = (1 << len(bdfs)) - 1
     selected = []
@@ -430,7 +436,7 @@ def qualification_profiles(spec, ctx, policy, tune_cpu=False, required_ram=None)
                 selected.append(pid)
     require(selected, "No feasible fixed-count profile for requested NUMA policy/context: " + str(rejected))
     return {"profiles": selected, "rejected": rejected, "devices": bdfs,
-            "numa_nodes": list(nodes), "ctx": ctx, "required_ram_bytes": need}
+            "numa_nodes": list(nodes), "ctx": ctx, "required_ram_bytes": need, "transfer": transfer}
 
 
 def plan(a):
@@ -441,15 +447,31 @@ def plan(a):
     print(json.dumps(result))
 
 
-def validated_peer_mode(runtime, devices, env):
-    """Enable Maya's opt-in direct PCIe path only after the actual native peer test."""
-    # The caller already owns MAG's exclusive GPU guard. Native bidirectional
-    # reads/writes must pass for every selected pair, not just GPU enumeration.
+def staged_test_path(runtime):
+    return runtime / "parity-build/staged-test"
+
+
+def transfer_command(runtime, left, right, transfer):
+    if transfer == "native":
+        return [str(runtime / "peer-test"), left, right], "PASS: direct peer read/write, both directions, data checked."
+    require(transfer == "staged", "Unknown transfer policy")
+    return [str(staged_test_path(runtime)), left, right, "--staged"], "PASS: host-staged read/write, both directions, data checked."
+
+
+def validated_peer_mode(runtime, devices, env, transfer="native"):
+    """Fail closed: never turn failed native P2P into a staged success."""
+    require(transfer in ("native", "staged"), "Unknown transfer policy")
+    # The caller already owns MAG's exclusive GPU guard. For a staged profile
+    # the test never enables peer access. Only the explicit native policy may
+    # request the upstream direct transfer switch.
     for left, right in itertools.combinations(devices, 2):
-        subprocess.run(["timeout", "--kill-after=5s", "30s", str(runtime / "peer-test"), left, right],
-                       env=env, check=True)
-    # Pinned Maya src/core/glm_window.cu: is_p2p_enabled defaults to false.
-    return "1" if len(devices) > 1 else "0"
+        command, marker = transfer_command(runtime, left, right, transfer)
+        result = subprocess.run(["timeout", "--kill-after=5s", "60s", *command],
+                                env=env, check=True, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, text=True)
+        print(result.stdout, end="", flush=True)
+        require(marker in result.stdout, "Missing transfer integrity result")
+    return "1" if transfer == "native" and len(devices) > 1 else "0"
 
 
 def launch(a):
@@ -476,7 +498,8 @@ def launch(a):
     require(selected in valid and spec["hardware_profiles"].get(selected) == valid[selected],
             "Unrecognised or altered hardware profile")
     p = valid[selected]
-    active_nodes = check_devices(p["devices"])
+    transfer = cfg.get("transfer", "native")
+    active_nodes = check_devices(p["devices"], transfer)
     require(active_nodes == tuple(nodes[all_bdfs.index(b)] for b in p["devices"]),
             "GPU NUMA placement changed; regenerate candidate")
     require(all(b in all_bdfs for b in p["devices"]), "Unconfigured GPU")
@@ -487,7 +510,10 @@ def launch(a):
     require(all(b in mapping for b in p["devices"]), "HIP inventory does not match configured BDFs")
     required_ram = capacity_check(p["devices"], p["ctx"], idle=True)
     prefix, headroom = hardware_command(p, spec, active_nodes, required_ram)
-    env["MAYA_GLM_P2P"] = validated_peer_mode(runtime, p["devices"], env)
+    env["MAYA_GLM_P2P"] = validated_peer_mode(runtime, p["devices"], env, transfer)
+    # The separate dual-link prefill optimization also uses direct peers.
+    # Do not let it bypass the chosen transfer policy or the validated path.
+    env["MAYA_GLM_DUAL_PREFILL"] = "0"
     slots = Path(conf["state_dir"]) / "slots" / a.bot
     work = slots / "maya-glm53" / selected
     work.mkdir(parents=True, exist_ok=True)
@@ -530,7 +556,7 @@ def launch(a):
     cmd = prefix + [cfg["python"], str(runtime / "src/serve/server.py"), "--engine", "maya",
                     "--config", str(config), "--host", "127.0.0.1", "--port", str(spec["port"])]
     print("Maya profile:", selected, "NUMA", active_nodes, "HIP", server["gpu"],
-          "validated P2P requested:", env["MAYA_GLM_P2P"], flush=True)
+          "transfer:", transfer, "validated P2P requested:", env["MAYA_GLM_P2P"], flush=True)
     os.execvpe(cmd[0], cmd, env)
 
 
@@ -597,7 +623,7 @@ def parity(a):
     runtime = a.runtime.absolute()
     runtime_check(runtime)
     validate_bdfs(a.bdfs)
-    check_devices(a.bdfs)
+    check_devices(a.bdfs, a.transfer)
     env = clean_env()
     rocm = Path((runtime / "rocm-path").read_text().strip())
     env["LD_LIBRARY_PATH"] = str(rocm / "lib")
@@ -622,10 +648,9 @@ def parity(a):
             # Verify every requested peer pair, including cross-socket traffic.
             # No native transfer is claimed merely because a BAR exists.
             for left, right in itertools.combinations(a.bdfs, 2):
-                result = parity_output([str(runtime / "peer-test"), left, right],
-                                       env, gpu, priority, 60)
-                require("PASS: direct peer read/write, both directions, data checked." in result,
-                        "Native peer data validation did not complete")
+                command, marker = transfer_command(runtime, left, right, a.transfer)
+                result = parity_output(command, env, gpu, priority, 60)
+                require(marker in result, "Selected transfer data validation did not complete")
             count = 0
             for bdf in a.bdfs:
                 card_env = dict(env, HIP_VISIBLE_DEVICES=mapping[bdf])
@@ -670,6 +695,8 @@ def main():
     q = sub.add_parser("parity")
     q.add_argument("--runtime", type=Path, required=True)
     q.add_argument("--bdfs", nargs="+", required=True)
+    for command in (p, inv, cap, q):
+        command.add_argument("--transfer", choices=("native", "staged"), default="native")
     r = sub.add_parser("launch")
     r.add_argument("--config", type=Path, required=True)
     r.add_argument("--bot", required=True)

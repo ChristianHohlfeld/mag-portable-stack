@@ -70,13 +70,13 @@ void staged_test(int src,int dst,uint32_t seed){
         CHECK(hipMemcpyAsync(b,host,bytes,hipMemcpyHostToDevice,to));
         CHECK(hipStreamSynchronize(to));
         CHECK(hipMemcpy(got.data(),b,bytes,hipMemcpyDeviceToHost));
-        if(got!=want){std::fprintf(stderr,"Host-staged transfer data mismatch\\n");std::exit(3);}
+        if(got!=want){std::fprintf(stderr,"Host-staged transfer data mismatch\n");std::exit(3);}
     }
     CHECK(hipStreamDestroy(to));CHECK(hipFree(b));
     CHECK(hipSetDevice(src));CHECK(hipStreamSynchronize(from));
     CHECK(hipEventDestroy(ready));CHECK(hipStreamDestroy(from));
     CHECK(hipHostFree(host));CHECK(hipFree(a));
-    std::printf("%d -> %d host-staged: %d verified transfers\\n",src,dst,repetitions);
+    std::printf("%d -> %d host-staged: %d verified transfers\n",src,dst,repetitions);
 }
 int main(int argc,char **argv){
     const bool staged=argc==4 && std::strcmp(argv[3],"--staged")==0;

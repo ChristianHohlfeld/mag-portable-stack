@@ -49,6 +49,8 @@ ROCM=$(<"$RUNTIME/rocm-path")
 mapfile -t BDFS < <(env -u HIP_VISIBLE_DEVICES -u ROCR_VISIBLE_DEVICES -u CUDA_VISIBLE_DEVICES -u HSA_OVERRIDE_GFX_VERSION LD_LIBRARY_PATH="$ROCM/lib" "$RUNTIME/hip-inventory" | awk '$3 ~ /^gfx906(:|$)/ { print tolower($2) }' | sort -u)
 [[ ${#BDFS[@]} == 3 ]] || { echo "Need exactly three visible gfx906 devices"; exit 78; }
 python3 "$ROOT/ops/models/mi50-topology.py" --require-ready "${BDFS[@]}" | tee "$REPORT/topology.txt"
+# Build selected upstream parity executables without relinking the ready engine.
+bash "$ROOT/ops/models/build-maya-gfx906.sh" --parity
 # Use the pinned upstream installer dependency list, restricted to the
 # isolated Python venv; do not invoke its auto-setup or install its ROCm.
 if [[ ! -x $RUNTIME/venv/bin/python ]]; then
@@ -124,6 +126,9 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 cutover=1
 sudo -n bash "$CONFIGURE" enable "$CANDIDATE"
+# Qwen is now confirmed stopped by the supervisor. No tests run outside the
+# shared GPU lock; pending Idol demand aborts and restores the original bot.
+python3 "$ROOT/ops/models/maya-glm53.py" parity --runtime "$RUNTIME" --bdfs "${BDFS[@]}" | tee "$REPORT/gfx906-parity.log"
 wait_ready() {
   local profile=$1 deadline=$((SECONDS+1800)) status
   while (( SECONDS < deadline )); do
@@ -187,4 +192,4 @@ jq -en --arg on "$PROFILE_ON" --arg off "$PROFILE_OFF" --argjson target 25 \
 # target is missed. Passing is not numerical parity or coding certification.
 restore_original || { echo "Original model restoration/resume failed" >&2; exit 79; }
 jq -e '.met_target == true' "$REPORT/comparison.json" >/dev/null || { echo "25 t/s target not met on either profile" >&2; exit 78; }
-echo "Both profile measurements completed; at least one met 25 t/s on both repetitions. Original model configuration restored. Review parity, coding quality, cancellation and GPU handoff separately."
+echo "Both profile measurements completed; at least one met 25 t/s on both repetitions. Original model configuration restored. Selected per-card kernel parity passed. Review full-model numerical parity, coding quality, cancellation and GPU handoff separately."

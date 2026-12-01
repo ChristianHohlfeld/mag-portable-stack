@@ -7,6 +7,7 @@ source "$ROOT/ops/host.sh"
 [[ $(id -un) == "$MAG_OWNER" ]] || { echo "Run as MAG owner, not root" >&2; exit 78; }
 CONTEXT=auto
 GPUS=auto
+QUANT=iq2
 NUMA=auto
 TRANSFER=native
 HARDWARE_ONLY=0
@@ -14,12 +15,13 @@ DEPLOY_REVIEWED=0
 TUNE_CPU=0
 PROMPT=""
 usage() {
-  echo "Usage: bash $0 [--gpus=auto|1|2|3|4] [--numa=auto|local|interleave] [--transfer=native|staged] [--context=auto|8|32|128|256] [--hardware-only] [--deploy-reviewed] [--tune-cpu] [LONG_CODING_PROMPT.txt]" >&2
+  echo "Usage: bash $0 [--gpus=auto|1|2|3|4] [--quant=iq2|xs] [--numa=auto|local|interleave] [--transfer=native|staged] [--context=auto|8|32|128|256] [--hardware-only] [--deploy-reviewed] [--tune-cpu] [LONG_CODING_PROMPT.txt]" >&2
   exit 64
 }
 while (( $# )); do
   case "$1" in
     --gpus=auto|--gpus=1|--gpus=2|--gpus=3|--gpus=4) GPUS=${1#*=} ;;
+    --quant=iq2|--quant=xs) QUANT=${1#*=} ;;
     --numa=auto|--numa=local|--numa=interleave) NUMA=${1#*=} ;;
     --context=auto|--context=8|--context=32|--context=128|--context=256) CONTEXT=${1#*=} ;;
     --transfer=native|--transfer=staged) TRANSFER=${1#*=} ;;
@@ -34,7 +36,7 @@ done
 if (( HARDWARE_ONLY && DEPLOY_REVIEWED )); then usage; fi
 REV=38f1b77fdf4230abe6cffd8d6ea2a4b59ec01dda
 RUNTIME="$(mag_render "$ROOT/ops/models/models.json" | jq -er '.runtime.dir')/$REV/maya-gfx906"
-MODEL="$MAG_OWNER_HOME/models/glm53-full-iq2"
+MODEL="$MAG_OWNER_HOME/models/glm53-full-$QUANT"
 REPORT="$MAG_OWNER_HOME/.local/state/mag-maya-qualification/$(date -u +%Y%m%dT%H%M%SZ)-$$"
 mkdir -p "$REPORT"
 chmod 0700 "$REPORT"
@@ -89,7 +91,7 @@ if (( (COUNT == 1 && WINDOW > 32) || (COUNT < 3 && WINDOW == 512) )); then
 fi
 MIN_PROMPT=$((CONTEXT * 1024))
 # Refuse insufficient RAM before downloading weights or changing services.
-python3 "$ROOT/ops/models/maya-glm53.py" capacity --ctx "$((WINDOW * 1024))" --transfer "$TRANSFER" --bdfs "${BDFS[@]}" | tee "$REPORT/capacity.txt"
+python3 "$ROOT/ops/models/maya-glm53.py" capacity --quant "$QUANT" --ctx "$((WINDOW * 1024))" --transfer "$TRANSFER" --bdfs "${BDFS[@]}" | tee "$REPORT/capacity.txt"
 PORT=$(jq -er '.bots.qwen.port' "$LIB/models.json")
 CPU_MASK=$(jq -er '.bots.qwen.cpus' "$LIB/models.json")
 sudo -n true
@@ -117,8 +119,8 @@ PY="$RUNTIME/venv/bin/python"
 "$PY" -m pip install --disable-pip-version-check numpy jinja2 regex pyyaml tqdm requests pillow psutil 'jsonschema>=4.18,<5'
 "$PY" -m pip freeze > "$REPORT/python-packages.txt"
 "$PY" -m pip check
-python3 "$ROOT/ops/models/maya-glm53.py" download --model-dir "$MODEL"
-python3 "$ROOT/ops/models/maya-glm53.py" prepare --runtime "$RUNTIME" --model-dir "$MODEL" \
+python3 "$ROOT/ops/models/maya-glm53.py" download --quant "$QUANT" --model-dir "$MODEL"
+python3 "$ROOT/ops/models/maya-glm53.py" prepare --quant "$QUANT" --runtime "$RUNTIME" --model-dir "$MODEL" \
     --python "$PY" --transfer "$TRANSFER" --bdfs "${BDFS[@]}" --cpus "$CPU_MASK" --output "$CANDIDATE"
 # Re-check the reusable candidate and its physical inventory before cutover.
 python3 - "$ROOT" "$CANDIDATE" "$RUNTIME" "$PY" "${BDFS[@]}" <<'PY'

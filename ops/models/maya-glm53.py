@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Explicit GLM-5.3 Full candidate preparation and guarded launch; no downloads."""
 import argparse
+import contextlib
 import fcntl
 import hashlib
 import importlib.util
@@ -123,6 +124,90 @@ def runtime_check(runtime):
     require(subprocess.check_output(["git", "-C", str(runtime / "src"), "rev-parse", "HEAD"],
                                     text=True).strip() == REV, "Wrong Maya source revision")
     subprocess.run(["git", "-C", str(runtime / "src"), "diff", "--quiet", "HEAD"], check=True)
+
+
+# Conservative capacity floor for the pinned Full IQ2_M model, not a fit
+# guarantee. Retain OS/other MAG services' RAM and reserve device workspace.
+HOST_HEADROOM = 32 * GIB
+GPU_WORKSPACE = 6 * GIB
+KV_BYTES_PER_TOKEN = 64352  # pinned upstream docs/GLM53.md, INT8 resident KV
+
+
+def required_host_ram(vram, ctx):
+    require(vram and all(v >= 0 for v in vram), "Invalid VRAM inventory")
+    require(8192 <= ctx <= 524288, "Invalid context capacity")
+    usable = max(0, sum(max(0, v - GPU_WORKSPACE) for v in vram)
+                 - ctx * KV_BYTES_PER_TOKEN)
+    return max(0, sum(SIZES) + 8 * GIB - usable) + HOST_HEADROOM
+
+
+def mem_available():
+    match = re.search(r"^MemAvailable:\\s+(\\d+) kB", Path("/proc/meminfo").read_text(), re.M)
+    require(match, "Cannot establish host RAM availability")
+    return int(match.group(1)) * 1024
+
+
+def capacity_check(devices, ctx, idle=False):
+    vram = []
+    for b in devices:
+        p = Path("/sys/bus/pci/devices") / b
+        total = int((p / "mem_info_vram_total").read_text())
+        used = int((p / "mem_info_vram_used").read_text()) if idle else 0
+        require(0 <= used <= total, "Invalid VRAM usage")
+        vram.append(total - used)
+    need = required_host_ram(vram, ctx)
+    available = mem_available()
+    print(f"RAM capacity floor: {need/GIB:.1f} GiB available required; {available/GIB:.1f} GiB available",
+          flush=True)
+    require(available >= need, "Insufficient available RAM for Full model without SSD offload; use hardware-only")
+    return need
+
+
+def choose_devices(available, count, inspect=check_devices):
+    """Fixed cardinality; prefer the fewest NUMA islands, never reduce count."""
+    require(1 <= count <= 4 and len(available) >= count, "Requested GPU count not available")
+    require(len(available) == len(set(available)) and all(BDF.fullmatch(b) for b in available),
+            "Invalid physical GPU inventory")
+    choices = []
+    for cards in itertools.combinations(sorted(available), count):
+        try:
+            with contextlib.redirect_stdout(sys.stderr):
+                nodes = inspect(cards)
+            choices.append((len(set(nodes)), cards, nodes))
+        except (OSError, ValueError, IndexError):
+            continue
+    require(choices, "No hardware-safe layout for requested count")
+    _, cards, nodes = min(choices)
+    return list(cards), list(nodes)
+
+
+def inventory_mapping(runtime, env):
+    rows = subprocess.check_output([str(runtime / "hip-inventory")], env=env, text=True, timeout=30)
+    mapping = {}
+    for line in rows.splitlines():
+        ordinal, bdf, arch = line.split()
+        if arch.split(":")[0] == "gfx906":
+            bdf = bdf.lower()
+            require(BDF.fullmatch(bdf) and bdf not in mapping, "Invalid or duplicate HIP PCI identity")
+            mapping[bdf] = int(ordinal)
+    require(len(set(mapping.values())) == len(mapping), "Duplicate HIP ordinal")
+    return mapping
+
+
+def discover(a):
+    runtime_check(a.runtime)
+    env = clean_env()
+    env["LD_LIBRARY_PATH"] = str(Path((a.runtime / "rocm-path").read_text().strip()) / "lib")
+    mapping = inventory_mapping(a.runtime, env)
+    count = len(mapping) if a.gpus == "auto" else int(a.gpus)
+    cards, nodes = choose_devices(list(mapping), count)
+    print(json.dumps({"devices": cards, "numa_nodes": nodes, "gpu_count": count,
+                      "available_ram_bytes": mem_available()}))
+
+
+def capacity(a):
+    check_devices(a.bdfs)
+    capacity_check(a.bdfs, a.ctx)
 
 
 def profiles(bdfs, nodes=None):
@@ -296,7 +381,7 @@ def hardware_command(profile, spec, nodes):
         # Conservative guard: local binding must have room even before GPU offload.
         mem = Path(f"/sys/devices/system/node/node{node}/meminfo").read_text()
         match = re.search(r"MemFree:\s+(\d+) kB", mem)
-        require(match and int(match.group(1))*1024 >= sum(SIZES) + 32*GIB,
+        require(match and int(match.group(1))*1024 >= sum(SIZES) + HOST_HEADROOM,
                 "Local NUMA RAM headroom too small; use interleave")
         memory = f"--membind={node}"
     else:
@@ -350,12 +435,10 @@ def launch(a):
     env = clean_env()
     rocm = Path((runtime / "rocm-path").read_text().strip())
     env["LD_LIBRARY_PATH"] = str(rocm / "lib")
-    mapping = {}
-    for line in subprocess.check_output([str(runtime / "hip-inventory")], env=env, text=True).splitlines():
-        ordinal, bdf, arch = line.split()
-        if arch.split(":")[0] == "gfx906":
-            mapping[bdf] = int(ordinal)
+    mapping = inventory_mapping(runtime, env)
     require(all(b in mapping for b in p["devices"]), "HIP inventory does not match configured BDFs")
+    capacity_check(p["devices"], p["ctx"], idle=True)
+    prefix = hardware_command(p, spec, active_nodes)
     env["MAYA_GLM_P2P"] = validated_peer_mode(runtime, p["devices"], env)
     slots = Path(conf["state_dir"]) / "slots" / a.bot
     work = slots / "maya-glm53" / selected
@@ -390,7 +473,6 @@ def launch(a):
     again = subprocess.check_output([str(a.config.parent / "mag-modeld"), "--config",
                                      str(a.config), "hardware-profile", a.bot], text=True).strip()
     require(again == selected, "Profile changed during startup; retry via supervisor")
-    prefix = hardware_command(p, spec, active_nodes)
     error_file = slots / ".maya-error"
     if error_file.exists():
         error_file.unlink()
@@ -519,6 +601,12 @@ def main():
     p.add_argument("--bdfs", nargs="+", required=True)
     p.add_argument("--cpus", default="28-55")
     p.add_argument("--output", type=Path, required=True)
+    inv = sub.add_parser("discover")
+    inv.add_argument("--runtime", type=Path, required=True)
+    inv.add_argument("--gpus", choices=("auto", "1", "2", "3", "4"), default="auto")
+    cap = sub.add_parser("capacity")
+    cap.add_argument("--bdfs", nargs="+", required=True)
+    cap.add_argument("--ctx", type=int, required=True)
     q = sub.add_parser("parity")
     q.add_argument("--runtime", type=Path, required=True)
     q.add_argument("--bdfs", nargs="+", required=True)
@@ -527,7 +615,8 @@ def main():
     r.add_argument("--bot", required=True)
     a = parser.parse_args()
     try:
-        {"download": download, "prepare": prepare, "parity": parity, "launch": launch}[a.action](a)
+        {"download": download, "prepare": prepare, "parity": parity, "launch": launch,
+         "discover": discover, "capacity": capacity}[a.action](a)
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
         print("MAG Maya:", exc, file=sys.stderr)
         if a.action == "launch":

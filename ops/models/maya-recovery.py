@@ -104,7 +104,25 @@ def archive_backup(lib, original):
         remove(backup)
 
 
-def begin(lib, boot_id, expected=None):
+def process_identity(pid):
+    require(type(pid) is int and pid > 1, "Invalid qualification owner PID")
+    try:
+        # /proc stat's comm field may contain spaces and closing parentheses.
+        fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+        if fields[0] in ("Z", "X", "x"):
+            return None
+        return fields[19]  # field 22: process start time in boot ticks
+    except (OSError, IndexError):
+        return None
+
+
+def owner_alive(txn):
+    pid = txn.get("owner_pid")
+    start = txn.get("owner_start")
+    return type(pid) is int and pid > 1 and isinstance(start, str) and process_identity(pid) == start
+
+
+def begin(lib, boot_id, expected=None, owner_pid=None):
     journal = lib / "maya-qualification.json"
     require(not journal.exists() and not journal.is_symlink(), "Unfinished Maya qualification; recover first")
     require(not (lib / "maya-original-qwen.json").exists() and not (lib / "maya-original-qwen.json").is_symlink(), "Existing Maya cutover; restore first")
@@ -118,6 +136,10 @@ def begin(lib, boot_id, expected=None):
     txn = {"schema": 1, "kind": "qualification", "boot_id": boot_id, "state_dir": str(state),
            "original": original, "stopped": snapshot(state / "qwen.stopped"),
            "hardware": snapshot(state / "qwen.hardware")}
+    if owner_pid is not None:
+        start = process_identity(owner_pid)
+        require(start is not None, "Qualification owner is not alive")
+        txn.update(owner_pid=owner_pid, owner_start=start)
     write_json(journal, txn)
     return txn
 
@@ -402,6 +424,33 @@ def abort_switch(lib, boot_id, mode):
     return True
 
 
+def recover_orphan(lib, boot_id):
+    journal = lib / "maya-qualification.json"
+    if not journal.exists():
+        return False
+    tx = read_json(journal)
+    if tx.get("kind") != "qualification" or tx["boot_id"] != boot_id or owner_alive(tx):
+        return False
+    # Older journals without an owner identity must be recovered explicitly,
+    # not mistaken for an orphan by a newly installed supervisor.
+    require("owner_pid" in tx and "owner_start" in tx, "Qualification journal lacks owner identity")
+    path, saved, conf, state = get_transaction(lib)
+    # modeld refuses new starts while the owner is absent. Stop the one
+    # affected unit directly, without depending on its control-file loop.
+    atomic_write(state / "qwen.stopped", b"1\n", 0o644)
+    systemctl("stop", "mag-model@qwen.service")
+    require(unit_property("mag-model@qwen.service", "ActiveState") in ("inactive", "failed"),
+            "Qwen stop not confirmed during orphan recovery")
+    restore_transaction(lib, path, saved, conf, state, retire=False, keep_stopped=True)
+    systemctl("restart", "mag-modeld.service")
+    if saved["stopped"] is None:
+        systemctl("reset-failed", "mag-model@qwen.service", timeout=15)
+    restore_flag(state / "qwen.stopped", saved["stopped"])
+    remove(path)
+    print("Recovered abandoned qualification; original Qwen intent restored.")
+    return True
+
+
 def switch_status(lib, mode, status, message=""):
     state = state_path(read_json(lib / "models.json"))
     write_json(state / "qwen.switch-status.json",
@@ -411,11 +460,12 @@ def switch_status(lib, mode, status, message=""):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("begin", "finish", "boot", "register", "switch", "abort-switch"))
+    parser.add_argument("action", choices=("begin", "finish", "boot", "register", "switch", "abort-switch", "recover-orphan"))
     parser.add_argument("--candidate", type=Path)
     parser.add_argument("--comparison", type=Path)
     parser.add_argument("--mode", choices=("qwen", "maya"))
     parser.add_argument("--expected", type=Path)
+    parser.add_argument("--owner-pid", type=int)
     a = parser.parse_args()
     require(os.geteuid() == 0, "Root required")
     boot_id = BOOT_ID.read_text().strip()
@@ -428,17 +478,20 @@ def main():
         if read_json(journal)["boot_id"] == boot_id:
             return 0
     with contextlib.ExitStack() as stack:
-        if a.action in ("begin", "register", "switch", "abort-switch"):
+        if a.action in ("begin", "register", "switch", "abort-switch", "recover-orphan"):
             deploy_lock = stack.enter_context(Path("/run/lock/mag-private-deploy.lock").open("a"))
             fcntl.flock(deploy_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         lock = stack.enter_context((LIB / ".install.lock").open("a"))
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if a.action == "begin":
             require(boot_hook_installed(), "Recovery boot dependency not installed")
-            txn = begin(LIB, boot_id, read_json(a.expected) if a.expected else None)
+            require(a.owner_pid is not None, "Qualification owner PID required")
+            txn = begin(LIB, boot_id, read_json(a.expected) if a.expected else None, a.owner_pid)
             print("stopped" if txn["stopped"] is not None else "running")
         elif a.action == "finish":
             finish(LIB, boot_id)
+        elif a.action == "recover-orphan":
+            recover_orphan(LIB, boot_id)
         elif a.action == "register":
             require(a.candidate and a.comparison, "Candidate and comparison required")
             register(LIB, a.candidate, a.comparison)

@@ -104,7 +104,7 @@ def archive_backup(lib, original):
 def begin(lib, boot_id, expected=None):
     journal = lib / "maya-qualification.json"
     require(not journal.exists() and not journal.is_symlink(), "Unfinished Maya qualification; recover first")
-    require(not (lib / "maya-original-qwen.json").exists(), "Existing Maya cutover; restore first")
+    require(not (lib / "maya-original-qwen.json").exists() and not (lib / "maya-original-qwen.json").is_symlink(), "Existing Maya cutover; restore first")
     conf = read_json(lib / "models.json")
     original = conf["bots"]["qwen"]
     require(original.get("gpu") == "mi50" and backend(original) != "maya-glm53",
@@ -202,7 +202,8 @@ def main():
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if a.action == "begin":
             require(boot_hook_installed(), "Recovery boot dependency not installed")
-            begin(LIB, boot_id, read_json(a.expected) if a.expected else None)
+            txn = begin(LIB, boot_id, read_json(a.expected) if a.expected else None)
+            print("stopped" if txn["stopped"] is not None else "running")
         elif a.action == "finish":
             finish(LIB, boot_id)
         else:

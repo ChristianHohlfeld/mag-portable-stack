@@ -636,8 +636,13 @@ static Val switch_status() {
 static bool recovery_blocked() {
   if (stale_recovery()) return true;
   if (!journal_present()) return false;
+  Val txn;
+  if (!mj::parse(read_file(g_lib_dir + "maya-qualification.json", 4 << 20), txn)) return true;
+  if (!txn.find("kind") || txn.find("kind")->asStr() != "switch") return false;
   const Val status = switch_status();
-  return status.find("status") && status.find("status")->asStr() == "failed";
+  return status.find("status") && status.find("status")->asStr() == "failed" &&
+    txn.find("target_mode") && status.find("mode") &&
+    txn.find("target_mode")->asStr() == status.find("mode")->asStr();
 }
 
 static bool registered_maya() {

@@ -25,6 +25,9 @@ jq -e '.bots | length > 0' "$SOURCE/ops/models/models.json" >/dev/null
 install -d -m 0755 "$LIB"
 exec 9>"$LIB/.install.lock"
 flock 9
+[[ ! -e $LIB/maya-qualification.json && ! -L $LIB/maya-qualification.json ]] || {
+  echo "Temporary Maya qualification pending; restore before installing model configuration" >&2; exit 78;
+}
 install -d -m 0755 "$STATE"
 install -d -m 0755 -o "$MAG_OWNER" -g "$MAG_OWNER" "$STATE/slots"
 # The room (magbot) drops control verbs here; it cannot list or read others.
@@ -41,7 +44,7 @@ install_if_changed() {
   touch "$pending"
   mv -f "$dest.next" "$dest"
 }
-for f in run.sh run-mi50.sh gpu-guard.py mi50-mtp.py maya-glm53.py mi50-topology.py fetch.sh build-draft.sh; do
+for f in run.sh run-mi50.sh gpu-guard.py mi50-mtp.py maya-glm53.py maya-recovery.py mi50-topology.py fetch.sh build-draft.sh; do
   install_if_changed "$SOURCE/ops/models/$f" "$LIB/$f" 0755
 done
 # Paths and the unit's user follow this host's owner (ops/host.env).

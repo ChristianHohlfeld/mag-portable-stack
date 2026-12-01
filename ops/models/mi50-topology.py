@@ -56,12 +56,12 @@ def inspect_device(root, bdf, require_peer=True):
     return node, failures
 
 
-def inspect(root, ids):
+def inspect(root, ids, require_peer=True):
     validate_ids(ids)
     nodes = []
     failures = []
     for bdf in ids:
-        node, problems = inspect_device(root, bdf, require_peer=len(ids) > 1)
+        node, problems = inspect_device(root, bdf, require_peer=require_peer and len(ids) > 1)
         nodes.append(node)
         failures.extend(f"{bdf}: {problem}" for problem in problems)
     if any(n < 0 for n in nodes):
@@ -79,10 +79,11 @@ def inspect(root, ids):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--require-ready", action="store_true")
+    parser.add_argument("--staged", action="store_true", help="Inspect host-staged mode without native-peer BAR requirements")
     parser.add_argument("bdfs", nargs="+")
     args = parser.parse_args()
     try:
-        ready = inspect(Path("/sys/bus/pci/devices"), args.bdfs)
+        ready = inspect(Path("/sys/bus/pci/devices"), args.bdfs, require_peer=not args.staged)
     except (OSError, ValueError, IndexError) as exc:
         print(f"PCI inspection failed: {exc}", file=sys.stderr)
         return 2

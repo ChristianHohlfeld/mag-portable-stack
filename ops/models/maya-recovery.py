@@ -1,21 +1,23 @@
 #!/usr/bin/env python3
-"""Root-owned durable recovery of a temporary Maya qualification.
+"""Root-owned durable recovery of temporary qualification and backend switching.
 
-Only a qualification writes this journal. Permanent, explicit Maya selection
-does not. At boot restore before modeld can start a model. Never touch another
-bot's configuration or flags, model weights, ROCm, or room data.
+Incomplete transactions roll back before modeld starts. Completed explicit
+selection persists. Only Qwen configuration and its own lifecycle flags change.
 """
 import argparse
 import base64
 import contextlib
 import fcntl
 import json
+import importlib.util
+import math
 import os
 from pathlib import Path
 import stat
 import subprocess
 import sys
 import tempfile
+import time
 
 LIB = Path("/usr/local/lib/mag-models")
 BOOT_ID = Path("/proc/sys/kernel/random/boot_id")
@@ -112,7 +114,7 @@ def begin(lib, boot_id, expected=None):
     if expected is not None:
         require(original == expected, "Original Qwen changed before journaling")
     state = state_path(conf)
-    txn = {"schema": 1, "boot_id": boot_id, "state_dir": str(state),
+    txn = {"schema": 1, "kind": "qualification", "boot_id": boot_id, "state_dir": str(state),
            "original": original, "stopped": snapshot(state / "qwen.stopped"),
            "hardware": snapshot(state / "qwen.hardware")}
     write_json(journal, txn)
@@ -122,14 +124,20 @@ def begin(lib, boot_id, expected=None):
 def get_transaction(lib):
     path = lib / "maya-qualification.json"
     txn = read_json(path)
-    require(txn["schema"] == 1 and isinstance(txn["boot_id"], str)
-            and txn["original"]["gpu"] == "mi50" and backend(txn["original"]) != "maya-glm53",
-            "Invalid Maya recovery journal")
+    kind = txn.get("kind", "qualification")
+    require(txn["schema"] == 1 and kind in ("qualification", "switch") and isinstance(txn["boot_id"], str)
+            and txn["original"]["gpu"] == "mi50", "Invalid Maya recovery journal")
+    if kind == "qualification":
+        require(backend(txn["original"]) != "maya-glm53", "Invalid qualification origin")
+    else:
+        require(txn["target"]["gpu"] == "mi50" and
+                (backend(txn["original"]) == "maya-glm53") != (backend(txn["target"]) == "maya-glm53"),
+                "Invalid backend-switch journal")
     conf = read_json(lib / "models.json")
     state = state_path(conf)
     require(str(state) == txn["state_dir"], "Model state path changed during qualification")
     current = conf["bots"]["qwen"]
-    require(current == txn["original"] or backend(current) == "maya-glm53",
+    require(current == txn["original"] or (current == txn["target"] if kind == "switch" else backend(current) == "maya-glm53"),
             "Qwen changed independently; refuse to overwrite")
     return path, txn, conf, state
 
@@ -144,21 +152,34 @@ def recover(lib, boot_id, inactive):
         return False
     path, txn, conf, state = get_transaction(lib)
     require(inactive(), "Qwen is already active; cannot recover before modeld")
+    restore_transaction(lib, path, txn, conf, state)
+    return True
+
+
+def restore_transaction(lib, path, txn, conf, state, retire=True):
     # Keep the journal through every mutation; a second power cut retries.
-    # Clear only the old Qwen control request from the interrupted run.
     remove(state / "control/qwen")
-    archive_backup(lib, txn["original"])
+    if txn.get("kind") == "switch":
+        backup = lib / "maya-original-qwen.json"
+        current = read_json(backup) if backup.exists() else None
+        require(current in (txn["backup_before"], txn["backup_after"], None), "Unexpected original Qwen backup")
+        if txn["backup_before"] is None:
+            remove(backup)
+        else:
+            write_json(backup, txn["backup_before"])
+    else:
+        archive_backup(lib, txn["original"])
     conf["bots"]["qwen"] = txn["original"]
     write_json(lib / "models.json", conf, 0o644)
     restore_flag(state / "qwen.hardware", txn["hardware"])
     restore_flag(state / "qwen.stopped", txn["stopped"])
-    remove(path)
-    return True
+    if retire:
+        remove(path)
 
 
 def finish(lib, boot_id):
     path, txn, conf, state = get_transaction(lib)
-    require(txn["boot_id"] == boot_id and conf["bots"]["qwen"] == txn["original"],
+    require(txn.get("kind", "qualification") == "qualification" and txn["boot_id"] == boot_id and conf["bots"]["qwen"] == txn["original"],
             "Original Qwen configuration not restored")
     require((snapshot(state / "qwen.stopped") is None) == (txn["stopped"] is None),
             "Original Qwen stop/start intent not restored")
@@ -183,9 +204,181 @@ def boot_hook_installed():
             and unit_property(unit, "LoadState") == "loaded")
 
 
+def load_maya():
+    spec = importlib.util.spec_from_file_location("mag_maya", LIB / "maya-glm53.py")
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+def selected_candidate(candidate, comparison):
+    """Register only an explicitly reviewed, measured fixed-count profile."""
+    require(backend(candidate) == "maya-glm53" and candidate["gpu"] == "mi50",
+            "Not a Maya candidate")
+    cfg = candidate["maya"]
+    bdfs, nodes = cfg["devices"], cfg["numa_nodes"]
+    require(1 <= len(bdfs) <= 4 and len(set(bdfs)) == len(bdfs), "Invalid fixed GPU count")
+    require(comparison["devices"] == bdfs and comparison["numa_nodes"] == nodes
+            and comparison["transfer"] == cfg["transfer"], "Measurement topology differs from candidate")
+    winner = comparison["winner"]
+    p = candidate["hardware_profiles"][winner]
+    require(p["devices"] == bdfs, "Winner does not use requested fixed GPU set")
+    rows = [row for row in comparison["profiles"] if row["profile"] == winner]
+    require(len(rows) == 1 and len(rows[0]["runs"]) == 2, "Winner needs two measured repetitions")
+    minimum = comparison["minimum_prompt_tokens"]
+    require(type(minimum) is int and minimum >= 8192 and minimum < p["ctx"], "Invalid occupied context")
+    rates = []
+    for run in rows[0]["runs"]:
+        require(run["passed"] is True and run["actual_prompt_tokens"] >= minimum
+                and run["completion_tokens"] >= 256 and run["actual_prompt_tokens"] + run["completion_tokens"] <= p["ctx"],
+                "Incomplete measured inference")
+        rate = run["decode_tps"]
+        require(type(rate) in (int, float) and math.isfinite(rate) and rate > 0, "Invalid measured rate")
+        rates.append(rate)
+    require(min(rates) == comparison["minimum_decode_tps"] == rows[0]["minimum_decode_tps"],
+            "Winner throughput evidence mismatch")
+    # Only the actually measured winner is offered after registration.
+    # An expanded hardware inventory requires a fresh qualification.
+    candidate = dict(candidate, hardware_profiles={winner: p}, default_hardware_profile=winner,
+                     ctx=p["ctx"], room_ctx=p["room_ctx"])
+    return candidate, {"profile": winner, "minimum_decode_tps": min(rates),
+                       "minimum_prompt_tokens": minimum, "met_target": min(rates) >= 25}
+
+
+def preflight(candidate, original):
+    m = load_maya()
+    cfg = candidate["maya"]
+    devices, nodes = cfg["devices"], cfg["numa_nodes"]
+    transfer = cfg["transfer"]
+    p = candidate["hardware_profiles"][candidate["default_hardware_profile"]]
+    require(p["devices"] == devices and tuple(m.check_devices(devices, transfer)) == tuple(nodes),
+            "Registered physical GPU/NUMA inventory no longer matches")
+    require(m.profiles(devices, nodes).get(candidate["default_hardware_profile"]) == p,
+            "Registered hardware profile no longer matches launcher")
+    # Check immutable manifest identities without executing anything from the
+    # owner's runtime as root. The actual launcher verifies source and P2P
+    # again, under its normal unprivileged user and the GPU lock.
+    m.validate_manifest(cfg)
+    runtime = Path(cfg["runtime"])
+    require((runtime / "ready").read_text().strip() == m.REV and
+            os.access(runtime / "build/maya", os.X_OK), "Maya runtime is not ready")
+    need = m.capacity_check(devices, p["ctx"])
+    m.hardware_command(p, original, nodes, need)
+    return candidate
+
+
+def systemctl(*args, timeout=330):
+    subprocess.run(["systemctl", *args], check=True, timeout=timeout)
+
+
+def ctl(lib, verb):
+    subprocess.run([str(lib / "mag-modeld"), "ctl", "qwen", verb], check=True, timeout=15)
+
+
+def stop_qwen(lib, state):
+    ctl(lib, "stop")
+    deadline = time.monotonic() + 330
+    while time.monotonic() < deadline:
+        if (state / "qwen.stopped").is_file() and unit_property("mag-model@qwen.service", "ActiveState") in ("inactive", "failed"):
+            return
+        time.sleep(1)
+    raise ValueError("Qwen stop not confirmed; refusing backend change")
+
+
+def resume(lib, state, original_stopped, expect_maya, timeout=1800):
+    if original_stopped is None:
+        ctl(lib, "start")
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        output = subprocess.check_output([str(lib / "mag-modeld"), "status"], text=True, timeout=10)
+        try:
+            q = json.loads(output)["bots"]["qwen"]
+            selected = (q.get("backend") == "maya-glm53") == expect_maya
+            if selected and original_stopped is not None and q["state"] == "stopped":
+                return
+            if selected and original_stopped is None and q["state"] == "ready":
+                return
+            if selected and q["state"] in ("failed", "corrupt"):
+                raise RuntimeError("Selected backend failed: " + q.get("detail", ""))
+        except (json.JSONDecodeError, KeyError):
+            pass
+        time.sleep(2)
+    raise ValueError("Selected backend did not reach expected lifecycle state")
+
+
+def register(lib, candidate_file, comparison_file):
+    require(not (lib / "maya-qualification.json").exists(), "Qualification in progress")
+    conf = read_json(lib / "models.json")
+    original = conf["bots"]["qwen"]
+    require(backend(original) != "maya-glm53", "Return to Qwen before registering a new inventory")
+    candidate, evidence = selected_candidate(read_json(candidate_file), read_json(comparison_file))
+    preflight(candidate, original)
+    write_json(lib / "maya-registered.json", {"candidate": candidate, "evidence": evidence})
+    print("Registered reviewed Maya winner:", evidence)
+
+
+def switch(lib, boot_id, target_mode):
+    journal = lib / "maya-qualification.json"
+    require(not journal.exists(), "Unfinished qualification/switch; recover first")
+    conf = read_json(lib / "models.json")
+    original = conf["bots"]["qwen"]
+    require(original["gpu"] == "mi50", "Qwen GPU backend unavailable")
+    is_maya = backend(original) == "maya-glm53"
+    require(target_mode in ("maya", "qwen"), "Unknown backend")
+    if is_maya == (target_mode == "maya"):
+        return
+    state = state_path(conf)
+    backup_path = lib / "maya-original-qwen.json"
+    before = read_json(backup_path) if backup_path.exists() else None
+    if target_mode == "maya":
+        require(before is None, "Original Qwen backup already exists")
+        reg = read_json(lib / "maya-registered.json")
+        candidate = preflight(reg["candidate"], original)
+        target = dict(candidate, port=original["port"], room_name=original.get("room_name"),
+                      cpus=original["cpus"], threads=original["threads"])
+        after = original
+    else:
+        require(before and before["gpu"] == "mi50" and backend(before) != "maya-glm53",
+                "Original Qwen backup unavailable")
+        target, after = before, None
+    txn = {"schema": 1, "kind": "switch", "boot_id": boot_id, "state_dir": str(state),
+           "original": original, "target": target, "backup_before": before, "backup_after": after,
+           "stopped": snapshot(state / "qwen.stopped"), "hardware": snapshot(state / "qwen.hardware")}
+    write_json(journal, txn)
+    try:
+        stop_qwen(lib, state)
+        # Re-read config after stopping; leave other model definitions intact.
+        conf = read_json(lib / "models.json")
+        require(conf["bots"]["qwen"] == original, "Qwen changed during switch")
+        if after is None:
+            remove(backup_path)
+        else:
+            write_json(backup_path, after)
+        conf["bots"]["qwen"] = target
+        write_json(lib / "models.json", conf, 0o644)
+        remove(state / "qwen.hardware")
+        systemctl("restart", "mag-modeld.service")
+        resume(lib, state, txn["stopped"], target_mode == "maya")
+        restore_flag(state / "qwen.stopped", txn["stopped"])
+        remove(journal)
+    except Exception:
+        # Keep the journal until rollback is durable. A forced kill/power
+        # failure leaves it for the boot recovery hook instead.
+        stop_qwen(lib, state)
+        path, saved, current, state = get_transaction(lib)
+        restore_transaction(lib, path, saved, current, state, retire=False)
+        systemctl("restart", "mag-modeld.service")
+        # No model load is required before clearing a fully restored config.
+        remove(path)
+        raise
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("begin", "finish", "boot"))
+    parser.add_argument("action", choices=("begin", "finish", "boot", "register", "switch"))
+    parser.add_argument("--candidate", type=Path)
+    parser.add_argument("--comparison", type=Path)
+    parser.add_argument("--mode", choices=("qwen", "maya"))
     parser.add_argument("--expected", type=Path)
     a = parser.parse_args()
     require(os.geteuid() == 0, "Root required")
@@ -206,6 +399,12 @@ def main():
             print("stopped" if txn["stopped"] is not None else "running")
         elif a.action == "finish":
             finish(LIB, boot_id)
+        elif a.action == "register":
+            require(a.candidate and a.comparison, "Candidate and comparison required")
+            register(LIB, a.candidate, a.comparison)
+        elif a.action == "switch":
+            require(boot_hook_installed() and a.mode, "Recovery boot dependency and mode required")
+            switch(LIB, boot_id, a.mode)
         else:
             if recover(LIB, boot_id, lambda: unit_property("mag-model@qwen.service", "ActiveState") in ("inactive", "failed")):
                 print("Recovered interrupted Maya qualification; original Qwen intent restored.")
@@ -215,6 +414,6 @@ def main():
 if __name__ == "__main__":
     try:
         sys.exit(main())
-    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError, subprocess.SubprocessError) as exc:
         print(f"MAG Maya recovery: {exc}", file=sys.stderr)
         sys.exit(78)

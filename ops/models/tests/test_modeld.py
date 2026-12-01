@@ -532,6 +532,22 @@ esac
                 s = wait(lambda s: s["state"] == "ready" and s["hardware_active"] == pid)
                 assert len(s["hardware_profiles"][pid]["devices"]) == n, s
             assert (root / "calls").read_text().count("restart --no-block mag-model@qwen.service") == 3
+            assert s["model_mode"] == "maya" and not s["mode_transaction"]
+            ctl("mode:maya")
+            time.sleep(.5)
+            assert "mag-maya-switch@maya.service" not in (root / "calls").read_text()
+            ctl("mode:qwen")
+            deadline = time.monotonic() + 10
+            while "start --no-block mag-maya-switch@qwen.service" not in (root / "calls").read_text():
+                assert time.monotonic() < deadline, "Backend switch was not dispatched"
+                time.sleep(.1)
+            (root / "maya-qualification.json").write_text(json.dumps({"boot_id": "previous-boot"}))
+            s = wait(lambda s: s.get("recovery_required") and s["state"] == "failed")
+            assert s["mode_transaction"]
+            ctl("start")
+            time.sleep(.5)
+            assert wait(lambda s: s["state"] == "failed")["recovery_required"]
+            assert "stop --no-block mag-model@qwen.service" in (root / "calls").read_text()
         finally:
             proc.terminate()
             err = proc.communicate(timeout=10)[1]

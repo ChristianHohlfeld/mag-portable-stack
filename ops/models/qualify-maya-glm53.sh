@@ -8,11 +8,12 @@ source "$ROOT/ops/host.sh"
 CONTEXT=auto
 GPUS=auto
 NUMA=auto
+TRANSFER=native
 HARDWARE_ONLY=0
 TUNE_CPU=0
 PROMPT=""
 usage() {
-  echo "Usage: bash $0 [--gpus=auto|1|2|3|4] [--numa=auto|local|interleave] [--context=auto|8|32|128|256] [--hardware-only] [--tune-cpu] [LONG_CODING_PROMPT.txt]" >&2
+  echo "Usage: bash $0 [--gpus=auto|1|2|3|4] [--numa=auto|local|interleave] [--transfer=native|staged] [--context=auto|8|32|128|256] [--hardware-only] [--tune-cpu] [LONG_CODING_PROMPT.txt]" >&2
   exit 64
 }
 while (( $# )); do
@@ -20,6 +21,7 @@ while (( $# )); do
     --gpus=auto|--gpus=1|--gpus=2|--gpus=3|--gpus=4) GPUS=${1#*=} ;;
     --numa=auto|--numa=local|--numa=interleave) NUMA=${1#*=} ;;
     --context=auto|--context=8|--context=32|--context=128|--context=256) CONTEXT=${1#*=} ;;
+    --transfer=native|--transfer=staged) TRANSFER=${1#*=} ;;
     --hardware-only) HARDWARE_ONLY=1 ;;
     --tune-cpu) TUNE_CPU=1 ;;
     --*) usage ;;
@@ -46,13 +48,15 @@ printf '%s\n' "$SOURCE_COMMIT" > "$REPORT/source-commit"
 # Source and topology first: do not download 238 GB on a failed build or
 # unsuitable native peer topology.
 bash "$ROOT/ops/models/build-maya-gfx906.sh"
-python3 "$ROOT/ops/models/maya-glm53.py" discover --runtime "$RUNTIME" --gpus "$GPUS" > "$REPORT/inventory.json"
+python3 "$ROOT/ops/models/maya-glm53.py" discover --runtime "$RUNTIME" --gpus "$GPUS" --transfer "$TRANSFER" > "$REPORT/inventory.json"
 jq -e '.gpu_count >= 1 and .gpu_count <= 4 and (.devices|length) == .gpu_count' "$REPORT/inventory.json" >/dev/null
 mapfile -t BDFS < <(jq -r '.devices[]' "$REPORT/inventory.json")
 COUNT=${#BDFS[@]}
 echo "Selected fixed GPU count: $COUNT"
 cat "$REPORT/inventory.json"
-python3 "$ROOT/ops/models/mi50-topology.py" --require-ready "${BDFS[@]}" | tee "$REPORT/topology.txt"
+TOPO_ARGS=()
+if [[ $TRANSFER == staged ]]; then TOPO_ARGS+=(--staged); fi
+python3 "$ROOT/ops/models/mi50-topology.py" --require-ready "${TOPO_ARGS[@]}" "${BDFS[@]}" | tee "$REPORT/topology.txt"
 if [[ $NUMA == local ]]; then
   jq -e '(.numa_nodes | unique | length) == 1' "$REPORT/inventory.json" >/dev/null || {
     echo "Local NUMA policy requires one GPU island; no fallback" >&2; exit 78;
@@ -62,7 +66,7 @@ fi
 bash "$ROOT/ops/models/build-maya-gfx906.sh" --parity
 if (( HARDWARE_ONLY )); then
   echo "Hardware-only qualification: no downloads, deploy, model switch or service stop."
-  python3 "$ROOT/ops/models/maya-glm53.py" parity --runtime "$RUNTIME" --bdfs "${BDFS[@]}" | tee "$REPORT/gfx906-parity.log"
+  python3 "$ROOT/ops/models/maya-glm53.py" parity --runtime "$RUNTIME" --transfer "$TRANSFER" --bdfs "${BDFS[@]}" | tee "$REPORT/gfx906-parity.log"
   echo "Selected kernel/peer checks passed; no inference throughput claim. Evidence: $REPORT"
   exit 0
 fi
@@ -80,7 +84,7 @@ if (( (COUNT == 1 && WINDOW > 32) || (COUNT < 3 && WINDOW == 512) )); then
 fi
 MIN_PROMPT=$((CONTEXT * 1024))
 # Refuse insufficient RAM before downloading weights or changing services.
-python3 "$ROOT/ops/models/maya-glm53.py" capacity --ctx "$((WINDOW * 1024))" --bdfs "${BDFS[@]}" | tee "$REPORT/capacity.txt"
+python3 "$ROOT/ops/models/maya-glm53.py" capacity --ctx "$((WINDOW * 1024))" --transfer "$TRANSFER" --bdfs "${BDFS[@]}" | tee "$REPORT/capacity.txt"
 PORT=$(jq -er '.bots.qwen.port' "$LIB/models.json")
 CPU_MASK=$(jq -er '.bots.qwen.cpus' "$LIB/models.json")
 sudo -n true
@@ -97,7 +101,7 @@ PY="$RUNTIME/venv/bin/python"
 "$PY" -m pip check
 python3 "$ROOT/ops/models/maya-glm53.py" download --model-dir "$MODEL"
 python3 "$ROOT/ops/models/maya-glm53.py" prepare --runtime "$RUNTIME" --model-dir "$MODEL" \
-    --python "$PY" --bdfs "${BDFS[@]}" --cpus "$CPU_MASK" --output "$CANDIDATE"
+    --python "$PY" --transfer "$TRANSFER" --bdfs "${BDFS[@]}" --cpus "$CPU_MASK" --output "$CANDIDATE"
 # Re-check the reusable candidate and its physical inventory before cutover.
 python3 - "$ROOT" "$CANDIDATE" "$RUNTIME" "$PY" "${BDFS[@]}" <<'PY'
 import importlib.util, json, pathlib, sys
@@ -107,7 +111,7 @@ m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
 c = json.loads(pathlib.Path(candidate).read_text())
 m.require(c["maya"]["devices"] == bdfs and c["maya"]["runtime"] == runtime and c["maya"]["python"] == python,
           "Candidate device or runtime identity changed")
-nodes = m.check_devices(bdfs)
+nodes = m.check_devices(bdfs, c["maya"]["transfer"])
 m.require(c["maya"]["numa_nodes"] == list(nodes), "Candidate NUMA topology changed")
 m.require(c["hardware_profiles"] == m.profiles(bdfs, nodes), "Candidate profile schema changed")
 m.validate_manifest(c["maya"])
@@ -163,7 +167,7 @@ cutover=1
 sudo -n bash "$CONFIGURE" enable "$CANDIDATE"
 # Qwen is now confirmed stopped by the supervisor. No tests run outside the
 # shared GPU lock; pending Idol demand aborts and restores the original bot.
-python3 "$ROOT/ops/models/maya-glm53.py" parity --runtime "$RUNTIME" --bdfs "${BDFS[@]}" | tee "$REPORT/gfx906-parity.log"
+python3 "$ROOT/ops/models/maya-glm53.py" parity --runtime "$RUNTIME" --transfer "$TRANSFER" --bdfs "${BDFS[@]}" | tee "$REPORT/gfx906-parity.log"
 PLAN_ARGS=()
 if (( TUNE_CPU )); then PLAN_ARGS+=(--tune-cpu); fi
 python3 "$ROOT/ops/models/maya-glm53.py" plan --config "$LIB/models.json" --ctx "$((WINDOW * 1024))" --numa "$NUMA" "${PLAN_ARGS[@]}" > "$REPORT/plan.json"
@@ -230,7 +234,7 @@ jq -en --argjson target 25 --argjson minimum "$MIN_PROMPT" \
   if ($profiles | map(.profile) | sort) != $expected then error("Incomplete profile comparison") else
     ($profiles | sort_by([.minimum_decode_tps, (.profile | test("-n($|-c)")), (.profile | test("-l-"))]) | last) as $winner |
     {target_tps: $target, minimum_prompt_tokens: $minimum, winner: $winner.profile,
-     devices: $plan[0].devices, numa_nodes: $plan[0].numa_nodes,
+     devices: $plan[0].devices, numa_nodes: $plan[0].numa_nodes, transfer: $plan[0].transfer,
      rejected_profiles: $plan[0].rejected, minimum_decode_tps: $winner.minimum_decode_tps,
      met_target: ($winner.minimum_decode_tps >= $target), profiles: $profiles}
   end' | tee "$REPORT/comparison.json"

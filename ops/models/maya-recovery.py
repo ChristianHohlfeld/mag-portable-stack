@@ -277,6 +277,7 @@ def preflight(candidate, original):
     devices, nodes = cfg["devices"], cfg["numa_nodes"]
     transfer = cfg["transfer"]
     p = candidate["hardware_profiles"][candidate["default_hardware_profile"]]
+    require(backend(candidate) == "maya-glm53" and candidate.get("gpu") == "mi50", "Not a Maya candidate")
     require(p["devices"] == devices and tuple(m.check_devices(devices, transfer)) == tuple(nodes),
             "Registered physical GPU/NUMA inventory no longer matches")
     require(m.profiles(devices, nodes).get(candidate["default_hardware_profile"]) == p,
@@ -284,7 +285,11 @@ def preflight(candidate, original):
     # Check immutable manifest identities without executing anything from the
     # owner's runtime as root. The actual launcher verifies source and P2P
     # again, under its normal unprivileged user and the GPU lock.
-    m.validate_manifest(cfg)
+    pack = m.validate_manifest(cfg)
+    names, sizes, hashes, _, _, _, _ = m.quant_info(cfg.get("quant", "iq2"))
+    require(candidate["model"] == {"path": str(pack.parent / names[0]), "local": True,
+                                    "size": sizes[0], "sha256": hashes[0]}, "Model descriptor differs from pinned manifest")
+    require(Path(cfg["python"]).is_file() and os.access(cfg["python"], os.X_OK), "Maya Python is not ready")
     runtime = Path(cfg["runtime"])
     require((runtime / "ready").read_text().strip() == m.REV and
             os.access(runtime / "build/maya", os.X_OK), "Maya runtime is not ready")
@@ -332,22 +337,32 @@ def resume(lib, state, original_stopped, expect_maya, timeout=1800):
     raise ValueError("Selected backend did not reach expected lifecycle state")
 
 
-def register(lib, candidate_file, comparison_file):
+def register(lib, candidate_file, comparison_file=None, profile=None):
     require(not (lib / "maya-qualification.json").exists(), "Qualification in progress")
     conf = read_json(lib / "models.json")
     original = conf["bots"]["qwen"]
     require(backend(original) != "maya-glm53", "Return to Qwen before registering a new inventory")
     require(candidate_file.is_file() and not candidate_file.is_symlink(), "Invalid candidate file")
     data = candidate_file.read_bytes()
-    comparison = read_json(comparison_file)
-    require(hashlib.sha256(data).hexdigest() == comparison["candidate_sha256"],
-            "Candidate differs from the measured report")
-    release = Path("/opt/mag-stack/current/SOURCE_COMMIT").read_text().strip()
-    require(release == comparison["source_commit"], "Measurement is from a different installed release")
-    candidate, evidence = selected_candidate(json.loads(data), comparison)
+    candidate = json.loads(data)
+    if comparison_file is not None:
+        require(profile is None, "Choose either a measured winner or an explicit prepared profile")
+        comparison = read_json(comparison_file)
+        require(hashlib.sha256(data).hexdigest() == comparison["candidate_sha256"],
+                "Candidate differs from the measured report")
+        release = Path("/opt/mag-stack/current/SOURCE_COMMIT").read_text().strip()
+        require(release == comparison["source_commit"], "Measurement is from a different installed release")
+        candidate, evidence = selected_candidate(candidate, comparison)
+    else:
+        # Explicit owner registration, independent of optional performance tests.
+        require(profile is not None, "An explicit prepared hardware profile is required")
+        p = candidate["hardware_profiles"][profile]
+        candidate = dict(candidate, hardware_profiles={profile: p}, default_hardware_profile=profile,
+                         ctx=p["ctx"], room_ctx=p["room_ctx"])
+        evidence = {"profile": profile, "measured": False}
     preflight(candidate, original)
     write_json(lib / "maya-registered.json", {"candidate": candidate, "evidence": evidence})
-    print("Registered reviewed Maya winner:", evidence)
+    print("Registered Maya backend:", evidence)
 
 
 def switch(lib, boot_id, target_mode):
@@ -417,7 +432,7 @@ def abort_switch(lib, boot_id, mode):
     # backend. Then restore the original start/stop intent, without waiting
     # for the other model's weights to load.
     resume(lib, state, {"mode": 0o644}, backend(saved["original"]) == "maya-glm53", timeout=60)
-    if saved["stopped"] is None:
+    if saved["stopped"] is None and unit_property("mag-model@qwen.service", "ActiveState") == "failed":
         systemctl("reset-failed", "mag-model@qwen.service", timeout=15)
     restore_flag(state / "qwen.stopped", saved["stopped"])
     remove(path)
@@ -443,7 +458,7 @@ def recover_orphan(lib, boot_id):
             "Qwen stop not confirmed during orphan recovery")
     restore_transaction(lib, path, saved, conf, state, retire=False, keep_stopped=True)
     systemctl("restart", "mag-modeld.service")
-    if saved["stopped"] is None:
+    if saved["stopped"] is None and unit_property("mag-model@qwen.service", "ActiveState") == "failed":
         systemctl("reset-failed", "mag-model@qwen.service", timeout=15)
     restore_flag(state / "qwen.stopped", saved["stopped"])
     remove(path)
@@ -463,6 +478,7 @@ def main():
     parser.add_argument("action", choices=("begin", "finish", "boot", "register", "switch", "abort-switch", "recover-orphan"))
     parser.add_argument("--candidate", type=Path)
     parser.add_argument("--comparison", type=Path)
+    parser.add_argument("--profile")
     parser.add_argument("--mode", choices=("qwen", "maya"))
     parser.add_argument("--expected", type=Path)
     parser.add_argument("--owner-pid", type=int)
@@ -493,8 +509,8 @@ def main():
         elif a.action == "recover-orphan":
             recover_orphan(LIB, boot_id)
         elif a.action == "register":
-            require(a.candidate and a.comparison, "Candidate and comparison required")
-            register(LIB, a.candidate, a.comparison)
+            require(a.candidate and (a.comparison or a.profile), "Candidate and comparison or explicit profile required")
+            register(LIB, a.candidate, a.comparison, a.profile)
         elif a.action == "switch":
             require(boot_hook_installed() and a.mode, "Recovery boot dependency and mode required")
             switch_status(LIB, a.mode, "switching")

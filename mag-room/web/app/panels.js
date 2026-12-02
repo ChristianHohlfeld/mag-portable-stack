@@ -89,8 +89,8 @@
   function modelText(b) {
     const m = b.model || {}, f = m.model || {};
     const pct = f.total ? Math.floor((f.bytes / f.total) * 100) : 0;
-    switch (m.state) {
-      case 'ready': return 'bereit';
+    switch (m.state === 'maintenance' ? m.maintenance_model_state : m.state) {
+      case 'ready': return m.state === 'maintenance' ? (m.mode_operation === 'qualification' ? 'Leistungstest läuft' : 'Modell bereit · Wechsel läuft') : 'bereit';
       case 'downloading': return m.detail && f.bytes >= f.total ? m.detail : 'lädt herunter ' + pct + ' %' + (f.eta ? ' · ' + MAG.dur(f.eta * 1000) : '');
       case 'missing': return 'Modell fehlt';
       case 'verifying': return 'wird geprüft' + (f.verified ? ' ' + Math.floor(f.verified * 100) + ' %' : '');
@@ -102,16 +102,17 @@
       case 'stopped': return 'abgeschaltet';
       case 'failed': return 'Start fehlgeschlagen';
       case 'corrupt': return 'Datei beschädigt';
-      default: return 'nicht erreichbar';
+      default: return m.state === 'maintenance' ? 'Modellwechsel läuft' : 'nicht erreichbar';
     }
   }
   const phases = { reading: 'liest', thinking: 'denkt nach', writing: 'schreibt', preparing_tool: 'bereitet Werkzeug vor', tool: 'arbeitet', approval: 'wartet auf dich', login: 'wartet auf deine Anmeldung', paying: 'wartet an der Kasse', warming: 'wärmt auf', resetting: 'leert Kontext' };
   // The exact weights, e.g. "gpt-oss-120b-heretic-v2 MXFP4".
-  const modelName = (b) => (b.model?.file ? b.model.file.replace(/-([A-Za-z0-9_]+)$/, ' $1') : b.model?.label || '');
+  const modelName = (b) => (b.model?.model_mode === 'maya' ? b.model.label : b.model?.file ? b.model.file.replace(/-([A-Za-z0-9_]+)$/, ' $1') : b.model?.label || '');
   const siteLink = (b) => (b.site ? el('a', { href: b.site + '/', target: '_blank', rel: 'noopener', text: b.site.replace(/^https?:\/\//, '') }) : null);
   function chipState(b) {
     const st = b.model?.state;
     if (st === 'stopped') return ['off', 'aus'];
+    if (st === 'maintenance') return ['wait', modelText(b)];
     if (!b.enabled) return ['off paused', 'pausiert'];
     if (st !== 'ready') {
       // The chip stays short; the sheet has the details.
@@ -267,7 +268,7 @@
         if (m.model_mode) {
           add('Backend', m.model_mode === 'maya' ? 'Maya · GLM-5.3 Full' : 'Qwen · bestehender MAG-Stack');
           if (m.recovery_required) add('Recovery', 'Unterbrochener Modellwechsel · Qwen bleibt aus');
-          else if (modeBusy) add('Modellwechsel', 'Läuft · warte auf Bestätigung des Supervisors');
+          else if (modeBusy) add(m.mode_operation === 'qualification' ? 'Leistungstest' : 'Modellwechsel', modelText(b));
           else if (m.mode_switch?.status === 'failed') add('Modellwechsel', m.mode_switch.message || 'Fehlgeschlagen');
         }
         if (m.draft) add('Drafter (MTP)', m.draft.active ? 'aktiv' : m.draft.ok ? 'bereit, aktiv nach Neustart' : 'nicht vorhanden');
@@ -330,7 +331,7 @@
             const toMaya = m.model_mode === 'qwen';
             const target = toMaya ? 'maya' : 'qwen';
             const available = !toMaya || m.maya_registered;
-            const modeButton = el('button', { class: 'btn', text: modeBusy ? 'Modellwechsel läuft …' :
+            const modeButton = el('button', { class: 'btn', text: modeBusy ? (m.mode_operation === 'qualification' ? 'Leistungstest läuft …' : 'Modellwechsel läuft …') :
               toMaya ? 'Zu GLM-5.3 Full wechseln' : 'Zu Qwen zurückwechseln',
               disabled: modeBusy || !available || m.recovery_required,
               onclick: async () => {
@@ -345,8 +346,8 @@
               } });
             acts.append(el('div', { class: 'card', style: 'width:100%; min-width:0' },
               el('h3', { text: 'Modell-Backend' }),
-              el('p', { class: 'fine', text: available ? 'Feste, geprüfte Hardwarekonfiguration · Auswahl bleibt nach Neustart erhalten.' :
-                'Maya benötigt ein vermessenes, ausdrücklich registriertes Profil. Qwen bleibt verfügbar.' }),
+              el('p', { class: 'fine', text: available ? 'Vorbereitete Hardwarekonfiguration · Auswahl bleibt nach Neustart erhalten.' :
+                'Maya muss einmalig auf dem Host vorbereitet werden. Ein Leistungsbenchmark ist optional.' }),
               modeButton));
             // No competing lifecycle/hardware changes during a transaction.
             if (modeBusy || m.recovery_required) return;

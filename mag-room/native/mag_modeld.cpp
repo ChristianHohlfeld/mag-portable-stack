@@ -750,7 +750,12 @@ static void read_control(std::map<std::string, Bot> &bots) {
 }
 
 static void step(Bot &b) {
-  track(b.id, b.model);
+  const bool maya = b.gpu_variant == "maya-glm53";
+  // Maya's pinned, complete pack manifest is checked by the launcher before
+  // loading. The generic single-GGUF verifier would rehash the first shard
+  // and overwrite the other backend's verification stamp on every switch.
+  if (maya) { observe(b.model); b.model.verify = Artifact::UNKNOWN; }
+  else track(b.id, b.model);
   track(b.id, b.draft);
   track(b.id, b.mmproj);
   const auto now = Clock::now();
@@ -849,6 +854,7 @@ static void step(Bot &b) {
                            b.active_spec_hash == b.spec_hash))) {
         if (b.state != "ready") b.ready_since = time(nullptr);
         b.state = "ready";
+        if (maya) b.model.verify = Artifact::OK;
         b.ever_ready = true;
         b.process_us = generation;
       } else {
@@ -869,8 +875,13 @@ static void step(Bot &b) {
     b.detail = "Datei ist größer als bei Hugging Face";
     return;
   }
-  if (m.verify == Artifact::RUNNING) { b.state = "verifying"; return; }
-  if (m.verify != Artifact::OK) {
+  if (maya && !m.complete()) {
+    b.state = m.exists ? "corrupt" : "missing";
+    b.detail = "Maya GGUF fehlt oder hat falsche Größe";
+    return;
+  }
+  if (!maya && m.verify == Artifact::RUNNING) { b.state = "verifying"; return; }
+  if (!maya && m.verify != Artifact::OK) {
     b.state = m.exists || m.writer ? "downloading" : "missing";
     if (!m.local_dir.empty()) b.detail = "Erwartet eine einzelne lokale Q6-GGUF-Datei";
     else if (!m.expected()) b.detail = "Größe bei Hugging Face noch nicht bekannt";
@@ -1004,6 +1015,11 @@ static void write_status(const std::map<std::string, Bot> &bots) {
       v["model_mode"] = b.gpu_variant == "maya-glm53" ? "maya" : "qwen";
       v["maya_registered"] = registered_maya();
       v["mode_transaction"] = journal_present();
+      if (journal_present()) {
+        Val txn;
+        if (mj::parse(read_file(g_lib_dir + "maya-qualification.json", 4 << 20), txn))
+          if (const Val *kind = txn.find("kind")) v["mode_operation"] = kind->asStr();
+      }
       v["mode_switch"] = switch_status();
       v["recovery_required"] = recovery_blocked();
     }

@@ -11,11 +11,12 @@ QUANT=iq2
 NUMA=auto
 TRANSFER=native
 HARDWARE_ONLY=0
+PREPARE_ONLY=0
 DEPLOY_REVIEWED=0
 TUNE_CPU=0
 PROMPT=""
 usage() {
-  echo "Usage: bash $0 [--gpus=auto|1|2|3|4] [--quant=iq2|xs] [--numa=auto|local|interleave] [--transfer=native|staged] [--context=auto|8|32|128|256] [--hardware-only] [--deploy-reviewed] [--tune-cpu] [LONG_CODING_PROMPT.txt]" >&2
+  echo "Usage: bash $0 [--gpus=auto|1|2|3|4] [--quant=iq2|xs] [--numa=auto|local|interleave] [--transfer=native|staged] [--context=auto|8|32|128|256] [--hardware-only|--prepare-only] [--deploy-reviewed] [--tune-cpu] [LONG_CODING_PROMPT.txt]" >&2
   exit 64
 }
 while (( $# )); do
@@ -26,6 +27,7 @@ while (( $# )); do
     --context=auto|--context=8|--context=32|--context=128|--context=256) CONTEXT=${1#*=} ;;
     --transfer=native|--transfer=staged) TRANSFER=${1#*=} ;;
     --hardware-only) HARDWARE_ONLY=1 ;;
+    --prepare-only) PREPARE_ONLY=1 ;;
     --deploy-reviewed) DEPLOY_REVIEWED=1 ;;
     --tune-cpu) TUNE_CPU=1 ;;
     --*) usage ;;
@@ -33,7 +35,7 @@ while (( $# )); do
   esac
   shift
 done
-if (( HARDWARE_ONLY && DEPLOY_REVIEWED )); then usage; fi
+if (( HARDWARE_ONLY && (DEPLOY_REVIEWED || PREPARE_ONLY) )); then usage; fi
 REV=38f1b77fdf4230abe6cffd8d6ea2a4b59ec01dda
 RUNTIME="$(mag_render "$ROOT/ops/models/models.json" | jq -er '.runtime.dir')/$REV/maya-gfx906"
 MODEL="$MAG_OWNER_HOME/models/glm53-full-$QUANT"
@@ -70,7 +72,7 @@ if [[ $NUMA == local ]]; then
   }
 fi
 # Build the selected upstream parity executables without relinking the ready engine.
-bash "$ROOT/ops/models/build-maya-gfx906.sh" --parity
+if (( ! PREPARE_ONLY )); then bash "$ROOT/ops/models/build-maya-gfx906.sh" --parity; fi
 if (( HARDWARE_ONLY )); then
   echo "Hardware-only qualification: no downloads, deploy, model switch or service stop."
   python3 "$ROOT/ops/models/maya-glm53.py" parity --runtime "$RUNTIME" --transfer "$TRANSFER" --bdfs "${BDFS[@]}" | tee "$REPORT/gfx906-parity.log"
@@ -148,6 +150,14 @@ fi
 installed_reviewed || { echo "Reviewed integration not installed" >&2; exit 78; }
 jq -e '.bots.qwen | .gpu == "mi50" and (.gpu_runtime_variant // "") != "maya-glm53"' "$LIB/models.json" >/dev/null
 [[ ! -e $LIB/maya-original-qwen.json ]] || { echo "Restore prior candidate first" >&2; exit 78; }
+if (( PREPARE_ONLY )); then
+  POLICY=i
+  if [[ $NUMA == local ]]; then POLICY=l; fi
+  PROFILE="g$(((1 << COUNT)-1))-$POLICY-$WINDOW-n"
+  sudo -n /usr/bin/python3 -I "$RECOVERY" register --candidate "$CANDIDATE" --profile "$PROFILE"
+  echo "Maya prepared. Select GLM-5.3 Full in the frontend. No benchmark or model restart performed."
+  exit 0
+fi
 ORIGINAL_STATE=""
 jq -e '.bots.qwen' "$LIB/models.json" > "$REPORT/original-qwen.json"
 cutover=0
@@ -233,10 +243,10 @@ sudo -n "$MODELD" ctl qwen start
 wait_ready "$PROFILE_FIRST"
 if [[ -z $PROMPT ]]; then
   PROMPT="$REPORT/coding-prompt.txt"
-  python3 "$ROOT/ops/models/make-maya-coding-prompt.py" --repo "$ROOT" --port "$PORT" --out "$PROMPT" --minimum "$MIN_PROMPT"
+  sudo -n /usr/bin/env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$ROOT" /usr/bin/python3 -I "$ROOT/ops/models/make-maya-coding-prompt.py" --repo "$ROOT" --port "$PORT" --out "$PROMPT" --minimum "$MIN_PROMPT"
 fi
 measure_profile() {
-  python3 "$ROOT/ops/models/bench-maya-glm53.py" --port "$PORT" --prompt "$PROMPT" \
+  sudo -n /usr/bin/python3 -I "$ROOT/ops/models/bench-maya-glm53.py" --port "$PORT" --prompt "$PROMPT" \
     --min-prompt-tokens "$MIN_PROMPT" --max-new 512 --min-completion-tokens 256 \
     --temperature 0.3 --top-p 0.9 --repeat 2 | jq -c --arg profile "$1" '. + {profile: $profile}' | tee "$REPORT/$1.jsonl"
 }

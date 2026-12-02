@@ -525,13 +525,11 @@ def launch(a):
     runtime = Path(cfg["runtime"])
     runtime_check(runtime)
     pack = validate_manifest(cfg)
+    # The pinned manifest verifies all shards and derived artifacts by identity.
+    # No redundant generic modeld stamp or first-shard hash is needed.
     names, sizes, hashes, _, _, _, _ = quant_info(cfg.get("quant", "iq2"))
-    first = pack.parent / names[0]
-    stamp = Path(conf["state_dir"]) / (a.bot + ".model.ok")
-    words = stamp.read_text().split(maxsplit=3)
-    require(len(words) == 4 and words[0] == str(sizes[0])
-            and words[1] == str(int(first.stat().st_mtime)) and words[2] == hashes[0]
-            and words[3].strip() == str(first), "Modeld verification stamp missing or stale")
+    require(spec["model"] == {"path": str(pack.parent / names[0]), "local": True,
+                               "size": sizes[0], "sha256": hashes[0]}, "Model descriptor differs from pinned manifest")
     all_bdfs = cfg["devices"]
     validate_bdfs(all_bdfs)
     nodes = tuple(cfg.get("numa_nodes", ()))

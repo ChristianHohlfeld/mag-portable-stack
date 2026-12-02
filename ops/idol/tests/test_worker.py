@@ -296,8 +296,10 @@ time.sleep(60)
         assert code == 202, queued
         log = root / queued["id"] / "image.log"
         wait(queued["id"], lambda _: log.exists() and "MAG-WAIT" in log.read_text(), "GPU stage waiting behind Maya")
-        with priority.open("rb") as demand:
-            fcntl.flock(demand, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        # Do not probe the priority lock ourselves: an old guard treats even
+        # a brief exclusive probe as a request to unload the model.
+        time.sleep(1.0)
+        assert alive(resident_pid) and (tmp / ".gpu").read_text() == resident_generation
         stop()
         start()
         time.sleep(1.0)

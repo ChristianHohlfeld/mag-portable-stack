@@ -1,0 +1,210 @@
+#!/usr/bin/env python3
+"""Qualify existing GLM-5.3 Full XS with MAG's pinned llama.cpp HIP runtime.
+
+No Maya inference, downloads, config replacement, or automatic promotion.
+Run as the MAG owner. Explicit --stop-qwen leaves that bot stopped.
+"""
+import argparse
+import importlib.util
+import json
+import os
+from pathlib import Path
+import re
+import signal
+import socket
+import subprocess
+import time
+import urllib.request
+
+ROOT = Path(__file__).resolve().parents[2]
+LIB = Path("/usr/local/lib/mag-models")
+MODELD = LIB / "mag-modeld"
+UNIT = "mag-model@qwen.service"
+OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def require(ok, message):
+    if not ok:
+        raise RuntimeError(message)
+
+
+def call(port, endpoint, payload=None, timeout=10):
+    data = None if payload is None else json.dumps(payload).encode()
+    req = urllib.request.Request(f"http://127.0.0.1:{port}{endpoint}", data=data,
+                                 headers={"Content-Type": "application/json"})
+    with OPENER.open(req, timeout=timeout) as response:
+        return json.load(response)
+
+
+def status():
+    return json.loads(subprocess.check_output([MODELD, "status"], text=True))["bots"]["qwen"]
+
+
+def stopped():
+    state = subprocess.check_output(
+        ["systemctl", "show", UNIT, "-p", "ActiveState", "--value"], text=True).strip()
+    return state == "inactive" and status()["state"] == "stopped"
+
+
+def wait_until(predicate, seconds, message):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if predicate():
+            return
+        time.sleep(2)
+    raise RuntimeError(message)
+
+
+def verify_weights(model):
+    # Reuse the already pinned and verified MAG inventory, not the Maya engine.
+    spec = importlib.util.spec_from_file_location("weight_inventory", ROOT / "ops/models/maya-glm53.py")
+    inventory = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(inventory)
+    config = json.loads((LIB / "models.json").read_text())
+    qwen = config["bots"]["qwen"]
+    manifest = model / "mag-maya-manifest.json"
+    cfg = qwen.get("maya", {})
+    if cfg.get("manifest") == str(manifest):
+        digest = cfg["manifest_sha256"]
+    else:
+        digest = inventory.sha(manifest)
+    inventory.validate_manifest({"manifest": str(manifest), "manifest_sha256": digest, "quant": "xs"})
+    names, *_ = inventory.quant_info("xs")
+    return model / names[0]
+
+
+def prompt_tokens(port, source, count):
+    # Real tracked MAG source; never invent benchmark padding or read untracked files.
+    if source:
+        text = source.read_text(encoding="utf-8")
+    else:
+        revision = subprocess.check_output(["git", "-C", ROOT, "rev-parse", "HEAD"], text=True).strip()
+        paths = subprocess.check_output(["git", "-C", ROOT, "ls-tree", "-r", "--name-only", "-z", revision]).decode().split("\0")
+        chunks = ["Review the following MAG source for a concrete concurrency bug. Cite the functions and propose a regression test.\n"]
+        for path in sorted(paths):
+            if path.startswith(("mag-room/native/", "ops/models/")) and Path(path).suffix in (".hpp", ".cpp", ".py", ".sh"):
+                code = subprocess.check_output(["git", "-C", ROOT, "show", f"{revision}:{path}"]).decode("utf-8")
+                chunks.append(f"\n--- {path} ---\n{code}")
+                if sum(len(chunk) for chunk in chunks) >= count * 8:
+                    break
+        text = "".join(chunks)
+    tokens = call(port, "/tokenize", {"content": text, "add_special": True}, 120)["tokens"]
+    require(len(tokens) >= count, "Insufficient actual prompt tokens")
+    return tokens[:count]
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--gpus", default="0", help="Explicit physical HIP ordinals, e.g. 0 or 0,1,2")
+    parser.add_argument("--model-dir", type=Path, default=Path.home() / "models/glm53-full-xs")
+    parser.add_argument("--port", type=int, default=18193)
+    parser.add_argument("--ctx", type=int, default=32768)
+    parser.add_argument("--prompt-tokens", type=int, default=9323)
+    parser.add_argument("--output-tokens", type=int, default=128)
+    parser.add_argument("--prompt", type=Path)
+    parser.add_argument("--threads", type=int, default=14)
+    parser.add_argument("--batch-threads", type=int, default=28)
+    parser.add_argument("--batch", type=int, default=512)
+    parser.add_argument("--repeat", type=int, default=2)
+    parser.add_argument("--stop-qwen", action="store_true")
+    args = parser.parse_args()
+    require(os.geteuid() != 0, "Run as MAG owner, not root")
+    require(re.fullmatch(r"\d+(,\d+){0,3}", args.gpus), "Invalid GPU list")
+    devices = args.gpus.split(",")
+    require(len(set(map(int, devices))) == len(devices), "Duplicate GPU ordinals")
+    require(1024 <= args.port <= 65535 and args.port != 8193, "Use a separate test port")
+    require(1 <= args.prompt_tokens < args.ctx and 1 <= args.output_tokens
+            and args.prompt_tokens + args.output_tokens + 1 <= args.ctx, "Invalid context")
+    require(1 <= args.repeat <= 5 and 1 <= args.batch <= 8192
+            and args.threads > 0 and args.batch_threads > 0, "Invalid benchmark parameters")
+
+    config = json.loads((LIB / "models.json").read_text())
+    runtime = config["runtime"]
+    rev = runtime["rev"]
+    require(re.fullmatch("[a-f0-9]{40}", rev), "Invalid installed runtime revision")
+    binary = Path(runtime["dir"]) / rev / "hip-gfx906/bin/llama-server"
+    require(os.access(binary, os.X_OK) and (binary.parent / "source-commit").read_text().strip() == rev,
+            "Pinned HIP runtime missing; build using ops/models/build-runtime.sh hip before stopping Qwen")
+    model = verify_weights(args.model_dir.resolve())
+    cpus = config["bots"]["qwen"]["cpus"]
+    require(re.fullmatch(r"\d+(-\d+)?(,\d+(-\d+)?)*", cpus), "Invalid MAG CPU mask")
+    report = Path.home() / ".local/state/mag-glm53-llamacpp" / (time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + f"-{os.getpid()}")
+    report.mkdir(parents=True, mode=0o700)
+    slots = report / "guard"
+    slots.mkdir(mode=0o700)
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("LLAMA_ARG_", "GGML_", "HIP_", "HSA_", "ROCR_", "CUDA_"))}
+    env.update(HIP_VISIBLE_DEVICES=args.gpus, HSA_XNACK="0")
+    device_names = ",".join(f"ROCm{i}" for i in range(len(devices)))
+    command = [str(binary), "--model", str(model), "--alias", "glm53", "--host", "127.0.0.1",
+               "--port", str(args.port), "--ctx-size", str(args.ctx), "--parallel", "1",
+               "--threads", str(args.threads), "--threads-batch", str(args.batch_threads),
+               "--device", device_names, "--split-mode", "layer", "--fit", "on",
+               "--fit-target", "2048", "--fit-ctx", str(args.ctx), "--load-mode", "mmap",
+               "--lazy-mode", "off", "--batch-size", str(args.batch), "--ubatch-size", str(args.batch),
+               "--jinja", "--reasoning-format", "auto", "--no-ui", "--cache-ram", "0"]
+    # Preserve the production allocator/guard. No other GPU process is launched by this script.
+    guard = ["numactl", "--physcpubind=" + cpus, "--interleave=all", "python3", "-I",
+             str(LIB / "gpu-guard.py"), str(slots), "--resident", *command]
+    require((LIB / "gpu-guard.py").is_file(), "Installed GPU guard missing")
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", args.port))
+    (report / "launch.json").write_text(json.dumps({"runtime": rev, "command": command, "gpus": devices,
+                                                  "source": subprocess.check_output(["git", "-C", ROOT, "rev-parse", "HEAD"], text=True).strip()}, indent=2))
+    print("Evidence:", report, flush=True)
+    if not stopped():
+        require(args.stop_qwen, "Stop Qwen via MAG or explicitly pass --stop-qwen")
+        require(not status().get("mode_transaction"), "Backend transaction in progress")
+        subprocess.run(["sudo", "-n", str(MODELD), "ctl", "qwen", "stop"], check=True)
+        wait_until(stopped, 330, "Qwen did not stop; refusing to launch")
+    require(stopped(), "Qwen not stopped")
+    process = None
+    with (report / "server.log").open("w") as log:
+        try:
+            start = time.monotonic()
+            process = subprocess.Popen(guard, env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+            def ready():
+                require(process.poll() is None, "GPU guard/server exited; inspect server.log")
+                try:
+                    return call(args.port, "/health", timeout=2).get("status") == "ok"
+                except (OSError, ValueError):
+                    return False
+            wait_until(ready, 1800, "Runtime did not become ready")
+            load_s = time.monotonic() - start
+            print(f"READY after {load_s:.1f} s (includes guard acquisition and load)", flush=True)
+            tokens = prompt_tokens(args.port, args.prompt, args.prompt_tokens)
+            (report / "prompt-tokens.json").write_text(json.dumps(tokens))
+            for i in range(args.repeat):
+                require(stopped(), "Production Qwen restarted; aborting")
+                request = {"prompt": tokens, "n_predict": args.output_tokens, "temperature": 0,
+                           "seed": 42, "cache_prompt": False, "ignore_eos": True, "stream": False}
+                began = time.monotonic()
+                response = call(args.port, "/completion", request, 3600)
+                elapsed = time.monotonic() - began
+                (report / f"response-{i+1}.json").write_text(json.dumps(response, indent=2))
+                t = response["timings"]
+                require(t["prompt_n"] >= args.prompt_tokens - 1 and t["predicted_n"] == args.output_tokens,
+                        "Insufficient cold prompt or output tokens; inspect response")
+                row = {"run": i+1, "gpus": args.gpus, "load_s": load_s, "wall_s": elapsed,
+                       "prompt_n": t["prompt_n"], "prefill_tps": t["prompt_per_second"],
+                       "output_n": t["predicted_n"], "decode_tps": t["predicted_per_second"],
+                       "target_25_tps": t["predicted_per_second"] >= 25}
+                with (report / "measurements.jsonl").open("a") as out:
+                    out.write(json.dumps(row) + "\n")
+                print(json.dumps(row), flush=True)
+            # Exercise the actual OpenAI-compatible chat path separately, without forcing a long answer.
+            chat = call(args.port, "/v1/chat/completions",
+                        {"model": "glm53", "messages": [{"role": "user", "content": "Reply with the result of 17 + 25."}],
+                         "max_tokens": 128, "temperature": 0, "stream": False}, 600)
+            (report / "chat-smoke.json").write_text(json.dumps(chat, indent=2))
+            require(bool(chat.get("choices")), "Chat endpoint returned no choices")
+            print("Benchmark complete. Review evidence; no automatic production promotion.", flush=True)
+        finally:
+            if process is not None and process.poll() is None:
+                # The MAG guard owns and reaps its child process and releases the GPU lock.
+                os.killpg(process.pid, signal.SIGTERM)
+                process.wait()
+            print("Qwen remains stopped; use the existing MAG controls to select/start a backend.", flush=True)
+
+
+if __name__ == "__main__":
+    main()

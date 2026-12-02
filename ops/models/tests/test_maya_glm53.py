@@ -77,6 +77,23 @@ class MayaTest(unittest.TestCase):
                                            "source_revision": maya.REV, "files": entries})
                 cfg = {"manifest": str(manifest), "manifest_sha256": maya.sha(manifest)}
                 self.assertEqual(maya.validate_manifest(cfg), pack)
+                args = maya.argparse.Namespace(quant="iq2", model_dir=root)
+                with patch.object(maya, "verified_file", side_effect=AssertionError("Unexpected weight rehash")), \
+                     patch.object(maya.subprocess, "run", side_effect=AssertionError("Unexpected download")), \
+                     patch.object(maya.shutil, "disk_usage", return_value=maya.argparse.Namespace(free=64 * maya.GIB)), \
+                     patch.object(maya, "sha", wraps=maya.sha) as digest:
+                    maya.download(args)
+                    self.assertTrue(digest.call_args_list)
+                    self.assertTrue(all(call.args == (manifest,) for call in digest.call_args_list))
+                    (root / names[1]).write_bytes(b"X" * sizes[1])
+                    with self.assertRaisesRegex(ValueError, "Artifact changed"):
+                        maya.download(args)
+                # Restore the fixture and its recorded identity for the following checks.
+                (root / names[1]).write_bytes(blobs[1])
+                entries[names[1]] = maya.verified_file(root / names[1], hashes[1], sizes[1])
+                maya.atomic_json(manifest, {"schema": 1, "model_revision": maya.MODEL_REV,
+                                           "source_revision": maya.REV, "files": entries})
+                cfg["manifest_sha256"] = maya.sha(manifest)
                 (root / "extra.gguf").write_bytes(b"GGUF")
                 with self.assertRaises(ValueError):
                     maya.validate_manifest(cfg)

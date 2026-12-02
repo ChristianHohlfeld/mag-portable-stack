@@ -1503,8 +1503,18 @@ private:
   // Every tool this bot has: the room's own, then those of the plugins the
   // owner bound to it. The list is part of the prompt prefix, so it changes
   // only when the owner changes a binding or refreshes a plugin.
+  // Bots whose long, rarely used schemas stand in short form at the head of
+  // their prompt (tools::lean). Qwen by default: on its one MI50 every prefix
+  // token is read again for each generated token.
+  static bool lean_tools(const std::string &id) {
+    const char *env = std::getenv("MAG_ROOM_LEAN_TOOLS");
+    const std::string list = "," + std::string(env ? env : "qwen") + ",";
+    return !id.empty() && list.find("," + id + ",") != std::string::npos;
+  }
+
   Val tools_for(const Val &me) {
     Val list = tools::schemas(vm::valid_name(jstr(me, "vm")), phone_);
+    if (lean_tools(jstr(me, "id"))) list = tools::lean(list);
     const Val more = plugins_.schemas(me);
     for (auto &def : more.asArr()) list.push(def);
     return list;

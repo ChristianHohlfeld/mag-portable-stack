@@ -320,12 +320,55 @@ inline Val schemas(bool has_vm, bool phone = false) {
   return list;
 }
 
+// A model whose every context token slows its decode (Qwen/GLM on one MI50:
+// ~3.9 t/s at 2k, ~2.7 t/s at 12k) gets the long, rarely used schemas in
+// short form. Nothing is taken away: tool_help gives the full schema of one
+// tool in the turn that needs it, and the tool runs exactly as before.
+inline const std::set<std::string> &lean_names() {
+  static const std::set<std::string> names = {"scene_3d", "video_generate", "browser_pay", "backup", "photo_to_3d",
+                                              "image_generate", "routine", "skill", "goal_peer_review"};
+  return names;
+}
+
+inline Val lean(const Val &full) {
+  Val out = Val::array();
+  bool any = false;
+  for (auto &def : full.asArr()) {
+    const Val *f = def.find("function");
+    const std::string name = f ? jstr(*f, "name") : "";
+    if (!lean_names().count(name)) { out.push(def); continue; }
+    std::string text = jstr(*f, "description");
+    if (const size_t dot = text.find(". "); dot != std::string::npos) text.resize(dot + 1);
+    text = clip(text, 220, "…") + " Before the first call, read its parameters with tool_help.";
+    Val g = Val::object();
+    g["name"] = name;
+    g["description"] = text;
+    g["parameters"] = jparse(R"({"type":"object"})");
+    Val t = Val::object();
+    t["type"] = "function";
+    t["function"] = g;
+    out.push(t);
+    any = true;
+  }
+  if (any)
+    out.push(fn("tool_help", "Full description and parameters of one tool that is offered in short form.",
+                R"({"type":"object","properties":{"name":{"type":"string"}},"required":["name"]})"));
+  return out;
+}
+
+inline std::string tool_help(const std::string &name, bool has_vm, bool phone) {
+  for (auto &def : schemas(has_vm, phone).asArr())
+    if (const Val *f = def.find("function"); f && jstr(*f, "name") == name) return mj::dump(*f);
+  return "";
+}
+
 // Short label of a call for the step card.
 inline std::string title(const std::string &name, const Val &args) {
   auto one = [](std::string s, size_t max) {
     for (auto &c : s) if (c == '\n' || c == '\r' || c == '\t') c = ' ';
     return clip(trim(s), max, "…");
   };
+  if (name == "tool_help") return "Liest die Beschreibung von " + one(jstr(args, "name"), 60);
   if (name == "will_set") return "Setzt eigenes Ziel";
   if (name == "will_progress") return "Aktualisiert eigenes Ziel";
   if (name == "will_finish") return "Schließt eigenes Ziel ab";
@@ -733,6 +776,11 @@ inline Result call(const std::string &name, const Val &args, Ctx &ctx) {
   const std::string vm = jstr(ctx.bot, "vm");
   const bool has_vm = vm::valid_name(vm);
   auto need_vm = [&]() -> bool { return has_vm; };
+  if (name == "tool_help") {
+    const std::string text = tool_help(jstr(args, "name"), has_vm, true);
+    if (text.empty()) return fail("Kein Werkzeug dieses Namens hat eine Kurzform.");
+    return {text, true};
+  }
 
   if (name == "shell") {
     if (!need_vm()) return fail("Du hast keine eigene VM.");

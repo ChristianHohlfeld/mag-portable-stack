@@ -27,6 +27,10 @@ if [[ -z ${MAG_DEPLOY_DEADLINE_ARMED:-} ]]; then
 fi
 exec 8>/run/lock/mag-private-deploy.lock
 flock -n 8 || { echo 'Another MAG deploy/ingress install is running' >&2; exit 1; }
+# Serialize only temporary model-config transactions, never inference or room activity.
+[[ ! -e /usr/local/lib/mag-models/maya-qualification.json && ! -L /usr/local/lib/mag-models/maya-qualification.json ]] || {
+  echo "Pending Maya configuration transaction; deployment refused" >&2; exit 78;
+}
 
 RELEASE_ID="${MAG_RELEASE_ID:-$(date -u +%Y%m%dT%H%M%SZ)}"
 [[ $RELEASE_ID =~ ^[a-zA-Z0-9._-]+$ ]] || exit 1

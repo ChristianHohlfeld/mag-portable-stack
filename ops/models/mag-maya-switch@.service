@@ -1,0 +1,16 @@
+# Only modeld's fixed owner-authorized backend verbs may start this unit.
+[Unit]
+Description=MAG Qwen GPU backend switch (%i)
+After=network.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I /usr/local/lib/mag-models/maya-recovery.py switch --mode=%i
+ExecStopPost=/usr/bin/python3 -I /usr/local/lib/mag-models/maya-recovery.py abort-switch --mode=%i
+TimeoutStartSec=45min
+TimeoutStopSec=10min
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/usr/local/lib/mag-models /var/lib/mag-models /run/lock
+PrivateTmp=yes

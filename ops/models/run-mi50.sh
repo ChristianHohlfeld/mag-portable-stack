@@ -14,6 +14,14 @@ REV=$(jq -r '.runtime.rev' "$CONF")
 runtime_dir=$(jq -r '.runtime.dir' "$CONF")
 BIN="$runtime_dir/$REV/hip-gfx906/bin/llama-server"
 variant=$(q '.gpu_runtime_variant // "upstream"')
+if [[ $variant == maya-glm53 ]]; then
+  here=$(dirname "$0")
+  SLOTS="$STATE/slots/$bot"
+  mkdir -p "$SLOTS"
+  # The entire preflight and Maya server run inside the same shared GPU lock.
+  exec python3 -I "$here/gpu-guard.py" "$SLOTS" \
+    python3 -I "$here/maya-glm53.py" launch --config "$CONF" --bot "$bot"
+fi
 device_ids=0
 device_names=ROCm0
 split_args=()

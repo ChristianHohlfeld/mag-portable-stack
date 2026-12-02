@@ -1,0 +1,15 @@
+# Only an interrupted temporary qualification needs recovery.
+[Unit]
+Description=MAG interrupted Maya qualification recovery
+Before=mag-modeld.service
+ConditionPathExists=/usr/local/lib/mag-models/maya-qualification.json
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I /usr/local/lib/mag-models/maya-recovery.py boot
+TimeoutStartSec=60
+NoNewPrivileges=yes
+ProtectHome=read-only
+ProtectSystem=strict
+ReadWritePaths=/usr/local/lib/mag-models /var/lib/mag-models
+PrivateTmp=yes

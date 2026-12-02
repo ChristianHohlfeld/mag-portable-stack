@@ -71,6 +71,13 @@ def run(slots, command):
                 except ProcessLookupError:
                     pass
                 child.wait()
+            # A backend may launch its native engine as a child (Maya).
+            # A failed HTTP parent must not leave that engine running after
+            # this guard releases the shared GPU lock.
+            try:
+                os.killpg(child.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
             status("waiting")
         return 0
 

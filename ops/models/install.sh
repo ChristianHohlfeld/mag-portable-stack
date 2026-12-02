@@ -25,6 +25,9 @@ jq -e '.bots | length > 0' "$SOURCE/ops/models/models.json" >/dev/null
 install -d -m 0755 "$LIB"
 exec 9>"$LIB/.install.lock"
 flock 9
+[[ ! -e $LIB/maya-qualification.json && ! -L $LIB/maya-qualification.json ]] || {
+  echo "Temporary Maya qualification pending; restore before installing model configuration" >&2; exit 78;
+}
 install -d -m 0755 "$STATE"
 install -d -m 0755 -o "$MAG_OWNER" -g "$MAG_OWNER" "$STATE/slots"
 # The room (magbot) drops control verbs here; it cannot list or read others.
@@ -41,13 +44,20 @@ install_if_changed() {
   touch "$pending"
   mv -f "$dest.next" "$dest"
 }
-for f in run.sh run-mi50.sh gpu-guard.py mi50-mtp.py fetch.sh build-draft.sh; do
+for f in run.sh run-mi50.sh gpu-guard.py mi50-mtp.py maya-glm53.py maya-recovery.py mi50-topology.py fetch.sh build-draft.sh; do
   install_if_changed "$SOURCE/ops/models/$f" "$LIB/$f" 0755
 done
 # Paths and the unit's user follow this host's owner (ops/host.env).
 # A software deploy must not silently change local model selection.
 # Replace the retired uncensored default once, or on explicit operator request.
 replace=${MAG_REPLACE_MODEL_CONFIG:-0}
+maya_active=0
+if [[ -f $LIB/models.json ]] && jq -e '.bots.qwen.gpu_runtime_variant == "maya-glm53"' "$LIB/models.json" >/dev/null; then
+  maya_active=1
+  if [[ $replace == 1 || $replace == qwen ]]; then
+    echo "Switch to Qwen before explicitly replacing its model configuration." >&2; exit 78
+  fi
+fi
 if [[ $replace != 0 && $replace != 1 ]]; then
   # Merge only the selected bot into the installed manifest.
   candidate="$LIB/models.json.merge"
@@ -63,7 +73,11 @@ if [[ $replace != 0 && $replace != 1 ]]; then
   install_if_changed "$candidate" "$LIB/models.json" 0644
   rm -f "$candidate"
 elif [[ ! -f "$LIB/models.json" || $replace == 1 ]] || jq -e '.bots | to_entries | any((.value.model.path // "") | contains("/gemma4-26b-a4b-uncensored/"))' "$LIB/models.json" >/dev/null; then
-  mag_render "$SOURCE/ops/models/models.json" > "$LIB/models.json.next"
+  if (( maya_active )); then
+    mag_render "$SOURCE/ops/models/models.json" | jq --slurpfile installed "$LIB/models.json" '.bots.qwen = $installed[0].bots.qwen' > "$LIB/models.json.next"
+  else
+    mag_render "$SOURCE/ops/models/models.json" > "$LIB/models.json.next"
+  fi
   chmod 0644 "$LIB/models.json.next"
   if ! cmp -s "$LIB/models.json.next" "$LIB/models.json"; then
     touch "$pending"
@@ -77,7 +91,7 @@ if [[ $replace == 0 || $replace == 1 ]]; then
     jq --slurpfile installed "$LIB/models.json" '
       .bots.qwen as $qwen | $installed[0] |
       if (.bots | has("qwen") | not) then .bots.qwen = $qwen
-      elif (.bots.qwen | .gpu == "mi50" and .model.local_dir == $qwen.model.local_dir)
+      elif (.bots.qwen | .gpu == "mi50" and .gpu_runtime_variant != "maya-glm53" and .model.local_dir == $qwen.model.local_dir)
       then .bots.qwen |= (
         .mmproj //= $qwen.mmproj |
         .mtp_args //= $qwen.mtp_args |

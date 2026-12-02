@@ -815,9 +815,33 @@ public:
 
   bool model_control(const std::string &bot, const std::string &verb) {
     static const std::set<std::string> verbs = {"start", "stop", "restart", "freeze", "thaw"};
-    if (!verbs.count(verb) || !find(bot)) return false;
+    if (!find(bot)) return false;
+    const bool hardware = starts_with(verb, "hw:");
+    const bool mode_switch = verb == "mode:maya" || verb == "mode:qwen";
+    const Val snapshot = models_snapshot();
+    const Val *current = snapshot.find(bot);
+    if (bot == "qwen" && current) {
+      if (jbool(*current, "mode_transaction") || jbool(*current, "recovery_required")) return false;
+      if (const Val *status = current->find("mode_switch"); status && jstr(*status, "status") == "switching") return false;
+    }
+    if (mode_switch) {
+      if (bot != "qwen" || !current || jstr(*current, "model_mode").empty() ||
+          jstr(*current, "model_mode") == verb.substr(5) ||
+          (verb == "mode:maya" && !jbool(*current, "maya_registered"))) return false;
+      if (const Val *status = current->find("mode_switch"); status && jstr(*status, "status") == "switching") return false;
+    } else if (hardware) {
+      const auto id = verb.substr(3);
+      if (id.empty() || id.size() > 24 ||
+          !std::all_of(id.begin(), id.end(), [](unsigned char c) {
+            return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-';
+          })) return false;
+      const Val models = models_snapshot();
+      const Val *m = models.find(bot);
+      const Val *profiles = m ? m->find("hardware_profiles") : nullptr;
+      if (!profiles || !profiles->isObj() || !profiles->find(id)) return false;
+    } else if (!verbs.count(verb)) return false;
     const bool ok = write_atomic(room_.cfg.models_control + "/" + bot, verb + "\n", 0660);
-    if (ok && (verb == "stop" || verb == "restart")) stop(bot);
+    if (ok && (verb == "stop" || verb == "restart" || hardware || mode_switch)) stop(bot);
     return ok;
   }
 
@@ -874,7 +898,8 @@ public:
       if (b->generated_tokens > 0) v["generated_tokens"] = (double)b->generated_tokens;
       v["message"] = b->message;
       v["ctx_tokens"] = (double)b->ctx_tokens;
-      v["ctx_budget"] = (double)(b->budget + plugins_.weight(conf));
+      const long room_budget = jnum(model, "room_ctx", b->budget);
+      v["ctx_budget"] = (double)(room_budget + plugins_.weight(conf));
       v["tps"] = b->tps;
       v["kv"] = b->kv;
       v["cache_tokens"] = (double)b->last_cached;
@@ -1011,6 +1036,45 @@ private:
     return jstr(*m, "state", "unknown");
   }
 
+  bool native_slots(const std::string &bot) {
+    std::lock_guard<std::mutex> lk(models_mu_);
+    const Val *m = models_.find(bot);
+    return !m || jbool(*m, "slot_persistence", true);
+  }
+
+  long model_budget(const std::string &bot, long fallback) {
+    std::lock_guard<std::mutex> lk(models_mu_);
+    const Val *m = models_.find(bot);
+    return m ? jnum(*m, "room_ctx", fallback) : fallback;
+  }
+
+  // Maya keeps a resident prefix but does not implement llama.cpp slot files.
+  // A real process replacement is the safe erase; do not report an emulated
+  // save/restore or a successful erase before the previous process is gone.
+  bool erase_model_slot(Bot &b, std::string *error) {
+    if (native_slots(b.id)) return llm::slot_erase(b.backend, error);
+    double previous = 0;
+    if (model_state(b.id, &previous) != "ready" || previous <= 0 ||
+        !write_atomic(room_.cfg.models_control + "/" + b.id, "restart\n", 0660)) {
+      if (error) *error = "Maya-Neustart konnte nicht angefordert werden";
+      return false;
+    }
+    const auto deadline = mono_ms() + 15 * 60 * 1000;
+    while (mono_ms() < deadline) {
+      {
+        std::lock_guard<std::mutex> lk(mu_);
+        if (stop_) break;
+      }
+      double since = 0;
+      const auto state = model_state(b.id, &since);
+      if (state == "ready" && since > 0 && since != previous) return true;
+      if (state == "failed" || state == "corrupt" || state == "stopped") break;
+      std::this_thread::sleep_for(std::chrono::milliseconds(250));
+    }
+    if (error) *error = "Maya-Neustart nicht bestätigt";
+    return false;
+  }
+
   void publish_bots(bool force = false) {
     Val ev = Val::object();
     ev["bots"] = status();
@@ -1085,6 +1149,15 @@ private:
           bots[b->id] = v;
         }
       }
+      // Supervisor readiness is also used by the direct qualification CLI.
+      // Keep that private readiness out of room dispatch and prefix warmup.
+      if (Val *q = bots.find("qwen"); q && q->isObj()) {
+        const Val *mode = q->find("mode_switch");
+        if (jbool(*q, "mode_transaction") || (mode && jstr(*mode, "status") == "switching")) {
+          (*q)["maintenance_model_state"] = jstr(*q, "state");
+          if (!jbool(*q, "recovery_required")) (*q)["state"] = "maintenance";
+        }
+      }
       {
         std::lock_guard<std::mutex> lk(models_mu_);
         models_ = bots;
@@ -1097,6 +1170,15 @@ private:
             utimensat(AT_FDCWD, (room_.cfg.models_control + "/" + b->id + ".background").c_str(),
                       nullptr, AT_SYMLINK_NOFOLLOW);
           const Val *m = bots.find(b->id);
+          if (m && m->find("maintenance_model_state")) {
+            // A temporary test must not receive room turns, autonomous work
+            // or prefix prefill, even if its own HTTP endpoint is healthy.
+            if (b->cancel) b->cancel->stop();
+            if (b->peer_review_cancel) b->peer_review_cancel->stop();
+            b->want = false;
+            b->warm_pending = false;
+            b->cut_off = 0;
+          }
           const bool ready = m && jstr(*m, "state") == "ready";
           const double since = m ? jnum(*m, "since", 0) : 0;
           if (ready && since != b->model_since) {
@@ -1532,9 +1614,10 @@ private:
         b.wire["messages"].asArr().empty()) return;
     std::lock_guard<std::mutex> inference(b.inference_mu);
     const std::string file = prefix_file(b);
+    const bool persistent = native_slots(b.id);
     set_phase(b, "warming", "Systemprompt");
     std::string err;
-    if (slot_is_empty) {
+    if (slot_is_empty && persistent) {
       // llama.cpp reports missing checkpoint files with the *same* HTTP 400
       // as corrupt saves or a full KV cache. Check the actual modeld-exposed
       // --slot-save-path first, when that directory is accessible locally.
@@ -1593,7 +1676,10 @@ private:
     }
     if (res.ok()) {
       err.clear();
-      if (llm::slot_save(b.backend, file, &err)) {
+      if (!persistent) {
+        logf("engine: " + b.id + " resident prefix warmed (no disk slot)");
+        set_kv(b, "warm");
+      } else if (llm::slot_save(b.backend, file, &err)) {
         logf("engine: " + b.id + " prefix rebuilt and saved: " + file);
         set_kv(b, "warm");
       } else {
@@ -1637,7 +1723,7 @@ private:
       bool erased = false;
       {
         std::lock_guard<std::mutex> inference(b.inference_mu);
-        erased = llm::slot_erase(b.backend, &err);
+        erased = erase_model_slot(b, &err);
       }
       if (erased) {
         result = "ok";
@@ -2607,7 +2693,7 @@ private:
       save_wire(b);
       set_phase(b, "resetting", "KV-Cache leeren");
       std::string err;
-      if (llm::slot_erase(b.backend, &err)) {
+      if (erase_model_slot(b, &err)) {
         set_kv(b, "empty");
         warm_prefix(b, me, true);
       }
@@ -3694,7 +3780,7 @@ private:
     const std::string name = jstr(me, "name");
     const Val tools = tools_for(me);
     // What the plugins take at the head of the prompt is not taken from the conversation.
-    const long budget = b.budget + plugins_.weight(me);
+    const long budget = model_budget(b.id, b.budget) + plugins_.weight(me);
     const Val settings = room_.settings();
     const bool pass_enabled = effective_pass(settings, room_.cfg.bot_rounds);
     ensure_wire(b, me, false);

@@ -89,8 +89,8 @@
   function modelText(b) {
     const m = b.model || {}, f = m.model || {};
     const pct = f.total ? Math.floor((f.bytes / f.total) * 100) : 0;
-    switch (m.state) {
-      case 'ready': return 'bereit';
+    switch (m.state === 'maintenance' ? m.maintenance_model_state : m.state) {
+      case 'ready': return m.state === 'maintenance' ? (m.mode_operation === 'qualification' ? 'Leistungstest läuft' : 'Modell bereit · Wechsel läuft') : 'bereit';
       case 'downloading': return m.detail && f.bytes >= f.total ? m.detail : 'lädt herunter ' + pct + ' %' + (f.eta ? ' · ' + MAG.dur(f.eta * 1000) : '');
       case 'missing': return 'Modell fehlt';
       case 'verifying': return 'wird geprüft' + (f.verified ? ' ' + Math.floor(f.verified * 100) + ' %' : '');
@@ -102,16 +102,17 @@
       case 'stopped': return 'abgeschaltet';
       case 'failed': return 'Start fehlgeschlagen';
       case 'corrupt': return 'Datei beschädigt';
-      default: return 'nicht erreichbar';
+      default: return m.state === 'maintenance' ? 'Modellwechsel läuft' : 'nicht erreichbar';
     }
   }
   const phases = { reading: 'liest', thinking: 'denkt nach', writing: 'schreibt', preparing_tool: 'bereitet Werkzeug vor', tool: 'arbeitet', approval: 'wartet auf dich', login: 'wartet auf deine Anmeldung', paying: 'wartet an der Kasse', warming: 'wärmt auf', resetting: 'leert Kontext' };
   // The exact weights, e.g. "gpt-oss-120b-heretic-v2 MXFP4".
-  const modelName = (b) => (b.model?.file ? b.model.file.replace(/-([A-Za-z0-9_]+)$/, ' $1') : b.model?.label || '');
+  const modelName = (b) => (b.model?.model_mode === 'maya' ? b.model.label : b.model?.file ? b.model.file.replace(/-([A-Za-z0-9_]+)$/, ' $1') : b.model?.label || '');
   const siteLink = (b) => (b.site ? el('a', { href: b.site + '/', target: '_blank', rel: 'noopener', text: b.site.replace(/^https?:\/\//, '') }) : null);
   function chipState(b) {
     const st = b.model?.state;
     if (st === 'stopped') return ['off', 'aus'];
+    if (st === 'maintenance') return ['wait', modelText(b)];
     if (!b.enabled) return ['off paused', 'pausiert'];
     if (st !== 'ready') {
       // The chip stays short; the sheet has the details.
@@ -242,6 +243,8 @@
   // ---- one bot ------------------------------------------------------------
   function botSheet(id) {
     let live = null;
+    // Keep an unsubmitted hardware selection across SSE-driven sheet refreshes.
+    let hardwareDraft = '', hardwareSeen = '', hardwareSending = false, modeSending = false;
     const opened = MAG.sheet(MAG.bot(id)?.name || id, (content, sheet) => {
       const b = MAG.bot(id);
       if (!b) return;
@@ -261,6 +264,13 @@
         add('Zustand', modelText(b) + (!b.enabled && m.state !== 'stopped' ? ' · pausiert, antwortet nicht' : ''));
         if (m.state === 'downloading' && f.total) add('Download', MAG.bytes(f.bytes) + ' von ' + MAG.bytes(f.total) + (f.rate > 1 ? ' · ' + MAG.bytes(f.rate) + '/s' : ''));
         if (m.detail && m.state !== 'downloading') add('Hinweis', m.detail);
+        const modeBusy = !!m.mode_transaction || m.mode_switch?.status === 'switching' || modeSending;
+        if (m.model_mode) {
+          add('Backend', m.model_mode === 'maya' ? 'Maya · GLM-5.3 Full' : 'Qwen · bestehender MAG-Stack');
+          if (m.recovery_required) add('Recovery', 'Unterbrochener Modellwechsel · Qwen bleibt aus');
+          else if (modeBusy) add(m.mode_operation === 'qualification' ? 'Leistungstest' : 'Modellwechsel', modelText(b));
+          else if (m.mode_switch?.status === 'failed') add('Modellwechsel', m.mode_switch.message || 'Fehlgeschlagen');
+        }
         if (m.draft) add('Drafter (MTP)', m.draft.active ? 'aktiv' : m.draft.ok ? 'bereit, aktiv nach Neustart' : 'nicht vorhanden');
         if (m.mmproj && !b.vision) add('Bilder sehen', m.mmproj.ok ? 'bereit, aktiv nach Neustart' : m.mmproj.total ? 'wird geladen ' + Math.floor(((m.mmproj.bytes || 0) / m.mmproj.total) * 100) + ' %' : 'nicht vorhanden');
         else add('Bilder', b.vision ? 'sieht sie selbst' : 'liest ihre Beschreibung');
@@ -287,6 +297,14 @@
           if (goal.error) add('Auftrags-Hinweis', goal.error);
         }
         if (m.gpu) add('Rechner', m.gpu);
+        if (m.hardware_profiles) {
+          const active = m.hardware_profiles[m.hardware_active];
+          const chosen = m.hardware_profiles[m.hardware_profile];
+          add('Hardware aktiv', active && m.state === 'ready' ? active.label : 'nicht bereit');
+          if (m.hardware_active !== m.hardware_profile && chosen)
+            add('Hardware gewählt', chosen.label + ' · noch nicht aktiv');
+          if (m.slot_persistence === false) add('Kontextspeicher', 'im laufenden Modell; kein persistenter llama.cpp-Slot');
+        }
         if (m.numa !== undefined) add('Rechner', 'NUMA ' + m.numa + ' · nur CPU');
         add('VM', b.vm_note === 'creating' ? 'wird erstellt …' : b.vm || 'keine (nur Chat)');
         if (b.vm_note && b.vm_note !== 'creating') add('VM-Fehler', b.vm_note.replace(/^error: /, ''));
@@ -309,6 +327,90 @@
         if (owner()) {
           if (b.busy) acts.append(el('button', { class: 'btn', text: 'Antwort stoppen', onclick: () => call('POST', '/api/stop', { bot: id }) }));
           const model = (action, label, danger) => el('button', { class: 'btn' + (danger ? ' danger' : ''), text: label, onclick: () => call('POST', '/api/bot/' + id + '/model', { action }).then(() => MAG.toast(label + ' angefordert')) });
+          if (m.model_mode) {
+            const toMaya = m.model_mode === 'qwen';
+            const target = toMaya ? 'maya' : 'qwen';
+            const available = !toMaya || m.maya_registered;
+            const modeButton = el('button', { class: 'btn', text: modeBusy ? (m.mode_operation === 'qualification' ? 'Leistungstest läuft …' : 'Modellwechsel läuft …') :
+              toMaya ? 'Zu GLM-5.3 Full wechseln' : 'Zu Qwen zurückwechseln',
+              disabled: modeBusy || !available || m.recovery_required,
+              onclick: async () => {
+                if (!await MAG.confirm('Modell wechseln?', 'Nur dieser Bot wird entladen und neu geladen. Der Start-/Stopp-Zustand bleibt erhalten. Bei einem Fehler wird die vorherige Auswahl wiederhergestellt. Eine laufende Antwort endet.', 'Wechseln', true)) return;
+                modeSending = true;
+                sheet.refresh();
+                try {
+                  await call('POST', '/api/bot/' + id + '/model', { action: 'mode:' + target });
+                  MAG.toast('Modellwechsel angefordert');
+                } catch (_) { modeSending = false; sheet.refresh(); return; }
+                setTimeout(() => { modeSending = false; if (sheet.isConnected) sheet.refresh(); }, 12000);
+              } });
+            acts.append(el('div', { class: 'card', style: 'width:100%; min-width:0' },
+              el('h3', { text: 'Modell-Backend' }),
+              el('p', { class: 'fine', text: available ? 'Vorbereitete Hardwarekonfiguration · Auswahl bleibt nach Neustart erhalten.' :
+                'Maya muss einmalig auf dem Host vorbereitet werden. Ein Leistungsbenchmark ist optional.' }),
+              modeButton));
+            // No competing lifecycle/hardware changes during a transaction.
+            if (modeBusy || m.recovery_required) return;
+          }
+          // Hardware profiles come only from the host supervisor, never free-form
+          // shell/driver options. A single Apply is one restart, not four.
+          const profiles = Object.entries(m.hardware_profiles || {});
+          if (profiles.length) {
+            if (hardwareSeen !== m.hardware_profile || !m.hardware_profiles[hardwareDraft]) {
+              hardwareSeen = m.hardware_profile;
+              hardwareDraft = m.hardware_profiles[hardwareSeen] ? hardwareSeen : profiles[0][0];
+              hardwareSending = false;
+            }
+            const chosen = m.hardware_profiles[hardwareDraft];
+            const key = (p, k) => k === 'devices' ? JSON.stringify(p.devices) : String(p[k]);
+            const labels = {
+              devices: p => p.devices.length + '× MI50 · ' + p.devices.join(', ') + (p.numa_nodes?.length ? ' · NUMA ' + p.numa_nodes.join('+') : ''),
+              host_policy: p => p.host_policy === 'local' ? 'GPU-NUMA lokal' : 'Beide NUMA-Knoten · Interleave',
+              ctx: p => (p.ctx / 1024) + 'K',
+              cpu_lane: p => p.cpu_lane === 'auto' ? 'Auto' : String(p.cpu_lane),
+              mtp: p => p.mtp ? 'Ein' : 'Aus'
+            };
+            const field = (k, title, hint) => {
+              // Only explicit device selection may change physical GPU identity/count.
+              // NUMA, context, lane and MTP choices stay within the exact fixed set.
+              const scoped = k === 'devices' ? profiles : profiles.filter(([, p]) => key(p, 'devices') === key(chosen, 'devices'));
+              const options = new Map();
+              for (const [, p] of scoped) options.set(key(p, k), labels[k](p));
+              const change = value => {
+                const candidates = scoped.filter(([, p]) => key(p, k) === value);
+                const score = p => Object.keys(labels).filter(f => f !== k && key(p, f) === key(chosen, f)).length;
+                candidates.sort((a, b) => score(b[1]) - score(a[1]) || Math.abs(a[1].ctx - chosen.ctx) - Math.abs(b[1].ctx - chosen.ctx));
+                if (candidates.length) hardwareDraft = candidates[0][0];
+                sheet.refresh();
+              };
+              return row(title, hint, select(key(chosen, k), [...options], change, hardwareSending));
+            };
+            const apply = el('button', { class: 'btn', text: hardwareSending ? 'Wechsel angefordert …' : 'Hardware anwenden',
+              disabled: hardwareSending || hardwareDraft === m.hardware_profile,
+              onclick: async () => {
+                const target = hardwareDraft;
+                const p = m.hardware_profiles[target];
+                if (!p || !await MAG.confirm('Hardware wechseln?', p.label + '. Eine laufende Antwort endet. Das Modell wird neu geladen; ein abgeschaltetes Modell bleibt aus.', 'Anwenden', true)) return;
+                hardwareSending = true;
+                sheet.refresh();
+                try {
+                  await call('POST', '/api/bot/' + id + '/model', { action: 'hw:' + target });
+                  MAG.toast('Hardwarewechsel angefordert');
+                } catch (_) { hardwareSending = false; sheet.refresh(); return; }
+                // Desired and active values come from the supervisor, not the
+                // request response. Let the owner retry if it never accepted it.
+                setTimeout(() => { hardwareSending = false; if (sheet.isConnected) sheet.refresh(); }, 12000);
+              } });
+            acts.append(el('div', { class: 'card', style: 'width:100%; min-width:0' },
+              el('h3', { text: 'Hardware' }),
+              field('devices', 'Grafikkarten', 'Feste physische PCIe-Geräte · kein automatischer Wechsel'),
+              field('host_policy', 'CPU / RAM', 'Lokale Bindung nur innerhalb einer NUMA-Insel; sonst Interleave'),
+              field('ctx', 'Kontextfenster', 'Kapazität, nicht aktuell belegte Tokens'),
+              field('cpu_lane', 'CPU-Experten-Threads', 'Auto oder feste Lane-Anzahl; 0 deaktiviert die CPU-Lane'),
+              field('mtp', 'MTP', 'Spekulative Decodierung anfordern; kein Turbo-Routing'),
+              el('p', { class: 'fine', text: chosen.label + ' · Wechsel benötigt einen Modellneustart.' }),
+              apply));
+          }
           // Two ways to take a bot out. Paused: it stops answering, its model
           // stays in memory. Switched off: the model server stops and frees its
           // memory; the weights stay on disk.

@@ -106,6 +106,74 @@ def prompt_tokens(port, source, count):
     return tokens[:count]
 
 
+def clock_snapshot():
+    # Keep both Linux clock domains for validating ROCm trace timestamps.
+    return {"monotonic_ns": time.monotonic_ns(),
+            "monotonic_raw_ns": time.clock_gettime_ns(time.CLOCK_MONOTONIC_RAW),
+            "realtime_ns": time.time_ns()}
+
+
+def profiled_completion(port, request, report, run):
+    # Streaming supplies an independently measured steady-state decode window:
+    # between received token events, not between prompt submission and response.
+    payload = dict(request, stream=True)
+    req = urllib.request.Request(f"http://127.0.0.1:{port}/completion",
+                                 data=json.dumps(payload).encode(),
+                                 headers={"Content-Type": "application/json"})
+    events = []
+    final = None
+    with OPENER.open(req, timeout=3600) as response:
+        for line in response:
+            if not line.startswith(b"data:"):
+                continue
+            data = line[5:].strip()
+            if data == b"[DONE]":
+                break
+            event = json.loads(data)
+            events.append({"clock": clock_snapshot(), "event": event})
+            if event.get("timings"):
+                final = event
+    (report / f"stream-{run}.json").write_text(json.dumps(events, indent=2))
+    require(final is not None, "Streaming response did not contain final timings")
+    return final
+
+
+def descendants(pid):
+    # The GPU guard starts the profiler in a separate process group; walk
+    # children rather than signaling the wrapper (which must flush its trace).
+    todo = [pid]
+    seen = set()
+    while todo:
+        p = todo.pop()
+        if p in seen:
+            continue
+        seen.add(p)
+        try:
+            for task in Path(f"/proc/{p}/task").iterdir():
+                todo.extend(int(x) for x in (task / "children").read_text().split())
+        except (FileNotFoundError, ProcessLookupError, PermissionError):
+            pass
+    return seen - {pid}
+
+
+def finish_profile(process, binary, report):
+    servers = []
+    for pid in descendants(process.pid):
+        try:
+            if Path(f"/proc/{pid}/exe").resolve(strict=True) == binary.resolve():
+                servers.append(pid)
+        except (FileNotFoundError, ProcessLookupError, PermissionError):
+            pass
+    require(len(servers) == 1, f"Expected exactly one profiled server, got {servers}")
+    os.kill(servers[0], signal.SIGTERM)
+    # The wrapper deliberately exits with 77 after a successful profiler
+    # exit, preventing the resident guard from relaunching the server.
+    require(process.wait(timeout=300) == 77, "Profiler/guard did not finish cleanly")
+    trace = report / "profile.json"
+    require(trace.is_file() and trace.stat().st_size > 0, "Profiler produced no GPU trace")
+    print("PROFILE:", trace, flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--gpus", default="0", help="Explicit physical HIP ordinals, e.g. 0 or 0,1,2")
@@ -116,6 +184,7 @@ def main():
     parser.add_argument("--output-tokens", type=int, default=128)
     parser.add_argument("--prompt", type=Path)
     parser.add_argument("--tokens-file", type=Path, help="Reuse exact token IDs from a previous qualification")
+    parser.add_argument("--rocprof", type=Path, help="Explicit path to ROCm 6.3.4 rocprof (isolated trace run)")
     parser.add_argument("--host-experts", action="store_true", help="Disable opportunistic GPU offload of host-weight operations")
     parser.add_argument("--threads", type=int, default=14)
     parser.add_argument("--batch-threads", type=int, default=28)
@@ -124,6 +193,9 @@ def main():
     parser.add_argument("--stop-qwen", action="store_true")
     args = parser.parse_args()
     require(os.geteuid() != 0, "Run as MAG owner, not root")
+    if args.rocprof:
+        require(args.rocprof.is_absolute() and os.access(args.rocprof, os.X_OK), "Executable absolute rocprof path required")
+        require(args.repeat == 1 and args.output_tokens >= 32, "Profile exactly one run with at least 32 generated tokens")
     require(not (args.prompt and args.tokens_file), "Choose prompt or exact token file, not both")
     fixed_tokens = None
     if args.tokens_file:
@@ -172,6 +244,15 @@ def main():
                "--log-verbosity", "4"]
     if args.host_experts:
         command.append("--no-op-offload")
+    if args.rocprof:
+        # Legacy AMD ROCProfiler v1 records real kernel and copy activity,
+        # not just the host duration of HIP calls. Preserve runtime selection.
+        help_text = subprocess.run([str(args.rocprof), "-h"], env=env, text=True,
+                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30).stdout
+        require("--sys-trace" in help_text, "rocprof lacks required system trace support")
+        command = ["bash", "-c", '"$@"; rc=$?; if [ "$rc" -eq 0 ]; then exit 77; fi; exit "$rc"',
+                   "mag-profile", str(args.rocprof), "--sys-trace", "--stats",
+                   "-o", str(report / "profile.csv"), *command]
     # Use the reviewed guard from this checkout: installed releases may predate
     # --resident and misinterpret it as an executable. Both share the same MAG
     # GPU lock and Idol priority lock; do not replace the installed guard.
@@ -218,7 +299,8 @@ def main():
                 request = {"prompt": tokens, "n_predict": args.output_tokens, "temperature": 0,
                            "seed": 42, "cache_prompt": False, "ignore_eos": True, "stream": False}
                 began = time.monotonic()
-                response = call(args.port, "/completion", request, 3600)
+                response = (profiled_completion(args.port, request, report, i+1) if args.rocprof
+                            else call(args.port, "/completion", request, 3600))
                 elapsed = time.monotonic() - began
                 (report / f"response-{i+1}.json").write_text(json.dumps(response, indent=2))
                 t = response["timings"]
@@ -232,6 +314,10 @@ def main():
                 with (report / "measurements.jsonl").open("a") as out:
                     out.write(json.dumps(row) + "\n")
                 print(json.dumps(row), flush=True)
+            if args.rocprof:
+                finish_profile(process, binary, report)
+                print("Profile complete; inspect GPU activities and stream timestamps, no promotion.", flush=True)
+                return
             # Exercise the actual OpenAI-compatible chat path separately, without forcing a long answer.
             chat = call(args.port, "/v1/chat/completions",
                         {"model": "glm53", "messages": [{"role": "user", "content": "Reply with the result of 17 + 25."}],

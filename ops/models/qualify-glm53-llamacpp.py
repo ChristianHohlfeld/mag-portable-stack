@@ -40,10 +40,23 @@ def status():
     return json.loads(subprocess.check_output([MODELD, "status"], text=True))["bots"]["qwen"]
 
 
+def stop_state():
+    # Match the production recovery contract: a durable supervisor stop flag
+    # and a quiescent systemd unit. A killed/timed-out unit may be "failed".
+    # The GUI status may report artifact errors before evaluating the flag.
+    config = json.loads((LIB / "models.json").read_text())
+    flag = Path(config["state_dir"]) / "qwen.stopped"
+    raw = subprocess.check_output(
+        ["systemctl", "show", UNIT, "-p", "ActiveState", "-p", "SubState",
+         "-p", "MainPID", "-p", "ControlPID", "-p", "Result"], text=True)
+    unit = dict(line.split("=", 1) for line in raw.splitlines() if "=" in line)
+    return {**unit, "stop_flag": flag.is_file(), "supervisor": status()}
+
+
 def stopped():
-    state = subprocess.check_output(
-        ["systemctl", "show", UNIT, "-p", "ActiveState", "--value"], text=True).strip()
-    return state == "inactive" and status()["state"] == "stopped"
+    state = stop_state()
+    return (state["stop_flag"] and state.get("ActiveState") in ("inactive", "failed")
+            and state.get("MainPID") == "0" and state.get("ControlPID") == "0")
 
 
 def wait_until(predicate, seconds, message):
@@ -155,7 +168,11 @@ def main():
         require(args.stop_qwen, "Stop Qwen via MAG or explicitly pass --stop-qwen")
         require(not status().get("mode_transaction"), "Backend transaction in progress")
         subprocess.run(["sudo", "-n", str(MODELD), "ctl", "qwen", "stop"], check=True)
-        wait_until(stopped, 330, "Qwen did not stop; refusing to launch")
+        try:
+            wait_until(stopped, 360, "Qwen did not stop; refusing to launch")
+        except RuntimeError:
+            print(json.dumps(stop_state(), indent=2), flush=True)
+            raise
     require(stopped(), "Qwen not stopped")
     process = None
     with (report / "server.log").open("w") as log:

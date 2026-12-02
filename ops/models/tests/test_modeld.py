@@ -518,6 +518,17 @@ esac
             ctl("start")
             active("g1-i-8-m", 100)
             wait(lambda s: s["state"] == "ready" and s["hardware_active"] == "g1-i-8-m")
+            # A deployment may replace the launcher while the live Maya
+            # process and its slot remain untouched. Ready must describe
+            # that process, not require a needless weight reload.
+            current_hash = spec_hash()
+            old_hash = "1" * 64
+            assert old_hash != current_hash
+            (slots / ".spec").write_text(f"{old_hash} draft=1 mmproj=0 runtime=maya-glm53 hw=g1-i-8-m\n")
+            s = wait(lambda s: s["state"] == "ready" and s["restart_pending"])
+            assert s["since"] == 100 and s["spec_hash"] == old_hash
+            assert "restart --no-block mag-model@qwen" not in (root / "calls").read_text()
+            active("g1-i-8-m", 100)
             ctl("hw:g7-i-128-m")
             s = wait(lambda s: s["hardware_profile"] == "g7-i-128-m" and s["state"] != "ready")
             assert s["hardware_active"] == "g1-i-8-m", s

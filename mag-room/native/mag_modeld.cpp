@@ -849,12 +849,17 @@ static void step(Bot &b) {
         status >> gpu_state >> generation;
       }
       const int code = u.active == "active" && (b.gpu_runtime.empty() || generation > 0) ? health(b.port) : 0;
-      if (code == 200 && (b.gpu_variant != "maya-glm53" ||
-                          (!b.active_hardware_profile.empty() && b.active_hardware_profile == b.hardware_profile &&
-                           b.active_spec_hash == b.spec_hash))) {
+      // A software deploy changes the launch hash, not the live engine.
+      // Keep the existing matching Maya process usable; report restart_pending.
+      // During a model transaction require the exact new launch identity.
+      const bool maya_running = b.active_gpu_variant == "maya-glm53" &&
+                                !b.active_hardware_profile.empty() && b.active_hardware_profile == b.hardware_profile &&
+                                !b.active_spec_hash.empty() &&
+                                (b.active_spec_hash == b.spec_hash || !journal_present());
+      if (code == 200 && (b.gpu_variant != "maya-glm53" || maya_running)) {
         if (b.state != "ready") b.ready_since = time(nullptr);
         b.state = "ready";
-        if (maya) b.model.verify = Artifact::OK;
+        if (maya && b.active_spec_hash == b.spec_hash) b.model.verify = Artifact::OK;
         b.ever_ready = true;
         b.process_us = generation;
       } else {

@@ -103,6 +103,17 @@ PAINT_STEP = re.compile(r"MAG-PAINT (\d+)/(\d+)")
 # that finds the card taken waits and says so ("MAG-WAIT"), which counts as
 # getting on: waiting is no standstill.
 GPU_LOCK = os.environ.get("MAG_GPU_LOCK", str(ROOT.parent / "gpu.lock"))
+MODEL_CONFIG = Path(os.environ.get("MAG_MODEL_CONFIG", "/usr/local/lib/mag-models/models.json"))
+# A missing or unreadable configuration must not evict a resident model.
+# Only the two known lightweight llama.cpp backends can be preempted.
+
+def model_preemptible():
+    try:
+        qwen = json.loads(MODEL_CONFIG.read_text())["bots"]["qwen"]
+        return qwen.get("gpu") == "mi50" and qwen.get("gpu_runtime_variant", "upstream") in ("upstream", "gfx906-dev-v2")
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False
+
 GPU_STAGES = ("sample", "shape", "paint", "image", "video")
 GPU_WAIT = "MAG-WAIT"
 jobs = {}
@@ -169,7 +180,11 @@ class Line:
 
     def put_nowait(self, job_id):
         with self.cv:
-            if GPU_LOCK and self.priority is None:
+            preemptible = model_preemptible()
+            if not preemptible and self.priority is not None:
+                self.priority.close()
+                self.priority = None
+            if GPU_LOCK and preemptible and self.priority is None:
                 # Register demand before waking the worker. Keep it through
                 # consecutive jobs, even if the stage has not started yet.
                 try:
@@ -818,17 +833,22 @@ def launch(job_id, key, command):
     if CPUS:
         command = ["taskset", "-c", CPUS] + command
     if key in GPU_STAGES and GPU_LOCK:
-        # The stage owns both locks independently of the worker so either
-        # survives a worker restart. Shared demand always comes before the
-        # exclusive device lock. Waiting messages keep the stall timer alive.
+        # The device lock belongs to the stage across a worker restart.
+        # Demand may only preempt the lightweight model. Re-evaluate the
+        # installed mode while waiting, so an explicit switch back to Qwen
+        # restores priority without restarting or discarding queued work.
+        # This also protects Maya already running under an older GPU guard.
         release = "" if key == "video" else (
             'curl -s -m 120 -X POST ' + H3D_URL + '/sdcpp/v1/models/unload >/dev/null 2>&1 || :; ')
-        command = ["/bin/sh", "-c", 'exec 8>>"$0.idol" 9>>"$0" || exit 1; flock -s 8 || exit 1; w=; '
-                   'until flock -n -E 75 9; do [ "$?" = 75 ] || exit 1; w=1; '
+        command = ["/bin/sh", "-c", 'config=$1; shift; exec 8>>"$0.idol" 9>>"$0" || exit 1; w=; '
+                   'while :; do '
+                   'if jq -e \' .bots.qwen | .gpu == "mi50" and ((.gpu_runtime_variant // "upstream") | . == "upstream" or . == "gfx906-dev-v2") \' "$config" >/dev/null 2>&1; '
+                   'then flock -s 8 || exit 1; else flock -u 8 || exit 1; fi; '
+                   'if flock -n -E 75 9; then break; else [ "$?" = 75 ] || exit 1; fi; w=1; '
                    'echo "' + GPU_WAIT + ' Die Grafikkarte ist belegt"; sleep 0.5; done; '
                    '[ -z "$w" ] || echo "' + GPU_WAIT + '-END"; '
                    + release + 'exec "$@"',
-                   GPU_LOCK] + command
+                   GPU_LOCK, str(MODEL_CONFIG)] + command
     # The stage writes its own pid next to where its exit code will be: a
     # worker that starts while this one is still saying so finds it anyway.
     wrapper = ["/bin/sh", "-c", 'echo $$ > "$0.pid"; "$@"; rc=$?; echo "$rc" > "$0.part"; mv "$0.part" "$0"', str(exit_path)] + command

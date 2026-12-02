@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run one MI50 model below Idol's priority, releasing the device on demand."""
+"""Run one MI50 model under the shared lock; resident models never yield to Idol."""
 import fcntl
 import http.client
 import os
@@ -41,7 +41,7 @@ def unload_h3():
         conn.close()
 
 
-def run(slots, command):
+def run(slots, command, resident=False):
     stopped = False
 
     def stop(_signum, _frame):
@@ -52,11 +52,14 @@ def run(slots, command):
         tmp.write_text(value + "\n")
         tmp.replace(state)
 
+    def yield_requested(priority):
+        return not resident and idol_waiting(priority)
+
     def serve(gpu, priority):
         child = subprocess.Popen(command, start_new_session=True, pass_fds=(gpu.fileno(),))
         try:
             status(f"running {time.monotonic_ns() // 1000}")
-            while not stopped and not idol_waiting(priority):
+            while not stopped and not yield_requested(priority):
                 code = child.poll()
                 if code is not None:
                     return code if code > 0 else 1
@@ -89,9 +92,9 @@ def run(slots, command):
     status("waiting")
     with open(lock, "rb") as gpu, open(lock + ".idol", "rb") as priority:
         while not stopped:
-            if not idol_waiting(priority) and try_lock(gpu, fcntl.LOCK_EX):
+            if not yield_requested(priority) and try_lock(gpu, fcntl.LOCK_EX):
                 try:
-                    if not stopped and not idol_waiting(priority) and unload_h3() and not stopped and not idol_waiting(priority):
+                    if not stopped and not yield_requested(priority) and unload_h3() and not stopped and not yield_requested(priority):
                         code = serve(gpu, priority)
                         if code:
                             return code
@@ -102,4 +105,5 @@ def run(slots, command):
 
 
 if __name__ == "__main__":
-    sys.exit(run(sys.argv[1], sys.argv[2:]))
+    resident = len(sys.argv) > 2 and sys.argv[2] == "--resident"
+    sys.exit(run(sys.argv[1], sys.argv[3:] if resident else sys.argv[2:], resident))

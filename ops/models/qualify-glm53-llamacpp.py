@@ -205,7 +205,7 @@ class DecodePerf:
 
     def show(self):
         print("DECODE PERF:", self.report, flush=True)
-        for name in ("decode-perf-window.json", "decode.cpu.csv", "decode.imc.csv",
+        for name in ("decode-perf-window.json", "decode.cpu.csv", "idle.imc.csv", "decode.imc.csv",
                      "decode.cpu-report.txt", "cpu-samples.log", "cpu-counters.log", "imc.log"):
             p = self.report / name
             if p.is_file():
@@ -213,6 +213,30 @@ class DecodePerf:
                 print("\n".join(p.read_text(errors="replace").splitlines()[:55]), flush=True)
         if not self.events:
             print("No exported IMC CAS counter aliases; DDR bandwidth not measured.", flush=True)
+        for file in ("idle.imc.csv", "decode.imc.csv"):
+            p = self.report / file
+            if not p.is_file():
+                continue
+            seconds = 2 if file.startswith("idle") else (self.end - self.start) / 1e9
+            totals = {}
+            for line in p.read_text(errors="replace").splitlines():
+                fields = line.split(",")
+                for i, field in enumerate(fields):
+                    if not re.fullmatch(r"uncore_imc_\d+/cas_count_(read|write)/", field):
+                        continue
+                    # perf CSV: socket, num_cpus, value, unit, event, runtime, running%.
+                    try:
+                        count = float(fields[i-2])
+                        running = float(fields[i+2])
+                    except (ValueError, IndexError):
+                        print("Unavailable IMC event:", line, flush=True)
+                        continue
+                    if running < 95:
+                        print("IMC counter multiplexing warning:", line, flush=True)
+                    key = (fields[0], "read" if "read" in field else "write")
+                    totals[key] = totals.get(key, 0) + count
+            for (socket, direction), count in sorted(totals.items()):
+                print(f"{file} {socket} DDR {direction}: {count*64/seconds/1e9:.2f} GB/s (system-wide, approximate window)", flush=True)
 
 
 def profiled_completion(port, request, report, run, read_trace_clock, decode_perf=None):

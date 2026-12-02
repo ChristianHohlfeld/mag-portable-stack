@@ -115,6 +115,8 @@ def main():
     parser.add_argument("--prompt-tokens", type=int, default=9323)
     parser.add_argument("--output-tokens", type=int, default=128)
     parser.add_argument("--prompt", type=Path)
+    parser.add_argument("--tokens-file", type=Path, help="Reuse exact token IDs from a previous qualification")
+    parser.add_argument("--host-experts", action="store_true", help="Disable opportunistic GPU offload of host-weight operations")
     parser.add_argument("--threads", type=int, default=14)
     parser.add_argument("--batch-threads", type=int, default=28)
     parser.add_argument("--batch", type=int, default=512)
@@ -122,6 +124,12 @@ def main():
     parser.add_argument("--stop-qwen", action="store_true")
     args = parser.parse_args()
     require(os.geteuid() != 0, "Run as MAG owner, not root")
+    require(not (args.prompt and args.tokens_file), "Choose prompt or exact token file, not both")
+    fixed_tokens = None
+    if args.tokens_file:
+        fixed_tokens = json.loads(args.tokens_file.read_text())
+        require(isinstance(fixed_tokens, list) and len(fixed_tokens) == args.prompt_tokens
+                and all(type(t) is int and t >= 0 for t in fixed_tokens), "Invalid exact token file")
     require(re.fullmatch(r"\d+(,\d+){0,3}", args.gpus), "Invalid GPU list")
     devices = args.gpus.split(",")
     require(len(set(map(int, devices))) == len(devices), "Duplicate GPU ordinals")
@@ -145,16 +153,25 @@ def main():
     report.mkdir(parents=True, mode=0o700)
     slots = report / "guard"
     slots.mkdir(mode=0o700)
-    env = {k: v for k, v in os.environ.items() if not k.startswith(("LLAMA_ARG_", "GGML_", "HIP_", "HSA_", "ROCR_", "CUDA_"))}
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("LLAMA_ARG_", "GGML_", "HIP_", "HSA_", "ROCR_", "CUDA_")) and k != "GPU_DEVICE_ORDINAL"}
     env.update(HIP_VISIBLE_DEVICES=args.gpus, HSA_XNACK="0")
     device_names = ",".join(f"ROCm{i}" for i in range(len(devices)))
+    # Reject invisible GPUs before stopping production or loading weights.
+    listing = subprocess.run([str(binary), "--list-devices"], env=env, text=True,
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=True, timeout=30).stdout
+    (report / "devices.log").write_text(listing)
+    require(all(re.search(r"(?m)^\s*" + re.escape(d) + r":", listing) for d in device_names.split(",")),
+            "Requested GPUs not visible to runtime:\n" + listing)
     command = [str(binary), "--model", str(model), "--alias", "glm53", "--host", "127.0.0.1",
                "--port", str(args.port), "--ctx-size", str(args.ctx), "--parallel", "1",
                "--threads", str(args.threads), "--threads-batch", str(args.batch_threads),
                "--device", device_names, "--split-mode", "layer", "--fit", "on",
                "--fit-target", "2048", "--fit-ctx", str(args.ctx), "--load-mode", "mmap",
                "--lazy-mode", "off", "--batch-size", str(args.batch), "--ubatch-size", str(args.batch),
-               "--jinja", "--reasoning-format", "auto", "--no-ui", "--cache-ram", "0"]
+               "--jinja", "--reasoning-format", "auto", "--no-ui", "--cache-ram", "0",
+               "--log-verbosity", "4"]
+    if args.host_experts:
+        command.append("--no-op-offload")
     # Use the reviewed guard from this checkout: installed releases may predate
     # --resident and misinterpret it as an executable. Both share the same MAG
     # GPU lock and Idol priority lock; do not replace the installed guard.
@@ -194,7 +211,7 @@ def main():
             wait_until(ready, 1800, "Runtime did not become ready")
             load_s = time.monotonic() - start
             print(f"READY after {load_s:.1f} s (includes guard acquisition and load)", flush=True)
-            tokens = prompt_tokens(args.port, args.prompt, args.prompt_tokens)
+            tokens = fixed_tokens if fixed_tokens is not None else prompt_tokens(args.port, args.prompt, args.prompt_tokens)
             (report / "prompt-tokens.json").write_text(json.dumps(tokens))
             for i in range(args.repeat):
                 require(stopped(), "Production Qwen restarted; aborting")
@@ -207,7 +224,8 @@ def main():
                 t = response["timings"]
                 require(t["prompt_n"] >= args.prompt_tokens - 1 and t["predicted_n"] == args.output_tokens,
                         "Insufficient cold prompt or output tokens; inspect response")
-                row = {"run": i+1, "gpus": args.gpus, "load_s": load_s, "wall_s": elapsed,
+                row = {"run": i+1, "gpus": args.gpus, "host_experts": args.host_experts,
+                       "load_s": load_s, "wall_s": elapsed,
                        "prompt_n": t["prompt_n"], "prefill_tps": t["prompt_per_second"],
                        "output_n": t["predicted_n"], "decode_tps": t["predicted_per_second"],
                        "target_25_tps": t["predicted_per_second"] >= 25}

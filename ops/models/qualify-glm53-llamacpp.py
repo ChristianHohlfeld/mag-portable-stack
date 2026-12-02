@@ -358,11 +358,17 @@ def main():
     parser.add_argument("--rocprof", type=Path, help="Explicit path to ROCm 6.3.4 rocprof (isolated trace run)")
     parser.add_argument("--host-experts", action="store_true", help="Disable opportunistic GPU offload of host-weight operations")
     parser.add_argument("--threads", type=int, default=14)
-    parser.add_argument("--batch-threads", type=int, default=28)
+    parser.add_argument("--batch-threads", type=int,
+                        help="Default: --threads with MTP, else 28. With MTP the verify batch and the draft alternate;"
+                             " different OpenMP team sizes rebuild the team per graph (1.4 instead of 3.9 t/s)")
+    parser.add_argument("--mtp", type=int, default=1, metavar="N",
+                        help="Draft N tokens per step with GLM-5.3's own MTP layer (0 = off)")
     parser.add_argument("--batch", type=int, default=512)
     parser.add_argument("--repeat", type=int, default=2)
     parser.add_argument("--stop-qwen", action="store_true")
     args = parser.parse_args()
+    if args.batch_threads is None:
+        args.batch_threads = args.threads if args.mtp > 0 else 28
     require(os.geteuid() != 0, "Run as MAG owner, not root")
     require(not args.profile_cpu or args.rocprof or args.decode_perf, "CPU graph trace requires streaming profile")
     if args.decode_perf:
@@ -386,7 +392,7 @@ def main():
     require(1 <= args.prompt_tokens < args.ctx and 1 <= args.output_tokens
             and args.prompt_tokens + args.output_tokens + 1 <= args.ctx, "Invalid context")
     require(1 <= args.repeat <= 5 and 1 <= args.batch <= 8192
-            and args.threads > 0 and args.batch_threads > 0, "Invalid benchmark parameters")
+            and args.threads > 0 and args.batch_threads > 0 and 0 <= args.mtp <= 4, "Invalid benchmark parameters")
 
     config = json.loads((LIB / "models.json").read_text())
     runtime = config["runtime"]
@@ -421,6 +427,9 @@ def main():
                "--log-verbosity", "4"]
     if args.host_experts:
         command.append("--no-op-offload")
+    if args.mtp:
+        # The nextn layer (blk.78) drafts; the full model verifies every token, so output is unchanged.
+        command += ["--spec-type", "draft-mtp", "--spec-draft-n-max", str(args.mtp)]
     if args.rocprof:
         # Legacy AMD ROCProfiler v1 records real kernel and copy activity,
         # not just the host duration of HIP calls. Preserve runtime selection.
@@ -500,6 +509,8 @@ def main():
                        "cpu_mask": cpus, "load_s": load_s, "wall_s": elapsed,
                        "prompt_n": t["prompt_n"], "prefill_tps": t["prompt_per_second"],
                        "output_n": t["predicted_n"], "decode_tps": t["predicted_per_second"],
+                       "mtp": args.mtp, "batch_threads": args.batch_threads,
+                       "draft_n": t.get("draft_n", 0), "draft_accepted": t.get("draft_n_accepted", 0),
                        "target_25_tps": t["predicted_per_second"] >= 25}
                 with (report / "measurements.jsonl").open("a") as out:
                     out.write(json.dumps(row) + "\n")

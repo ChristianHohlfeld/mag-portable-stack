@@ -258,6 +258,15 @@ def profiles(bdfs, nodes=None):
                                        "numa_nodes": selected_nodes,
                                        "room_ctx": ctx - min(8192, ctx // 4), "mtp": mtp, "cpu_lane": lane,
                                        "label": f"{len(devices)}× MI50 · {','.join(str(i+1) for i in range(len(bdfs)) if mask & (1<<i))} · {policy} · {ctx//1024}K · CPU {lane} · MTP {'on' if mtp else 'off'}"}
+                    # Native llama.cpp (pinned HIP runtime) on the same shards: dense weights
+                    # on the card, the routed experts it cannot hold on the CPU. Qualified for
+                    # one card, interleaved RAM and 32K (bottleneck report 2026-12-02).
+                    if len(devices) == 1 and policy == "interleave" and ctx == 32768:
+                        result[f"{base}-ll"] = {
+                            "devices": devices, "host_policy": policy, "ctx": ctx, "numa_nodes": selected_nodes,
+                            "room_ctx": ctx - min(8192, ctx // 4), "mtp": mtp, "cpu_lane": "auto",
+                            "engine": "llamacpp", "threads": 14,
+                            "label": f"1× MI50 · llama.cpp nativ · {ctx//1024}K · 14 Threads · MTP {'on' if mtp else 'off'}"}
     return result
 
 
@@ -553,6 +562,8 @@ def launch(a):
     require(all(b in mapping for b in p["devices"]), "HIP inventory does not match configured BDFs")
     required_ram = capacity_check(p["devices"], p["ctx"], idle=True, quant=cfg.get("quant", "iq2"))
     prefix, headroom = hardware_command(p, spec, active_nodes, required_ram)
+    if p.get("engine") == "llamacpp":
+        launch_llamacpp(a, conf, spec, p, selected, prefix, pack.parent / names[0], mapping[p["devices"][0]])
     env["MAYA_GLM_P2P"] = validated_peer_mode(runtime, p["devices"], env, transfer)
     # The separate dual-link prefill optimization also uses direct peers.
     # Do not let it bypass the chosen transfer policy or the validated path.
@@ -601,6 +612,53 @@ def launch(a):
     print("Maya profile:", selected, "NUMA", active_nodes, "HIP", server["gpu"],
           "transfer:", transfer, "validated P2P requested:", env["MAYA_GLM_P2P"], flush=True)
     os.execvpe(cmd[0], cmd, env)
+
+
+def llamacpp_command(conf, spec, p, model, bot):
+    rt = conf["runtime"]
+    require(re.fullmatch("[a-f0-9]{40}", rt["rev"]), "Invalid llama.cpp runtime revision")
+    binary = Path(rt["dir"]) / rt["rev"] / "hip-gfx906/bin/llama-server"
+    require(os.access(binary, os.X_OK) and (binary.parent / "source-commit").read_text().strip() == rt["rev"],
+            "Pinned HIP llama.cpp runtime missing; build with ops/models/build-runtime.sh hip")
+    threads = int(p["threads"])
+    require(1 <= threads <= 56, "Invalid thread count")
+    # The verify batch (2 tokens) and the MTP draft alternate; one OpenMP team size
+    # for both avoids rebuilding the team per graph (1.4 instead of 3.9 t/s).
+    batch_threads = threads if p["mtp"] else 2 * threads
+    cmd = [str(binary), "--model", str(model), "--alias", bot, "--host", "127.0.0.1",
+           "--port", str(spec["port"]), "--ctx-size", str(p["ctx"]), "--parallel", "1",
+           "--threads", str(threads), "--threads-batch", str(batch_threads),
+           "--device", "ROCm0", "--split-mode", "layer", "--fit", "on", "--fit-target", "2048",
+           "--fit-ctx", str(p["ctx"]), "--load-mode", "mmap", "--lazy-mode", "off",
+           "--batch-size", "512", "--ubatch-size", "512", "--jinja", "--reasoning-format", "auto",
+           "--no-ui", "--slots", "--cache-ram", "0", "--ctx-checkpoints", "0", "--cache-reuse", "256",
+           # Host experts stay on the CPU also for prompt batches: copying them over PCIe
+           # per batch is slower than the AVX2 kernels (11.4 vs 10.0 t/s prefill).
+           "--no-op-offload"]
+    if p["mtp"]:
+        cmd += ["--spec-type", "draft-mtp", "--spec-draft-n-max", "1"]
+    return cmd
+
+
+def launch_llamacpp(a, conf, spec, p, selected, prefix, model, hip_index):
+    cmd = llamacpp_command(conf, spec, p, model, a.bot)
+    env = clean_env()
+    env.update({"HIP_VISIBLE_DEVICES": str(hip_index), "HSA_XNACK": "0"})
+    slots = Path(conf["state_dir"]) / "slots" / a.bot
+    hash_ = subprocess.check_output([str(a.config.parent / "mag-modeld"), "--config",
+                                      str(a.config), "spec-hash", a.bot], text=True).strip()
+    again = subprocess.check_output([str(a.config.parent / "mag-modeld"), "--config",
+                                     str(a.config), "hardware-profile", a.bot], text=True).strip()
+    require(again == selected, "Profile changed during startup; retry via supervisor")
+    error_file = slots / ".maya-error"
+    if error_file.exists():
+        error_file.unlink()
+    spec_temp = slots / ".spec.maya-next"
+    spec_temp.write_text(f"{hash_} draft={int(p['mtp'])} mmproj=0 runtime=maya-glm53 hw={selected}\n")
+    os.replace(spec_temp, slots / ".spec")
+    print("llama.cpp profile:", selected, "HIP", hip_index, " ".join(cmd[1:]), flush=True)
+    full = prefix + cmd
+    os.execvpe(full[0], full, env)
 
 
 # Selected pinned upstream microchecks; success requires the explicit marker,

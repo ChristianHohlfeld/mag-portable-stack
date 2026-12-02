@@ -155,10 +155,13 @@ def main():
                "--fit-target", "2048", "--fit-ctx", str(args.ctx), "--load-mode", "mmap",
                "--lazy-mode", "off", "--batch-size", str(args.batch), "--ubatch-size", str(args.batch),
                "--jinja", "--reasoning-format", "auto", "--no-ui", "--cache-ram", "0"]
-    # Preserve the production allocator/guard. No other GPU process is launched by this script.
+    # Use the reviewed guard from this checkout: installed releases may predate
+    # --resident and misinterpret it as an executable. Both share the same MAG
+    # GPU lock and Idol priority lock; do not replace the installed guard.
+    guard_path = ROOT / "ops/models/gpu-guard.py"
+    require(guard_path.is_file(), "Checkout GPU guard missing")
     guard = ["numactl", "--physcpubind=" + cpus, "--interleave=all", "python3", "-I",
-             str(LIB / "gpu-guard.py"), str(slots), "--resident", *command]
-    require((LIB / "gpu-guard.py").is_file(), "Installed GPU guard missing")
+             str(guard_path), str(slots), "--resident", *command]
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", args.port))
     (report / "launch.json").write_text(json.dumps({"runtime": rev, "command": command, "gpus": devices,
@@ -178,9 +181,12 @@ def main():
     with (report / "server.log").open("w") as log:
         try:
             start = time.monotonic()
+            print(f"Launching guarded HIP server; log: {report / 'server.log'}", flush=True)
             process = subprocess.Popen(guard, env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
             def ready():
-                require(process.poll() is None, "GPU guard/server exited; inspect server.log")
+                if process.poll() is not None:
+                    print((report / "server.log").read_text(errors="replace")[-8000:], flush=True)
+                    raise RuntimeError(f"GPU guard/server exited ({process.returncode}); see server.log")
                 try:
                     return call(args.port, "/health", timeout=2).get("status") == "ok"
                 except (OSError, ValueError):

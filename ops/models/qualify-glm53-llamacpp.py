@@ -181,7 +181,8 @@ class DecodePerf:
                              "-o", str(self.report / "decode.imc.csv")]))
         for name, command in commands:
             with (self.report / (name + ".log")).open("w") as log:
-                p = subprocess.Popen(["sudo", "-n", *command], stdout=log, stderr=subprocess.STDOUT)
+                # perf prints decimal commas under a German locale, which breaks its CSV.
+                p = subprocess.Popen(["sudo", "-n", "env", "LC_ALL=C", *command], stdout=log, stderr=subprocess.STDOUT)
             self.processes.append(p)
 
     def stop(self, count=None):
@@ -227,6 +228,8 @@ class DecodePerf:
                     # perf CSV: socket, num_cpus, value, unit, event, runtime, running%.
                     try:
                         count = float(fields[i-2])
+                        # perf applies the event scale (64 bytes per CAS) and reports MiB.
+                        count = count * 2**20 if fields[i-1] == "MiB" else count * 64
                         running = float(fields[i+2])
                     except (ValueError, IndexError):
                         print("Unavailable IMC event:", line, flush=True)
@@ -236,7 +239,7 @@ class DecodePerf:
                     key = (fields[0], "read" if "read" in field else "write")
                     totals[key] = totals.get(key, 0) + count
             for (socket, direction), count in sorted(totals.items()):
-                print(f"{file} {socket} DDR {direction}: {count*64/seconds/1e9:.2f} GB/s (system-wide, approximate window)", flush=True)
+                print(f"{file} {socket} DDR {direction}: {count/seconds/1e9:.2f} GB/s (system-wide, approximate window)", flush=True)
 
 
 def profiled_completion(port, request, report, run, read_trace_clock, decode_perf=None):
@@ -435,6 +438,8 @@ def main():
     guard = ["numactl", "--physcpubind=" + cpus, "--interleave=all", "python3", "-I",
              str(guard_path), str(slots), "--resident", *command]
     with socket.socket() as sock:
+        # Like llama-server itself: TIME_WAIT sockets of a previous run do not block the port.
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         sock.bind(("127.0.0.1", args.port))
     (report / "launch.json").write_text(json.dumps({"runtime": rev, "command": command, "gpus": devices,
                                                   "source": subprocess.check_output(["git", "-C", ROOT, "rev-parse", "HEAD"], text=True).strip()}, indent=2))
@@ -474,7 +479,7 @@ def main():
                 decode_perf = DecodePerf(server_pid(process, binary), report)
                 if decode_perf.events:
                     # Observe other workloads before the request, without modifying them.
-                    subprocess.run(["sudo", "-n", "perf", "stat", "-a", "--per-socket", "-x", ",",
+                    subprocess.run(["sudo", "-n", "env", "LC_ALL=C", "perf", "stat", "-a", "--per-socket", "-x", ",",
                                     "--no-big-num", "-e", ",".join(decode_perf.events), "-o",
                                     str(report / "idle.imc.csv"), "--", "sleep", "2"], check=False)
             tokens = fixed_tokens if fixed_tokens is not None else prompt_tokens(args.port, args.prompt, args.prompt_tokens)

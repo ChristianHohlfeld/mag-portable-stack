@@ -108,13 +108,17 @@ def prompt_tokens(port, source, count):
 
 
 def trace_clock():
+    hsa = ctypes.CDLL("libhsa-runtime64.so.1")
+    hsa.hsa_init.argtypes = []
+    hsa.hsa_init.restype = ctypes.c_int
+    require(hsa.hsa_init() == 0, "HSA clock initialization failed")
     lib = ctypes.CDLL("libroctracer64.so.4")
     get = lib.roctracer_get_timestamp
     get.argtypes = [ctypes.POINTER(ctypes.c_uint64)]
     get.restype = ctypes.c_int
     def read():
         timestamp = ctypes.c_uint64()
-        require(get(ctypes.byref(timestamp)) == 0, "ROCTracer timestamp failed")
+        require(get(ctypes.byref(timestamp)) == 0 and timestamp.value > 0, "ROCTracer timestamp failed")
         return timestamp.value
     read()
     return read
@@ -122,7 +126,7 @@ def trace_clock():
 
 def clock_snapshot(read_trace_clock):
     before = time.monotonic_ns()
-    trace_ns = read_trace_clock()
+    trace_ns = read_trace_clock() if read_trace_clock else None
     after = time.monotonic_ns()
     return {"monotonic_ns": (before + after) // 2,
             "trace_ns": trace_ns, "clock_uncertainty_ns": (after - before) // 2,
@@ -130,7 +134,88 @@ def clock_snapshot(read_trace_clock):
             "realtime_ns": time.time_ns()}
 
 
-def profiled_completion(port, request, report, run, read_trace_clock):
+def imc_events():
+    events = []
+    for pmu in sorted(Path("/sys/bus/event_source/devices").glob("uncore_imc_*")):
+        for name in ("cas_count_read", "cas_count_write"):
+            if (pmu / "events" / name).is_file():
+                events.append(f"{pmu.name}/{name}/")
+    return events
+
+
+def stop_perf(p):
+    if p.poll() is None:
+        subprocess.run(["sudo", "-n", "kill", "-INT", str(p.pid)], check=False)
+    try:
+        p.wait(timeout=20)
+    except subprocess.TimeoutExpired:
+        subprocess.run(["sudo", "-n", "kill", "-TERM", str(p.pid)], check=False)
+        p.wait(timeout=10)
+
+
+class DecodePerf:
+    def __init__(self, pid, report):
+        self.pid = pid
+        self.report = report
+        self.events = imc_events()
+        self.processes = []
+        self.start = None
+        self.end = None
+        self.first = None
+        self.last = None
+        self.finished = False
+
+    def begin(self, count):
+        self.first = count
+        self.start = time.monotonic_ns()
+        commands = [
+            ("cpu-samples", ["perf", "record", "-e", "cycles", "-F", "99",
+                              "-p", str(self.pid), "-o", str(self.report / "decode.perf.data")]),
+            ("cpu-counters", ["perf", "stat", "-x", ",", "--no-big-num",
+                              "-e", "task-clock,cycles,instructions,cache-misses,context-switches,cpu-migrations",
+                              "-p", str(self.pid), "-o", str(self.report / "decode.cpu.csv")]),
+        ]
+        if self.events:
+            commands.append(("imc", ["perf", "stat", "-a", "--per-socket", "-x", ",",
+                             "--no-big-num", "-e", ",".join(self.events),
+                             "-o", str(self.report / "decode.imc.csv")]))
+        for name, command in commands:
+            with (self.report / (name + ".log")).open("w") as log:
+                p = subprocess.Popen(["sudo", "-n", *command], stdout=log, stderr=subprocess.STDOUT)
+            self.processes.append(p)
+
+    def stop(self, count=None):
+        if self.finished or self.start is None:
+            return
+        self.end = time.monotonic_ns()
+        self.last = count
+        for p in self.processes:
+            stop_perf(p)
+        self.finished = True
+        (self.report / "decode-perf-window.json").write_text(json.dumps({
+            "start_ns": self.start, "end_ns": self.end, "first_token": self.first,
+            "last_token": self.last, "imc_events": self.events,
+            "note": "IMC is system-wide, not attributable solely to llama-server; process CPU counters are PID-scoped. Attach/detach adds small boundary uncertainty."
+        }, indent=2))
+        if (self.report / "decode.perf.data").is_file():
+            with (self.report / "decode.cpu-report.txt").open("w") as out:
+                subprocess.run(["sudo", "-n", "perf", "report", "--stdio", "--no-children",
+                                "--percent-limit", "1", "-i", str(self.report / "decode.perf.data")],
+                               stdout=out, stderr=subprocess.STDOUT, check=False)
+
+    def show(self):
+        print("DECODE PERF:", self.report, flush=True)
+        for name in ("decode-perf-window.json", "decode.cpu.csv", "decode.imc.csv",
+                     "decode.cpu-report.txt", "cpu-samples.log", "cpu-counters.log", "imc.log"):
+            p = self.report / name
+            if p.is_file():
+                print(f"--- {name} ---", flush=True)
+                print("\n".join(p.read_text(errors="replace").splitlines()[:55]), flush=True)
+        if not self.events:
+            print("No exported IMC CAS counter aliases; DDR bandwidth not measured.", flush=True)
+
+
+def profiled_completion(port, request, report, run, read_trace_clock, decode_perf=None):
     # Streaming supplies an independently measured steady-state decode window:
     # between received token events, not between prompt submission and response.
     payload = dict(request, stream=True)
@@ -148,6 +233,12 @@ def profiled_completion(port, request, report, run, read_trace_clock):
                 break
             event = json.loads(data)
             events.append({"clock": clock_snapshot(read_trace_clock), "event": event})
+            count = event.get("tokens_predicted")
+            if decode_perf and isinstance(count, int) and not event.get("stop"):
+                if count >= 8 and decode_perf.start is None:
+                    decode_perf.begin(count)
+                if count >= request["n_predict"] - 8:
+                    decode_perf.stop(count)
             if event.get("timings"):
                 final = event
     (report / f"stream-{run}.json").write_text(json.dumps(events, indent=2))
@@ -235,6 +326,7 @@ def main():
     parser.add_argument("--output-tokens", type=int, default=128)
     parser.add_argument("--prompt", type=Path)
     parser.add_argument("--tokens-file", type=Path, help="Reuse exact token IDs from a previous qualification")
+    parser.add_argument("--decode-perf", action="store_true", help="Measure real decode via perf and system-wide IMC counters")
     parser.add_argument("--profile-cpu", action="store_true", help="Trace synchronous CPU graphs using bpftrace (requires sudo -n)")
     parser.add_argument("--rocprof", type=Path, help="Explicit path to ROCm 6.3.4 rocprof (isolated trace run)")
     parser.add_argument("--host-experts", action="store_true", help="Disable opportunistic GPU offload of host-weight operations")
@@ -245,7 +337,10 @@ def main():
     parser.add_argument("--stop-qwen", action="store_true")
     args = parser.parse_args()
     require(os.geteuid() != 0, "Run as MAG owner, not root")
-    require(not args.profile_cpu or args.rocprof, "CPU trace requires --rocprof")
+    require(not args.profile_cpu or args.rocprof or args.decode_perf, "CPU graph trace requires streaming profile")
+    if args.decode_perf:
+        require(args.repeat == 1 and args.output_tokens >= 32, "Profile one run with >=32 output tokens")
+        subprocess.run(["sudo", "-n", "perf", "--version"], check=True)
     read_trace_clock = None
     if args.rocprof:
         require(args.rocprof.is_absolute() and os.access(args.rocprof, os.X_OK), "Executable absolute rocprof path required")
@@ -332,6 +427,7 @@ def main():
     require(stopped(), "Qwen not stopped")
     process = None
     cpu_trace = None
+    decode_perf = None
     with (report / "server.log").open("w") as log:
         try:
             start = time.monotonic()
@@ -350,6 +446,13 @@ def main():
             print(f"READY after {load_s:.1f} s (includes guard acquisition and load)", flush=True)
             if args.profile_cpu:
                 cpu_trace = start_cpu_trace(server_pid(process, binary), binary, report)
+            if args.decode_perf:
+                decode_perf = DecodePerf(server_pid(process, binary), report)
+                if decode_perf.events:
+                    # Observe other workloads before the request, without modifying them.
+                    subprocess.run(["sudo", "-n", "perf", "stat", "-a", "--per-socket", "-x", ",",
+                                    "--no-big-num", "-e", ",".join(decode_perf.events), "-o",
+                                    str(report / "idle.imc.csv"), "--", "sleep", "2"], check=False)
             tokens = fixed_tokens if fixed_tokens is not None else prompt_tokens(args.port, args.prompt, args.prompt_tokens)
             (report / "prompt-tokens.json").write_text(json.dumps(tokens))
             for i in range(args.repeat):
@@ -357,21 +460,25 @@ def main():
                 request = {"prompt": tokens, "n_predict": args.output_tokens, "temperature": 0,
                            "seed": 42, "cache_prompt": False, "ignore_eos": True, "stream": False}
                 began = time.monotonic()
-                response = (profiled_completion(args.port, request, report, i+1, read_trace_clock) if args.rocprof
+                response = (profiled_completion(args.port, request, report, i+1, read_trace_clock, decode_perf) if (args.rocprof or args.decode_perf)
                             else call(args.port, "/completion", request, 3600))
                 elapsed = time.monotonic() - began
                 (report / f"response-{i+1}.json").write_text(json.dumps(response, indent=2))
                 t = response["timings"]
                 require(t["prompt_n"] >= args.prompt_tokens - 1 and t["predicted_n"] == args.output_tokens,
                         "Insufficient cold prompt or output tokens; inspect response")
-                row = {"run": i+1, "gpus": args.gpus, "host_experts": args.host_experts,
-                       "load_s": load_s, "wall_s": elapsed,
+                row = {"run": i+1, "gpus": args.gpus, "host_experts": args.host_experts, "threads": args.threads,
+                       "cpu_mask": cpus, "load_s": load_s, "wall_s": elapsed,
                        "prompt_n": t["prompt_n"], "prefill_tps": t["prompt_per_second"],
                        "output_n": t["predicted_n"], "decode_tps": t["predicted_per_second"],
                        "target_25_tps": t["predicted_per_second"] >= 25}
                 with (report / "measurements.jsonl").open("a") as out:
                     out.write(json.dumps(row) + "\n")
                 print(json.dumps(row), flush=True)
+            if decode_perf:
+                decode_perf.show()
+                if not args.rocprof:
+                    return
             if args.rocprof:
                 finish_profile(process, binary, report)
                 if cpu_trace is not None:
@@ -387,6 +494,8 @@ def main():
             require(bool(chat.get("choices")), "Chat endpoint returned no choices")
             print("Benchmark complete. Review evidence; no automatic production promotion.", flush=True)
         finally:
+            if decode_perf is not None:
+                decode_perf.stop()
             if process is not None and process.poll() is None:
                 # The MAG guard owns and reaps its child process and releases the GPU lock.
                 os.killpg(process.pid, signal.SIGTERM)

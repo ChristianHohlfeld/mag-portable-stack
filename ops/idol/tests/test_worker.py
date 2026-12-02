@@ -118,8 +118,12 @@ def main():
     (tmp / "rocm-6.3.4/current").mkdir(parents=True)
     for path in (gpu, priority, tmp / ".complete"):
         path.touch()
+    model_config = tmp / "models.json"
+    def select_model(variant):
+        model_config.write_text(json.dumps({"bots": {"qwen": {"gpu": "mi50", "gpu_runtime_variant": variant}}}))
+    select_model("upstream")
     env.update(MAG_GPU_LOCK=str(gpu), MAG_H3_CLI=str(stage), MAG_IDOL_BASE=str(tmp),
-               MAG_H3_WEIGHTS=str(tmp))
+               MAG_H3_WEIGHTS=str(tmp), MAG_MODEL_CONFIG=str(model_config))
     worker, wlog = [None], [None]
 
     def call(method, path, body=None):
@@ -280,6 +284,44 @@ time.sleep(60)
         model.terminate()
         assert model.wait(timeout=10) == 0 and not alive(after)
         assert str(after) in stopped.read_text().splitlines()
+        # A previously started guard cannot be hot-patched. The worker must
+        # queue without declaring priority while Maya is selected, even after
+        # a worker restart, so an existing model is never evicted on deploy.
+        select_model("maya-glm53")
+        model = subprocess.Popen([sys.executable, "-I", str(guard), str(tmp), sys.executable, "-c", command, str(pid_file), str(stopped)],
+                                 env=dict(env, MAG_H3D_PORT=str(h3d.server_port)))
+        resident_pid = wait_model(after)
+        resident_generation = (tmp / ".gpu").read_text()
+        code, queued = call("POST", "/api/idol/images", json.dumps({"prompt": "resident", "width": 768, "height": 512}).encode())
+        assert code == 202, queued
+        log = root / queued["id"] / "image.log"
+        wait(queued["id"], lambda _: log.exists() and "MAG-WAIT" in log.read_text(), "GPU stage waiting behind Maya")
+        with priority.open("rb") as demand:
+            fcntl.flock(demand, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        stop()
+        start()
+        time.sleep(1.0)
+        assert alive(resident_pid) and (tmp / ".gpu").read_text() == resident_generation
+        assert str(resident_pid) not in stopped.read_text().splitlines()
+        assert status(queued["id"])["state"] not in ("done", "error")
+        # A deliberate model stop releases the real device lock.
+        model.terminate()
+        assert model.wait(timeout=10) == 0 and not alive(resident_pid)
+        wait(queued["id"], lambda s: s["state"] == "done", "queued image runs after explicit stop")
+        # New guards are independently non-preemptible, even if an old or
+        # external producer holds the demand lock. They still honor the
+        # exclusive device lock and explicit termination.
+        with priority.open("rb") as demand:
+            fcntl.flock(demand, fcntl.LOCK_SH)
+            model = subprocess.Popen([sys.executable, "-I", str(guard), str(tmp), "--resident", sys.executable, "-c", command, str(pid_file), str(stopped)],
+                                     env=dict(env, MAG_H3D_PORT=str(h3d.server_port)))
+            protected_pid = wait_model(resident_pid)
+            protected_generation = (tmp / ".gpu").read_text()
+            time.sleep(.8)
+            assert alive(protected_pid) and (tmp / ".gpu").read_text() == protected_generation
+            model.terminate()
+            assert model.wait(timeout=10) == 0 and not alive(protected_pid)
+        select_model("upstream")
         if "--gpu-priority" in sys.argv:
             print("ok")
             return

@@ -18,8 +18,8 @@ if [[ $variant == maya-glm53 ]]; then
   here=$(dirname "$0")
   SLOTS="$STATE/slots/$bot"
   mkdir -p "$SLOTS"
-  # The entire preflight and Maya server run inside the same shared GPU lock.
-  exec python3 -I "$here/gpu-guard.py" "$SLOTS" \
+  # The entire preflight and Maya server own the device until explicit stop.
+  exec python3 -I "$here/gpu-guard.py" "$SLOTS" --resident \
     python3 -I "$here/maya-glm53.py" launch --config "$CONF" --bot "$bot"
 fi
 device_ids=0

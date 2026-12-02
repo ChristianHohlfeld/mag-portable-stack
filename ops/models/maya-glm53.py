@@ -301,6 +301,14 @@ def download(a):
         free = shutil.disk_usage(model).free
         require(free >= remaining + 32 * GIB,
                 f"Insufficient disk: {free/GIB:.1f} GiB free; need {remaining/GIB:.1f} GiB remaining weights + 32 GiB reserve")
+        # A completed pack already records verified shard hashes and identities.
+        # Reuse it under the same writer lock; changed artifacts fail closed.
+        manifest = model / "mag-maya-manifest.json"
+        pack = model / "mag-maya-pack"
+        if manifest.exists() or manifest.is_symlink() or pack.exists() or pack.is_symlink():
+            validate_manifest({"manifest": str(manifest), "manifest_sha256": sha(manifest), "quant": a.quant})
+            print("Verified existing Maya manifest; no weight rehash or download needed.", flush=True)
+            return
         for name, size, digest in zip(names, sizes, hashes):
             final = model / name
             if final.exists() or final.is_symlink():

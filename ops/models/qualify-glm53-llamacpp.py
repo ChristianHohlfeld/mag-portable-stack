@@ -5,6 +5,7 @@ No Maya inference, downloads, config replacement, or automatic promotion.
 Run as the MAG owner. Explicit --stop-qwen leaves that bot stopped.
 """
 import argparse
+import ctypes
 import importlib.util
 import json
 import os
@@ -106,14 +107,30 @@ def prompt_tokens(port, source, count):
     return tokens[:count]
 
 
-def clock_snapshot():
-    # Keep both Linux clock domains for validating ROCm trace timestamps.
-    return {"monotonic_ns": time.monotonic_ns(),
+def trace_clock():
+    lib = ctypes.CDLL("libroctracer64.so.4")
+    get = lib.roctracer_get_timestamp
+    get.argtypes = [ctypes.POINTER(ctypes.c_uint64)]
+    get.restype = ctypes.c_int
+    def read():
+        timestamp = ctypes.c_uint64()
+        require(get(ctypes.byref(timestamp)) == 0, "ROCTracer timestamp failed")
+        return timestamp.value
+    read()
+    return read
+
+
+def clock_snapshot(read_trace_clock):
+    before = time.monotonic_ns()
+    trace_ns = read_trace_clock()
+    after = time.monotonic_ns()
+    return {"monotonic_ns": (before + after) // 2,
+            "trace_ns": trace_ns, "clock_uncertainty_ns": (after - before) // 2,
             "monotonic_raw_ns": time.clock_gettime_ns(time.CLOCK_MONOTONIC_RAW),
             "realtime_ns": time.time_ns()}
 
 
-def profiled_completion(port, request, report, run):
+def profiled_completion(port, request, report, run, read_trace_clock):
     # Streaming supplies an independently measured steady-state decode window:
     # between received token events, not between prompt submission and response.
     payload = dict(request, stream=True)
@@ -130,7 +147,7 @@ def profiled_completion(port, request, report, run):
             if data == b"[DONE]":
                 break
             event = json.loads(data)
-            events.append({"clock": clock_snapshot(), "event": event})
+            events.append({"clock": clock_snapshot(read_trace_clock), "event": event})
             if event.get("timings"):
                 final = event
     (report / f"stream-{run}.json").write_text(json.dumps(events, indent=2))
@@ -156,7 +173,7 @@ def descendants(pid):
     return seen - {pid}
 
 
-def finish_profile(process, binary, report):
+def server_pid(process, binary):
     servers = []
     for pid in descendants(process.pid):
         try:
@@ -165,7 +182,41 @@ def finish_profile(process, binary, report):
         except (FileNotFoundError, ProcessLookupError, PermissionError):
             pass
     require(len(servers) == 1, f"Expected exactly one profiled server, got {servers}")
-    os.kill(servers[0], signal.SIGTERM)
+    return servers[0]
+
+
+def start_cpu_trace(pid, binary, report):
+    symbols = subprocess.check_output(["nm", "--defined-only", str(binary)], text=True)
+    names = [line.split()[-1] for line in symbols.splitlines()
+             if len(line.split()) >= 3 and line.split()[-2] in ("t", "T")
+             and "ggml_backend_cpu_graph_compute" in line.split()[-1]
+             and "." not in line.split()[-1]]
+    require(len(names) == 1, f"CPU graph symbol not unique: {names}")
+    symbol = names[0]
+    probe = (f'BEGIN {{ printf("READY\\n"); }} '
+             f'uprobe:{binary}:{symbol} /pid == {pid}/ {{ @begin[tid] = nsecs; }} '
+             f'uretprobe:{binary}:{symbol} /pid == {pid} && @begin[tid]/ '
+             '{ printf("CPU %llu %llu\\n", @begin[tid], nsecs); delete(@begin[tid]); } '
+             'END { clear(@begin); }')
+    out = report / "cpu-graph.log"
+    with out.open("w") as log:
+        tracer = subprocess.Popen(["sudo", "-n", "bpftrace", "-q", "-B", "line",
+                                   "-p", str(pid), "-e", probe],
+                                  stdout=log, stderr=subprocess.STDOUT)
+    try:
+        def ready():
+            require(tracer.poll() is None, "CPU trace exited: " + out.read_text(errors="replace"))
+            return "READY" in out.read_text(errors="replace")
+        wait_until(ready, 30, "CPU trace attachment timed out")
+        return tracer
+    except BaseException:
+        if tracer.poll() is None:
+            subprocess.run(["sudo", "-n", "kill", "-INT", str(tracer.pid)], check=False)
+        raise
+
+
+def finish_profile(process, binary, report):
+    os.kill(server_pid(process, binary), signal.SIGTERM)
     # The wrapper deliberately exits with 77 after a successful profiler
     # exit, preventing the resident guard from relaunching the server.
     require(process.wait(timeout=300) == 77, "Profiler/guard did not finish cleanly")
@@ -184,6 +235,7 @@ def main():
     parser.add_argument("--output-tokens", type=int, default=128)
     parser.add_argument("--prompt", type=Path)
     parser.add_argument("--tokens-file", type=Path, help="Reuse exact token IDs from a previous qualification")
+    parser.add_argument("--profile-cpu", action="store_true", help="Trace synchronous CPU graphs using bpftrace (requires sudo -n)")
     parser.add_argument("--rocprof", type=Path, help="Explicit path to ROCm 6.3.4 rocprof (isolated trace run)")
     parser.add_argument("--host-experts", action="store_true", help="Disable opportunistic GPU offload of host-weight operations")
     parser.add_argument("--threads", type=int, default=14)
@@ -193,9 +245,12 @@ def main():
     parser.add_argument("--stop-qwen", action="store_true")
     args = parser.parse_args()
     require(os.geteuid() != 0, "Run as MAG owner, not root")
+    require(not args.profile_cpu or args.rocprof, "CPU trace requires --rocprof")
+    read_trace_clock = None
     if args.rocprof:
         require(args.rocprof.is_absolute() and os.access(args.rocprof, os.X_OK), "Executable absolute rocprof path required")
         require(args.repeat == 1 and args.output_tokens >= 32, "Profile exactly one run with at least 32 generated tokens")
+        read_trace_clock = trace_clock()
     require(not (args.prompt and args.tokens_file), "Choose prompt or exact token file, not both")
     fixed_tokens = None
     if args.tokens_file:
@@ -276,6 +331,7 @@ def main():
             raise
     require(stopped(), "Qwen not stopped")
     process = None
+    cpu_trace = None
     with (report / "server.log").open("w") as log:
         try:
             start = time.monotonic()
@@ -292,6 +348,8 @@ def main():
             wait_until(ready, 1800, "Runtime did not become ready")
             load_s = time.monotonic() - start
             print(f"READY after {load_s:.1f} s (includes guard acquisition and load)", flush=True)
+            if args.profile_cpu:
+                cpu_trace = start_cpu_trace(server_pid(process, binary), binary, report)
             tokens = fixed_tokens if fixed_tokens is not None else prompt_tokens(args.port, args.prompt, args.prompt_tokens)
             (report / "prompt-tokens.json").write_text(json.dumps(tokens))
             for i in range(args.repeat):
@@ -299,7 +357,7 @@ def main():
                 request = {"prompt": tokens, "n_predict": args.output_tokens, "temperature": 0,
                            "seed": 42, "cache_prompt": False, "ignore_eos": True, "stream": False}
                 began = time.monotonic()
-                response = (profiled_completion(args.port, request, report, i+1) if args.rocprof
+                response = (profiled_completion(args.port, request, report, i+1, read_trace_clock) if args.rocprof
                             else call(args.port, "/completion", request, 3600))
                 elapsed = time.monotonic() - began
                 (report / f"response-{i+1}.json").write_text(json.dumps(response, indent=2))
@@ -316,6 +374,9 @@ def main():
                 print(json.dumps(row), flush=True)
             if args.rocprof:
                 finish_profile(process, binary, report)
+                if cpu_trace is not None:
+                    cpu_trace.wait(timeout=30)
+                    require("CPU " in (report / "cpu-graph.log").read_text(), "CPU graph trace is empty")
                 print("Profile complete; inspect GPU activities and stream timestamps, no promotion.", flush=True)
                 return
             # Exercise the actual OpenAI-compatible chat path separately, without forcing a long answer.
@@ -330,6 +391,9 @@ def main():
                 # The MAG guard owns and reaps its child process and releases the GPU lock.
                 os.killpg(process.pid, signal.SIGTERM)
                 process.wait()
+            if cpu_trace is not None and cpu_trace.poll() is None:
+                subprocess.run(["sudo", "-n", "kill", "-INT", str(cpu_trace.pid)], check=False)
+                cpu_trace.wait(timeout=30)
             print("Qwen remains stopped; use the existing MAG controls to select/start a backend.", flush=True)
 
 

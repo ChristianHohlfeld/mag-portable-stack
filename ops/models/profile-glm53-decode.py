@@ -68,6 +68,23 @@ def prepare():
                                              env.get("LD_LIBRARY_PATH", "")))
     env["ROCM_PATH"] = str(prefix)
     env["HIP_PATH"] = str(runtime)
+    # ROCProfiler v1's launcher checks for the enumerator in its own bin
+    # directory BEFORE parsing any arguments (even -h). PATH alone is not
+    # enough. MAG's existing ROCm extraction already includes rocminfo.
+    for name in ("rocm_agent_enumerator", "rocminfo"):
+        src = runtime / "bin" / name
+        dst = prefix / "bin" / name
+        require(src.is_file() and os.access(src, os.X_OK), f"Missing ROCm helper: {src}")
+        if not dst.exists():
+            dst.symlink_to(src)
+    env["HIP_VISIBLE_DEVICES"] = "0"
+    env["HSA_XNACK"] = "0"
+    help_run = subprocess.run([str(profiler), "-h"], env=env, text=True,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30)
+    (base / "rocprof-help.log").write_text(help_run.stdout)
+    require("--sys-trace" in help_run.stdout,
+            "ROCProfiler preflight failed:\n" + help_run.stdout)
+    print("ROCProfiler command preflight OK", flush=True)
     return profiler, env
 
 

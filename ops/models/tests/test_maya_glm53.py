@@ -21,13 +21,15 @@ BDFS = ["0000:01:00.0", "0000:02:00.0", "0000:03:00.0"]
 class MayaTest(unittest.TestCase):
     def test_profiles(self):
         profiles = maya.profiles(BDFS)
-        # 414 Maya profiles + 2 native llama.cpp profiles per single card (3 cards)
-        self.assertEqual(len(profiles), 420)
+        # 414 Maya profiles + 2 native llama.cpp profiles per card set (7 sets)
+        self.assertEqual(len(profiles), 428)
         ll = profiles["g1-i-32-m-ll"]
         self.assertEqual((ll["engine"], ll["threads"], ll["mtp"], ll["ctx"]), ("llamacpp", 14, True, 32768))
         self.assertFalse(profiles["g2-i-32-n-ll"]["mtp"])
-        self.assertNotIn("g3-i-32-n-ll", profiles)
+        self.assertEqual(profiles["g3-i-32-m-ll"]["devices"], BDFS[:2])
+        self.assertEqual(profiles["g7-i-32-m-ll"]["devices"], BDFS)
         self.assertNotIn("g1-l-32-n-ll", profiles)
+        self.assertNotIn("g3-i-128-m-ll", profiles)
         p = profiles["g7-i-128-m"]
         self.assertEqual(p["devices"], BDFS)
         self.assertEqual(p["ctx"], 131072)

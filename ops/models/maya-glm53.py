@@ -259,14 +259,15 @@ def profiles(bdfs, nodes=None):
                                        "room_ctx": ctx - min(8192, ctx // 4), "mtp": mtp, "cpu_lane": lane,
                                        "label": f"{len(devices)}× MI50 · {','.join(str(i+1) for i in range(len(bdfs)) if mask & (1<<i))} · {policy} · {ctx//1024}K · CPU {lane} · MTP {'on' if mtp else 'off'}"}
                     # Native llama.cpp (pinned HIP runtime) on the same shards: dense weights
-                    # on the card, the routed experts it cannot hold on the CPU. Qualified for
-                    # one card, interleaved RAM and 32K (bottleneck report 2026-12-02).
-                    if len(devices) == 1 and policy == "interleave" and ctx == 32768:
+                    # and as many layers as fit on the cards (layer split, --fit), the routed
+                    # experts they cannot hold on the CPU with RAM interleaved over all nodes.
+                    # One card qualified 2026-12-02; more cards move host experts onto the GPUs.
+                    if policy == "interleave" and ctx == 32768:
                         result[f"{base}-ll"] = {
                             "devices": devices, "host_policy": policy, "ctx": ctx, "numa_nodes": selected_nodes,
                             "room_ctx": ctx - min(8192, ctx // 4), "mtp": mtp, "cpu_lane": "auto",
                             "engine": "llamacpp", "threads": 14,
-                            "label": f"1× MI50 · llama.cpp nativ · {ctx//1024}K · 14 Threads · MTP {'on' if mtp else 'off'}"}
+                            "label": f"{len(devices)}× MI50 · llama.cpp nativ · {ctx//1024}K · 14 Threads · MTP {'on' if mtp else 'off'}"}
     return result
 
 
@@ -550,7 +551,9 @@ def launch(a):
     require(selected in valid and spec["hardware_profiles"].get(selected) == valid[selected],
             "Unrecognised or altered hardware profile")
     p = valid[selected]
-    transfer = cfg.get("transfer", "native")
+    # llama.cpp's layer split hands activations between cards through the host:
+    # it needs no peer link, so cards on different sockets are fine.
+    transfer = "staged" if p.get("engine") == "llamacpp" else cfg.get("transfer", "native")
     active_nodes = check_devices(p["devices"], transfer)
     require(active_nodes == tuple(nodes[all_bdfs.index(b)] for b in p["devices"]),
             "GPU NUMA placement changed; regenerate candidate")
@@ -563,7 +566,8 @@ def launch(a):
     required_ram = capacity_check(p["devices"], p["ctx"], idle=True, quant=cfg.get("quant", "iq2"))
     prefix, headroom = hardware_command(p, spec, active_nodes, required_ram)
     if p.get("engine") == "llamacpp":
-        launch_llamacpp(a, conf, spec, p, selected, prefix, pack.parent / names[0], mapping[p["devices"][0]])
+        launch_llamacpp(a, conf, spec, p, selected, prefix, pack.parent / names[0],
+                        [mapping[b] for b in p["devices"]])
     env["MAYA_GLM_P2P"] = validated_peer_mode(runtime, p["devices"], env, transfer)
     # The separate dual-link prefill optimization also uses direct peers.
     # Do not let it bypass the chosen transfer policy or the validated path.
@@ -628,7 +632,8 @@ def llamacpp_command(conf, spec, p, model, bot):
     cmd = [str(binary), "--model", str(model), "--alias", bot, "--host", "127.0.0.1",
            "--port", str(spec["port"]), "--ctx-size", str(p["ctx"]), "--parallel", "1",
            "--threads", str(threads), "--threads-batch", str(batch_threads),
-           "--device", "ROCm0", "--split-mode", "layer", "--fit", "on", "--fit-target", "2048",
+           "--device", ",".join(f"ROCm{i}" for i in range(len(p["devices"]))),
+           "--split-mode", "layer", "--fit", "on", "--fit-target", "2048",
            "--fit-ctx", str(p["ctx"]), "--load-mode", "mmap", "--lazy-mode", "off",
            "--batch-size", "512", "--ubatch-size", "512", "--jinja", "--reasoning-format", "auto",
            "--no-ui", "--slots", "--cache-ram", "0", "--ctx-checkpoints", "0", "--cache-reuse", "256",
@@ -640,10 +645,11 @@ def llamacpp_command(conf, spec, p, model, bot):
     return cmd
 
 
-def launch_llamacpp(a, conf, spec, p, selected, prefix, model, hip_index):
+def launch_llamacpp(a, conf, spec, p, selected, prefix, model, hip_indices):
     cmd = llamacpp_command(conf, spec, p, model, a.bot)
     env = clean_env()
-    env.update({"HIP_VISIBLE_DEVICES": str(hip_index), "HSA_XNACK": "0"})
+    # ROCm0..n follow the profile's card order.
+    env.update({"HIP_VISIBLE_DEVICES": ",".join(map(str, hip_indices)), "HSA_XNACK": "0"})
     slots = Path(conf["state_dir"]) / "slots" / a.bot
     hash_ = subprocess.check_output([str(a.config.parent / "mag-modeld"), "--config",
                                       str(a.config), "spec-hash", a.bot], text=True).strip()
@@ -656,7 +662,7 @@ def launch_llamacpp(a, conf, spec, p, selected, prefix, model, hip_index):
     spec_temp = slots / ".spec.maya-next"
     spec_temp.write_text(f"{hash_} draft={int(p['mtp'])} mmproj=0 runtime=maya-glm53 hw={selected}\n")
     os.replace(spec_temp, slots / ".spec")
-    print("llama.cpp profile:", selected, "HIP", hip_index, " ".join(cmd[1:]), flush=True)
+    print("llama.cpp profile:", selected, "HIP", env["HIP_VISIBLE_DEVICES"], " ".join(cmd[1:]), flush=True)
     full = prefix + cmd
     os.execvpe(full[0], full, env)
 

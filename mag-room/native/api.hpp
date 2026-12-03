@@ -1876,6 +1876,7 @@ private:
     const Val in = jparse(r.body);
     if (!in.isObj()) return http::send_error(fd, 400, "JSON erwartet");
     bool net = false;
+    const Val bots = room_.bots();
     room_.update_settings([&](Val &s) {
       if (const Val *v = in.find("bot_rounds"); v && v->type == Val::NUM) s["bot_rounds"] = std::max(0.0, std::min(1000.0, v->num));
       if (const Val *v = in.find("auto_chat"); v && v->type == Val::BOOL) s["auto_chat"] = v->b;
@@ -1883,6 +1884,13 @@ private:
       if (const Val *v = in.find("pass_enabled"); v && v->type == Val::BOOL) s["pass_enabled"] = v->b;
       if (const Val *v = in.find("show_self_orientation"); v && v->type == Val::BOOL) s["show_self_orientation"] = v->b;
       if (const Val *v = in.find("show_will_line"); v && v->type == Val::BOOL) s["show_will_line"] = v->b;
+      if (const Val *v = in.find("context_off"); v && v->isObj()) {
+        if (!s["context_off"].isObj()) s["context_off"] = Val::object();
+        for (const auto &bot : bots.asArr()) {
+          const std::string id = jstr(bot, "id");
+          if (const Val *off = v->find(id); off && off->type == Val::BOOL) s["context_off"][id] = off->b;
+        }
+      }
       if (const Val *v = in.find("web"); v && v->type == Val::BOOL) { s["web"] = v->b; net = true; }
       if (const Val *v = in.find("assist"); v && v->isObj()) s["assist"] = Assist::clean_rules(*v);
     });

@@ -230,7 +230,9 @@ done
 [[ ! -e $UNITS/mag-backup-daily.service ]] || install -m 0644 "$SOURCE/ops/backup/units/mag-backup-chat.service" \
   "$SOURCE/ops/backup/units/mag-backup-system.service" "$SOURCE/ops/backup/units/mag-backup-system.timer" $UNITS/
 # Load model unit updates even if an independent layer later fails or times out.
-bash "$RELEASE/ops/models/install-units.sh"
+if [[ ${MAG_DEPLOY_ROOM_ONLY:-0} != 1 ]]; then
+  bash "$RELEASE/ops/models/install-units.sh"
+fi
 systemctl enable mag-120.service mag-browser-webrtc.service >/dev/null 2>&1 || :
 # VM isolation rules come from the release (ops/firewall.sh, mag-agents.nft).
 systemctl enable mag-agents-network.service >/dev/null 2>&1 || :
@@ -249,6 +251,12 @@ nginx_sync commit
 # The release is live and verified: nothing below may roll it back.
 phase=3
 log "release $RELEASE_ID is live"
+
+# A room-only fix preserves the installed model/runtime and worker layers.
+if [[ ${MAG_DEPLOY_ROOM_ONLY:-0} == 1 ]]; then
+  log "room-only release $RELEASE_ID complete; independent layers preserved"
+  exit 0
+fi
 
 # ------------------------------------------------------ 5. independent layers
 # Documents in the chat are read for the bots with pdftotext; without it a

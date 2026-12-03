@@ -2437,6 +2437,11 @@ private:
     // A side-channel image caption is a second full inference on the SAME
     // persistent slot. Never let it displace an active/queued browser goal's
     // warm KV history; images remain pending and get captioned after completion.
+    const Val policy = room_.settings();
+    const Val *off = policy.find("context_off");
+    // Isolated turns see their current image directly; do not run auxiliary
+    // caption requests over unrelated room history on this bot's slot.
+    if (off && jbool(*off, b.id.c_str(), false)) return;
     if (!sees(b.id) || goal_live(b) || b.goal_arm) return;
     struct Todo { std::string message, file, name; };
     std::vector<Todo> todo;
@@ -3853,6 +3858,26 @@ private:
     const bool read_before = !routine_instruction.empty() || jbool(b.wire, "fresh") || reason == "autonomous" ||
                              (reason == "bot" && autonomous_round);
     b.wire["fresh"] = false;
+    // Snapshot the policy for the whole turn. Keep the durable append-only log
+    // intact; only the model request is isolated. The tail starts after the
+    // latest room item, so tools/retries in this turn remain available.
+    const Val *context_policy = settings.find("context_off");
+    const bool context_off = context_policy && jbool(*context_policy, b.id.c_str(), false);
+    Val context_current = Val::array();
+    const size_t context_tail = b.wire["messages"].asArr().size();
+    if (context_off && routine_instruction.empty() && reason != "autonomous") {
+      for (auto it = b.wire["messages"].arr->rbegin(); it != b.wire["messages"].arr->rend(); ++it) {
+        const Val *items = it->find("_items");
+        if (!items || !items->isArr() || items->asArr().empty()) continue;
+        Val current = Val::object(), one = Val::array();
+        one.push(items->asArr().back());
+        current["role"] = "user";
+        current["_items"] = one;
+        current["content"] = render_items(one, "");
+        context_current.push(current);
+        break;
+      }
+    }
     const int tries = b.cut_off;
     b.cut_off = 0;
     if (!appended && !read_before && reason != "continue") return;
@@ -3964,7 +3989,7 @@ private:
       // Independent CPU goal high-water mark: previously the 3500-token
       // retention target was applied only AFTER the normal 12-16k context
       // budget was exceeded. Each browser step could re-read a long tail.
-      if (goal_context_over_watermark(b) || b.ctx_tokens > budget)
+      if (!context_off && (goal_context_over_watermark(b) || b.ctx_tokens > budget))
         compact(b, 0.55);
       const bool closing = t.wrap;
       t.wrap = false;
@@ -3989,7 +4014,7 @@ private:
       // during inference must invalidate the stale autonomous action.
       const Val will_at_request = room_.will(b.id);
       Val body = Val::object();
-      body["messages"] = request_with_goal(b, closing || (jstr(b.goal, "state") == "done" && step > 0));
+      body["messages"] = context_off ? Val::array() : request_with_goal(b, closing || (jstr(b.goal, "state") == "done" && step > 0));
       if (!will_retry_note.empty()) {
         Val hint = Val::object();
         hint["role"] = "user";
@@ -4104,6 +4129,24 @@ private:
         auto &prompt = *body["messages"].arr;
         const size_t at = !prompt.empty() && jstr(prompt.front(), "role") == "system" ? 1 : 0;
         prompt.insert(prompt.begin() + at, inner);
+      }
+      if (context_off) {
+        Val isolated = Val::array();
+        isolated.push(b.wire["messages"].asArr().front());
+        for (const auto &m : context_current.asArr()) isolated.push(m);
+        const auto &log = b.wire["messages"].asArr();
+        for (size_t i = context_tail; i < log.size(); ++i) isolated.push(log[i]);
+        body["messages"] = request_messages(b, isolated);
+        if (!routine_instruction.empty()) {
+          Val cue = Val::object(); cue["role"] = "user"; cue["content"] = routine_instruction;
+          body["messages"].push(cue);
+        }
+        if (reason == "autonomous") {
+          Val cue = Val::object(); cue["role"] = "user"; cue["content"] = autonomous_invite;
+          body["messages"].push(cue);
+        }
+        logf("engine: " + b.id + " context_off=true history=0 current=" +
+             std::to_string(context_current.asArr().size()) + " turn_tail=" + std::to_string(log.size() - context_tail));
       }
       // Keep the SAME tool schemas, order and sampler template across all
       // browser steps and retries. Changing tools only for recovery rewrites
@@ -4223,7 +4266,7 @@ private:
       }
       if (!res.ok() && !res.cancelled) {
         const std::string low = lower(res.error);
-        if (!retried && (low.find("context") != std::string::npos || low.find("exceed") != std::string::npos)) {
+        if (!context_off && !retried && (low.find("context") != std::string::npos || low.find("exceed") != std::string::npos)) {
           retried = true;
           compact(b, 0.4);
           --step;

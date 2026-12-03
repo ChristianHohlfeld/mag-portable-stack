@@ -1337,6 +1337,15 @@ private:
     std::string s =
         "Du bist " + name + ", ein KI-Assistent im privaten Chatraum MAG von Chris.";
     if (!others.empty()) s += " Deine Gesprächspartner sind Chris und " + others + ".";
+    s += "\nDeine interne technische ID ist " + id + "; dein Name im Raum ist " + name + ".";
+    std::string aliases = "@" + id;
+    if (const Val *old = me.find("aliases"); old && old->isArr())
+      for (const auto &alias : old->asArr()) aliases += ", @" + alias.asStr();
+    s += " Frühere Namen und technische Mentions (" + aliases + ") meinen ebenfalls dich, keinen anderen Bot.";
+    const Val models = models_snapshot();
+    if (const Val *model = models.find(id); model && !jstr(*model, "label").empty())
+      s += " Dein aktuell geladenes Modell: " + jstr(*model, "label") + ".";
+
     s += "\n\nGespräch\n"
         "- Fremde Nachrichten beginnen mit dem Namen des Absenders und einem Doppelpunkt, zum Beispiel \"Chris: …\" oder \"" + example +
         ": …\". Das zeigt nur, wer spricht. Schreibe selbst ohne Namenspräfix und nur für dich; Chris sprichst du einfach mit Chris an.\n"
@@ -2381,6 +2390,20 @@ private:
           if (!note.empty()) text += (text.empty() ? "" : "\n\n") + note;
           if (!text.empty()) parts.push(text_part(text));
           clean["content"] = parts;
+        }
+      }
+      if (const Val *routed = m.find("_items"); routed && routed->isArr()) {
+        std::string routing;
+        for (const auto &item : routed->asArr()) {
+          Val source;
+          if (!room_.get(jstr(item, "id"), source) || jstr(source, "from") != "chris" ||
+              !routine_for(source, b.id)) continue;
+          routing += "\n(Raum-Zuordnung: Chris hat diese Nachricht an dich, " +
+                     jstr(room_.bot(b.id), "name") + ", gerichtet.)";
+        }
+        if (!routing.empty()) {
+          if (clean["content"].isArr()) clean["content"].push(text_part(routing));
+          else clean["content"] = jstr(clean, "content") + routing;
         }
       }
       out.push(clean);
@@ -3876,6 +3899,8 @@ private:
           // A peer or job result may have arrived after the human trigger.
           // It is context, not the message this human turn must answer.
           if ((reason == "human" || reason == "continue") && jstr(source, "from") != "chris") continue;
+          if ((reason == "human" || reason == "continue") && source.find("mentions") &&
+              !source["mentions"].asArr().empty() && !routine_for(source, b.id)) continue;
           one.push(*item);
           break;
         }

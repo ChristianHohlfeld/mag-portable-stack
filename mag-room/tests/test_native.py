@@ -2168,6 +2168,23 @@ class RoomContract(unittest.TestCase):
         self.assertEqual((code, headers["location"]), (302, "https://lena.bot.stardenburg.de/"))
         self.assertEqual(site("lena", "/")[0], 200)
 
+    def test_renamed_mentions_keep_identity_and_current_message_without_context(self):
+        r = self.room
+        self.assertEqual(r.api("PUT", "/api/bot/lena", {"name": "GLM"})[0], 200)
+        r.api("PUT", "/api/settings", {"context_off": {"lena": True}})
+        for mention in ("@Lena", "@GLM"):
+            message = r.say(mention + " Bitte antworte nur mit dem Ergebnis: 19 mal 7.")
+            r.idle()
+            self.assertEqual(message["mentions"], ["lena"])
+            request = r.lena.chats()[-1]
+            system = request["messages"][0]["content"]
+            self.assertIn("Du bist GLM", system)
+            self.assertIn("@lena", system)
+            prompt = json.dumps(request["messages"], ensure_ascii=False)
+            self.assertIn("19 mal 7", prompt)
+            self.assertIn("an dich, GLM, gerichtet", prompt)
+        self.assertEqual(len(r.noah.chats()), 0)
+
     def test_rename_updates_vm_context_automatically(self):
         r = self.room
         ctx = pathlib.Path(r.env["FAKE_GUEST_HOME"]) / "agent1" / "MAG_CONTEXT.md"

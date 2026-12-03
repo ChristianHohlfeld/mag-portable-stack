@@ -3870,7 +3870,16 @@ private:
         const Val *items = it->find("_items");
         if (!items || !items->isArr() || items->asArr().empty()) continue;
         Val current = Val::object(), one = Val::array();
-        one.push(items->asArr().back());
+        for (auto item = items->arr->rbegin(); item != items->arr->rend(); ++item) {
+          Val source;
+          if (!room_.get(jstr(*item, "id"), source)) continue;
+          // A peer or job result may have arrived after the human trigger.
+          // It is context, not the message this human turn must answer.
+          if ((reason == "human" || reason == "continue") && jstr(source, "from") != "chris") continue;
+          one.push(*item);
+          break;
+        }
+        if (one.asArr().empty()) continue;
         current["role"] = "user";
         current["_items"] = one;
         current["content"] = render_items(one, "");

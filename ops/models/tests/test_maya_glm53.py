@@ -27,6 +27,7 @@ class MayaTest(unittest.TestCase):
         self.assertEqual((ll["engine"], ll["threads"], ll["mtp"], ll["ctx"]), ("llamacpp", 14, True, 32768))
         self.assertFalse(profiles["g2-i-32-n-ll"]["mtp"])
         self.assertEqual(profiles["g3-i-32-m-ll"]["devices"], BDFS[:2])
+        self.assertEqual(profiles["g3-i-32-m-ll"]["threads"], 28)
         self.assertEqual(profiles["g7-i-32-m-ll"]["devices"], BDFS)
         self.assertNotIn("g1-l-32-n-ll", profiles)
         self.assertNotIn("g3-i-128-m-ll", profiles)

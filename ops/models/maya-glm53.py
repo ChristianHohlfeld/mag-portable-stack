@@ -262,12 +262,15 @@ def profiles(bdfs, nodes=None):
                     # and as many layers as fit on the cards (layer split, --fit), the routed
                     # experts they cannot hold on the CPU with RAM interleaved over all nodes.
                     # One card qualified 2026-12-02; more cards move host experts onto the GPUs.
+                    # Several cards leave fewer host experts per token; all 28 CPUs of the
+                    # mask then decode faster than 14 (4.0-4.1 vs 3.0 t/s, 2 cards, 2026-12-03).
                     if policy == "interleave" and ctx == 32768:
+                        threads = 14 if len(devices) == 1 else 28
                         result[f"{base}-ll"] = {
                             "devices": devices, "host_policy": policy, "ctx": ctx, "numa_nodes": selected_nodes,
                             "room_ctx": ctx - min(8192, ctx // 4), "mtp": mtp, "cpu_lane": "auto",
-                            "engine": "llamacpp", "threads": 14,
-                            "label": f"{len(devices)}× MI50 · llama.cpp nativ · {ctx//1024}K · 14 Threads · MTP {'on' if mtp else 'off'}"}
+                            "engine": "llamacpp", "threads": threads,
+                            "label": f"{len(devices)}× MI50 · llama.cpp nativ · {ctx//1024}K · {threads} Threads · MTP {'on' if mtp else 'off'}"}
     return result
 
 
@@ -633,7 +636,9 @@ def llamacpp_command(conf, spec, p, model, bot):
            "--port", str(spec["port"]), "--ctx-size", str(p["ctx"]), "--parallel", "1",
            "--threads", str(threads), "--threads-batch", str(batch_threads),
            "--device", ",".join(f"ROCm{i}" for i in range(len(p["devices"]))),
-           "--split-mode", "layer", "--fit", "on", "--fit-target", "2048",
+           "--split-mode", "layer", "--fit", "on",
+           # One card keeps its qualified margin; with several the last GiB per card holds experts.
+           "--fit-target", "2048" if len(p["devices"]) == 1 else "1024",
            "--fit-ctx", str(p["ctx"]), "--load-mode", "mmap", "--lazy-mode", "off",
            "--batch-size", "512", "--ubatch-size", "512", "--jinja", "--reasoning-format", "auto",
            "--no-ui", "--slots", "--cache-ram", "0", "--ctx-checkpoints", "0", "--cache-reuse", "256",

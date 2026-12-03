@@ -34,3 +34,21 @@
 - Dritte MI50 noch nicht erkannt; sobald sie da ist, `maya.devices` ergänzen, dann gibt es `g7-i-32-m-ll`.
 - NUMA-Knoten 0 hat wegen der per BIST deaktivierten Riegel nur ~126 GB und ist fast voll; interleave weicht
   dann auf Knoten 1 aus. Behebung der Riegel ist Hardware/BIOS (nicht angefasst).
+
+## Nachzug (03.12.2026, spät): Decode gemessen und nachoptimiert
+- Kurzer Decode-Check auf dem Live-Port (`sudo curl`, 20 Token Prompt, 96 Token Antwort, MTP an):
+  2× MI50 mit 14 Threads **3,03 t/s**, also nicht klar schneller als vorher.
+- `--fit` verteilt richtig: ROCm0 hat 18 Layer mit allen Experten, ROCm1 die übrigen 62 Layer dicht und davon
+  ~7 mit Experten. Auf dem Host liegen jetzt rund 55 statt 70 Experten-Layer. Der Engpass ist die CPU-Rechenzeit
+  für diese Experten (Bericht 2026-12-02).
+- Kurztests auf Port 8196 (GLM live kurz gestoppt), je 2× 96 Token: 21 Threads, Margin 1 GiB: 3,45 / 3,65 t/s;
+  **28 Threads, Margin 1 GiB: 4,12 / 4,03 t/s**.
+- Übernommen (Commit `1b73d89`): bei mehreren Karten 28 Threads (die ganze Maske 28-55) und `--fit-target 1024`.
+  Eine Karte bleibt bei 14 Threads und 2048, wie qualifiziert. Profil heißt jetzt
+  „2× MI50 · llama.cpp nativ · 32K · 28 Threads · MTP on“.
+- Live danach: qwen `ready`, `g3-i-32-m-ll`, VRAM 33,5 GB und 33,1 GB. Decode **3,79 t/s** (vorher 2,6–3,1).
+  Prefill im Room 13,2–13,9 t/s (vorher 9,6).
+- Sicherung vor diesem Schritt: `/usr/local/lib/mag-models/models.json.pre-dual-t28.*`.
+- Hinweis: 28-55 sind die SMT-Geschwister der Kerne von Blake (0-13) und Noah (14-27, Noah läuft gerade nicht).
+  Antworten Blake und GLM gleichzeitig, teilen sie sich diese Kerne.
+- CI für `1b73d89`: Build and test ✅, Model shutdown ✅, No secrets ✅.

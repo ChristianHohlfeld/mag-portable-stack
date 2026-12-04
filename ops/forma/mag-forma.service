@@ -14,6 +14,8 @@ ExecStart=/usr/bin/python3 -I /opt/mag-stack/current/ops/forma/bridge.py
 Environment=MAG_FORMA_MCP=/opt/mag-forma/current/bin/forma-mcp
 Environment=MAG_FORMA_ROOT=/var/lib/mag-forma/sessions
 Environment=MAG_FORMA_PORT=8797
+# Every session and call also goes to the central audit log (/var/log/mag-audit).
+Environment=MAG_FORMA_AUDIT_URL=http://127.0.0.1:8080/audit/v1/event
 Environment=PYTHONUNBUFFERED=1
 # Never the models' cores.
 CPUAccounting=yes

@@ -5117,6 +5117,11 @@ private:
                 if (ask.isObj() && on_approval) on_approval(name, title);
               });
               result = {out.text, out.ok, out.refused};
+              // What the tool handed over as files (a forma export) is in the chat with Chris, under this answer.
+              for (auto &f : out.files) {
+                const Val att = room_.store_file(f.name, f.data, b.id);
+                if (att.isObj()) room_.update(t.id, [&](Val &m) { m["attachments"].push(att); });
+              }
             } else {
               result = tools::call(c.name, args, ctx);
             }

@@ -887,8 +887,12 @@ static void step(Bot &b) {
   }
   if (!maya && m.verify == Artifact::RUNNING) { b.state = "verifying"; return; }
   if (!maya && m.verify != Artifact::OK) {
-    b.state = m.exists || m.writer ? "downloading" : "missing";
-    if (!m.local_dir.empty()) b.detail = "Erwartet eine einzelne lokale Q6-GGUF-Datei";
+    // Say what is really the matter: a file nobody fetches is missing, not loading.
+    const bool fetches = g_auto_download && !m.url.empty() && access("/etc/mag-stack/no-model-download", F_OK) != 0;
+    b.state = m.writer || (m.exists && fetches) ? "downloading" : "missing";
+    if (!m.local_dir.empty()) b.detail = "Erwartet eine einzelne lokale Q6-GGUF-Datei in " + m.local_dir;
+    else if (!m.exists && !m.writer) b.detail = "Datei fehlt: " + m.path + (m.url.empty() ? " (keine Download-URL)" : fetches ? "" : " (automatischer Download ist aus)");
+    else if (!m.writer && !fetches) b.detail = "Datei unvollständig, niemand lädt sie: " + m.path;
     else if (!m.expected()) b.detail = "Größe bei Hugging Face noch nicht bekannt";
     else if (!m.writer && now - m.last_growth > std::chrono::seconds(g_quiet_s))
       b.detail = "Download wird fortgesetzt";
@@ -910,7 +914,7 @@ static void step(Bot &b) {
   if (p.required && (p.verify != Artifact::OK || flag(b.id, "mmproj.off"))) {
     b.state = p.verify == Artifact::BAD ? "corrupt" : p.exists ? "verifying" : "missing";
     if (flag(b.id, "mmproj.off")) b.state = "failed";
-    b.detail = "Benötigter Vision-Projektor ist nicht verfügbar";
+    b.detail = "Benötigter Vision-Projektor ist nicht verfügbar: " + p.path;
     return;
   }
   if (p.local_file && p.exists && (p.verify == Artifact::UNKNOWN || p.verify == Artifact::RUNNING) &&

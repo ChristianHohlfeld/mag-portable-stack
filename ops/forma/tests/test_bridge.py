@@ -5,6 +5,8 @@ Runs against a fake forma-mcp (fake_forma_mcp.py). With MAG_FORMA_TEST_MCP
 set to a real forma-mcp (ops/forma/bootstrap.sh builds it) the cube is also
 modelled and exported for real and its STL checked.
 """
+import base64
+import hashlib
 import http.client
 import json
 import os
@@ -13,8 +15,10 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -28,14 +32,50 @@ def free_port():
         return s.getsockname()[1]
 
 
+class FakeAudit:
+    """The audit gateway's POST /audit/v1/event: records what it is given."""
+
+    def __init__(self):
+        self.events = []
+        fake = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+                fake.events.append((self.path, json.loads(body)))
+                out = b'{"ok": true}'
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(out)))
+                self.end_headers()
+                self.wfile.write(out)
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = "http://127.0.0.1:%d/audit/v1/event" % self.server.server_address[1]
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def wait(self, pred, what):
+        for _ in range(100):
+            if pred():
+                return
+            time.sleep(0.05)
+        raise AssertionError("no audit event: " + what + " " + json.dumps(self.events))
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
 class Bridge:
-    def __init__(self, mcp, timeout_s=5):
+    def __init__(self, mcp, timeout_s=5, **more):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name) / "sessions"
         self.calls = Path(self.tmp.name) / "calls.jsonl"
         self.port = free_port()
         env = dict(os.environ, MAG_FORMA_MCP=str(mcp), MAG_FORMA_ROOT=str(self.root), MAG_FORMA_PORT=str(self.port),
-                   MAG_FORMA_TIMEOUT_S=str(timeout_s), MAG_FORMA_MAX_SESSIONS="2")
+                   MAG_FORMA_TIMEOUT_S=str(timeout_s), MAG_FORMA_MAX_SESSIONS="2", **more)
         self.proc = subprocess.Popen([sys.executable, "-I", str(BRIDGE)], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         for _ in range(100):
             try:
@@ -84,6 +124,10 @@ def text(body):
     return "\n".join(p.get("text", "") for p in body["result"]["content"])
 
 
+def resources(body):
+    return [p["resource"] for p in body["result"]["content"] if p.get("type") == "resource"]
+
+
 class BridgeContract(unittest.TestCase):
     def setUp(self):
         self.b = Bridge(FAKE)
@@ -124,12 +168,56 @@ class BridgeContract(unittest.TestCase):
         self.assertFalse(body["result"]["isError"])
         stl = self.b.root / sid / "cube.stl"
         self.assertEqual(stl.stat().st_size, 84 + 50 * 12)
-        self.assertIn("cube.stl (684 Bytes)", text(body))
+        # The export goes back to the room as a file (an embedded resource) for the chat.
+        [res] = resources(body)
+        self.assertEqual((res["uri"], res["mimeType"]), ("forma://%s/cube.stl" % sid[:8], "model/stl"))
+        self.assertEqual(base64.b64decode(res["blob"]), stl.read_bytes())
         call = json.loads(self.b.calls.read_text().splitlines()[-1])
         self.assertEqual(call["params"]["arguments"]["out"], [str(stl)])
         self.assertEqual(call["cwd"], str(self.b.root / sid))
         status, body, _ = self.b.rpc("tools/call", {"name": "export", "arguments": {"path": "teil.glb"}}, sid, 4)
         self.assertEqual(json.loads(self.b.calls.read_text().splitlines()[-1])["params"]["arguments"]["path"], str(self.b.root / sid / "teil.glb"))
+
+    def test_large_exports_stay_on_the_server(self):
+        self.b.close()
+        self.b = Bridge(FAKE, MAG_FORMA_MAX_FILE="1000")
+        sid, _ = self.b.open()
+        status, body, _ = self.b.rpc("tools/call", {"name": "eval", "arguments": {"code": "x", "out": ["a.stl", "b.stl"]}}, sid, 3)
+        self.assertEqual([r["uri"].rsplit("/", 1)[1] for r in resources(body)], ["a.stl"])
+        self.assertIn("b.stl (684 Bytes) ist zu groß", text(body))
+
+    def test_every_call_goes_to_the_audit_log(self):
+        audit = FakeAudit()
+        self.addCleanup(audit.close)
+        self.b.close()
+        self.b = Bridge(FAKE, MAG_FORMA_AUDIT_URL=audit.url)
+        status, _, headers = self.b.rpc("initialize", {"protocolVersion": "2025-06-18"}, headers={"X-Mag-Bot": "noah"})
+        sid = headers["Mcp-Session-Id"]
+        self.b.rpc("tools/call", {"name": "eval", "arguments": {"code": "c = box(1,1,1)", "out": ["c.stl"]}}, sid, 2)
+        self.b.rpc("tools/call", {"name": "export", "arguments": {"path": "../x.stl"}}, sid, 3)
+        self.b.request("DELETE", "/mcp", None, {"Mcp-Session-Id": sid})
+        audit.wait(lambda: len(audit.events) >= 4, "open, two calls, end")
+        paths = {p for p, _ in audit.events}
+        events = [e for _, e in audit.events]
+        self.assertEqual(paths, {"/audit/v1/event"})
+        self.assertEqual([(e["source"], e["kind"], e["bot"], e["session"]) for e in events],
+                         [("forma", k, "noah", sid) for k in ("session_open", "tool_call", "tool_call", "session_end")])
+        ok, refused = events[1], events[2]
+        data = (self.b.root / sid / "c.stl").read_bytes()
+        self.assertEqual((ok["tool"], ok["outcome"], json.loads(ok["arguments"])["code"]), ("eval", "ok", "c = box(1,1,1)"))
+        self.assertEqual(ok["files"], [{"name": "c.stl", "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}])
+        self.assertIsInstance(ok["ms"], int)
+        self.assertEqual((refused["tool"], refused["outcome"]), ("export", "refused"))
+        self.assertIn("nur ein Dateiname", refused["error"])
+
+    def test_a_bot_name_that_is_not_one_is_ignored(self):
+        audit = FakeAudit()
+        self.addCleanup(audit.close)
+        self.b.close()
+        self.b = Bridge(FAKE, MAG_FORMA_AUDIT_URL=audit.url)
+        self.b.rpc("initialize", {}, headers={"X-Mag-Bot": "x\" or 1"})
+        audit.wait(lambda: audit.events, "session_open")
+        self.assertEqual(audit.events[0][1]["bot"], "")
 
     def test_paths_outside_the_folder_and_blend_are_refused(self):
         sid, _ = self.b.open()

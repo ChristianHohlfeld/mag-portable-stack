@@ -251,7 +251,10 @@ esac
         writer = open(models / "lena.gguf", "ab")
         s = wait("lena", "downloading")
         assert s["model"]["bytes"] == 100_000 and s["model"]["total"] == len(good), s
-        assert wait("noah", "missing")
+        missing = wait("noah", "missing")
+        # Says which file is missing and since when, not "size unknown".
+        assert missing["detail"].startswith("Datei fehlt: ") and missing["detail"].endswith("noah.gguf (keine Download-URL)"), missing
+        assert abs(missing["state_since"] - time.time()) < 60, missing
         time.sleep(4)  # twice the quiet time
         assert "start --no-block mag-model@" not in calls()
         assert "start --no-block mag-model-fetch@" not in calls(), calls()

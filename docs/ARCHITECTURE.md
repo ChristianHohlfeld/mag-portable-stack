@@ -1034,16 +1034,37 @@ answer within 110 s ends its session; at most 8 sessions, idle ones end
 after 30 minutes (their files stay). Only `Host` 127.0.0.1/localhost and no
 `Origin` are accepted. The unit runs as a dynamic user with no access to
 homes or room data, loopback only (`IPAddressDeny=any`), 4 GB.
-Logging: one line per session and call in the journal
-(`journalctl -u mag-forma`: session, tool, ok/error, duration, files) and
-every call in full in the session's `calls.jsonl` (forma-mcp's own
-journal). Health: `GET /api/forma/health` runs `forma-mcp` (initialize,
-tools/list) and gives `ok`, version and tools; `ops/health.sh` prints it.
+Every exported file goes back to the room as an embedded MCP resource
+(`resource.blob`, base64, at most 40 MB per call); the room stores it as a
+chat file under the bot's answer (`Plugins::Outcome::files`, kind `model` for
+`.stl`/`.glb`), so Chris gets the STL in the chat. The copy in the session's
+folder stays.
 
-Connecting it is the owner's step (settings, `POST /api/plugins`): name
-`forma`, URL `http://127.0.0.1:8797/mcp`, sign-in none; then the plugin is
-given to a bot in its sheet. The bots' tools are then
-`mcp__forma__eval` and so on.
+Logging: one line per session and call in the journal
+(`journalctl -u mag-forma`: session, bot, tool, ok/error, duration, files),
+every call in full in the session's `calls.jsonl` (forma-mcp's own journal),
+and every session and call as a `bot_event` in the central audit log
+`/var/log/mag-audit/<y>/<m>/<d>/events.jsonl` through the gateway's
+`POST /audit/v1/event` (`MAG_FORMA_AUDIT_URL`): `source: forma`, `kind`
+(`session_open`, `tool_call`, `session_end`), bot, session, tool, arguments,
+outcome, duration, files with size and SHA-256, the text of the answer
+(clipped). The room names the asking bot to a plugin on this machine in
+`X-Mag-Bot` (never to a remote one). Health: `GET /api/forma/health` runs
+`forma-mcp` (initialize, tools/list) and gives `ok`, version and tools;
+`ops/health.sh` prints it and which bots have the plugin.
+
+Connecting it is the stack's step, not the owner's: `mag-120.service` sets
+`MAG_ROOM_FORMA_URL=http://127.0.0.1:8797/mcp`, and at every start the room
+(`Plugins::seed_stack`) connects the plugin `forma` (sign-in none, its own
+guide for the bots: forma for every part, STL or print, never an HTML
+preview; longer tool descriptions, so the bots read the Forma-Pipe language)
+and gives it to every bot that has not had it yet, with approval `auto`
+(forma works in its session folder only). It retries in the background until
+the bridge answers. What the owner changes stays: a bot he took it from does
+not get it again, and a removed forma plugin leaves
+`STATE/mcp/forma.removed` and is not connected again. The bots' tools are
+`mcp__forma__eval`, `mcp__forma__inspect`, `mcp__forma__tx` and
+`mcp__forma__export`.
 
 ## Dictation (`ops/stt`)
 

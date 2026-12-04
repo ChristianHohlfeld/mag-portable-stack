@@ -60,12 +60,14 @@
       "thinking_control": "toggle",
       "model": {
         "path": "/home/chris/models/daisyrose-27b/DaisyRose-27B-Q6_K.gguf",
-        "local": true,
+        "url": "https://huggingface.co/RadixArk/DaisyRose-27B-GGUF/resolve/main/DaisyRose-27B-Q6_K.gguf",
+        "size": 22083659232,
         "sha256": "b483e2369b376f63bb85ebc0ff7a27fc5fef7f2d1e3890a58951343d9670e3d8"
       },
       "mmproj": {
         "path": "/home/chris/models/daisyrose-27b/mmproj-DaisyRose-27B-BF16.gguf",
-        "local": true,
+        "url": "https://huggingface.co/RadixArk/DaisyRose-27B-GGUF/resolve/main/mmproj-DaisyRose-27B-BF16.gguf",
+        "size": 931145856,
         "required": true,
         "sha256": "eee068e5186499b834ac5d0876a268a2fd560eeb7598d1b9e2a8e00ad1838617"
       },

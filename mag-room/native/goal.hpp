@@ -552,6 +552,105 @@ inline bool python_tool_call(std::string raw, const Val &offered, llm::ToolCall 
   return true;
 }
 
+// A stack plugin's call (forma: B-rep CAD in its own folder) that a model
+// wrote into its prose instead of calling it, e.g.
+//   mcp__forma__eval(code='units("mm")\nh = box(1,1,1)', out=["h.stl"])
+// Promoted only when it is the one such call in the text, the tool is
+// offered and the arguments are literals (strings, numbers, booleans, lists
+// of those) that match the schema. `rest` is the text without the call. The
+// plugin's approval rules still apply when it runs.
+inline bool embedded_stack_call(const std::string &text, const std::string &prefix, const Val &offered,
+                                llm::ToolCall &call, std::string &rest) {
+  if (prefix.empty() || text.size() > 32000) return false;
+  const size_t at = text.find(prefix);
+  if (at == std::string::npos || text.find(prefix, at + prefix.size()) != std::string::npos) return false;
+  if (at > 0 && (std::isalnum((unsigned char)text[at - 1]) || text[at - 1] == '_')) return false;
+  size_t i = at + prefix.size();
+  while (i < text.size() && (std::isalnum((unsigned char)text[i]) || text[i] == '_')) ++i;
+  const std::string name = text.substr(at, i - at);
+  const auto skip = [&] { while (i < text.size() && std::isspace((unsigned char)text[i])) ++i; };
+  const auto take = [&](char c) { skip(); if (i >= text.size() || text[i] != c) return false; ++i; return true; };
+  if (name.size() == prefix.size() || !take('(')) return false;
+  std::function<bool(Val &, int)> literal = [&](Val &v, int depth) -> bool {
+    skip();
+    if (i >= text.size()) return false;
+    if (text[i] == '[' && depth == 0) {
+      ++i;
+      v = Val::array();
+      if (take(']')) return true;
+      for (;;) {
+        Val item;
+        if (!literal(item, depth + 1)) return false;
+        v.push(item);
+        if (take(']')) return true;
+        if (!take(',')) return false;
+        if (take(']')) return true;
+      }
+    }
+    if (text[i] == '"' || text[i] == '\'') {
+      const char quote = text[i++];
+      std::string value;
+      while (i < text.size()) {
+        const char c = text[i++];
+        if (c == quote) { v = value; return true; }
+        if (c == '\n' || c == '\r') return false;
+        if (c != '\\') { value += c; continue; }
+        if (i >= text.size()) return false;
+        switch (const char e = text[i++]) {
+          case '\\': case '"': case '\'': value += e; break;
+          case 'n': value += '\n'; break;
+          case 't': value += '\t'; break;
+          default: return false;
+        }
+      }
+      return false;
+    }
+    const size_t start = i;
+    while (i < text.size() && text[i] != ',' && text[i] != ')' && text[i] != ']' && !std::isspace((unsigned char)text[i])) ++i;
+    const std::string token = text.substr(start, i - start);
+    if (token == "true" || token == "True") { v = true; return true; }
+    if (token == "false" || token == "False") { v = false; return true; }
+    static const std::regex number(R"([+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+))");
+    if (!std::regex_match(token, number)) return false;
+    v = std::strtod(token.c_str(), nullptr);
+    return true;
+  };
+  Val args = Val::object();
+  if (!take(')')) {
+    for (;;) {
+      skip();
+      const size_t k0 = i;
+      while (i < text.size() && (std::isalnum((unsigned char)text[i]) || text[i] == '_')) ++i;
+      const std::string key = text.substr(k0, i - k0);
+      if (key.empty() || args.find(key) || !take('=')) return false;
+      Val value;
+      if (!literal(value, 0)) return false;
+      args[key] = value;
+      if (take(')')) break;
+      if (!take(',')) return false;
+      if (take(')')) break;
+    }
+  }
+  llm::ToolCall parsed;
+  parsed.id = "call_text_" + random_hex(5);
+  parsed.name = name;
+  parsed.arguments = mj::dump(args);
+  parsed.valid = true;
+  std::string why;
+  if (!args_ok(offered, parsed, why)) return false;
+  // The text around it stays; a code fence that only held the call goes with it.
+  std::string before = text.substr(0, at), after = text.substr(i);
+  const size_t fence = before.rfind("```");
+  if (fence != std::string::npos && trim(before.substr(fence + 3)).find_first_of(" \n") == std::string::npos &&
+      starts_with(trim(after), "```")) {
+    before.resize(fence);
+    after = trim(after).substr(3);
+  }
+  rest = trim(trim(before) + "\n\n" + trim(after));
+  call = std::move(parsed);
+  return true;
+}
+
 // ---- page memory ------------------------------------------------------------
 inline bool direct_link(const std::string &url); // defined with evidence ranking below
 inline void absorb(Val &g, const Val &page, int version) {

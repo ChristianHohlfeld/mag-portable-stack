@@ -4,6 +4,11 @@
 // started. A secret stays in STATE/mcp/<id>.secret (0600) and never reaches
 // the browser or a prompt.
 //
+// Stack plugins: a service this stack runs itself on this machine (forma,
+// ops/forma) is connected by the room at start (seed_stack) and given to
+// every bot once, without the owner's settings. The owner may still take it
+// from a bot or remove it; a removed stack plugin stays removed.
+//
 // The tool list of a server is kept in servers.json and only changes when the
 // owner connects or refreshes it, so a bot's tools (and with them its prompt
 // prefix) change only when the owner changes them. A tool that is not marked
@@ -25,6 +30,48 @@ public:
   explicit Plugins(Room &room) : room_(room) {
     servers_ = read_json(dir() + "/servers.json");
     if (!servers_.isArr()) servers_ = Val::array();
+  }
+  ~Plugins() {
+    {
+      std::lock_guard<std::mutex> lk(seed_mu_);
+      seed_stop_ = true;
+    }
+    seed_cv_.notify_all();
+    if (seeder_.joinable()) seeder_.join();
+  }
+
+  // ---- stack plugins -----------------------------------------------------------
+  // forma (ops/forma): B-rep CAD on this machine. What the bots are told about it.
+  static constexpr const char *kFormaId = "forma";
+  static constexpr const char *kFormaGuide =
+      "forma ist dein CAD-Werkzeug auf diesem Server. Für jedes 3D-Teil, Bauteil, Gehäuse, Halter, Ersatzteil, jede Druckvorlage "
+      "und jede STL-, 3MF-, STEP- oder GLB-Datei rufst du das Werkzeug mcp__forma__eval auf, als echten Werkzeugaufruf: "
+      "nie als Text, Pseudocode oder Codeblock in der Antwort, und nie stattdessen HTML, three.js, OpenSCAD oder ein Skript. "
+      "Eine HTML-Vorschau ist kein druckbares Teil. "
+      "eval hat zwei Argumente: code (Forma-Pipe) und out (Liste reiner Dateinamen ohne Ordner, z. B. [\"halter.stl\"]). "
+      "Forma-Pipe ist kein Python: eine Anweisung pro Zeile, kein Semikolon, keine Methoden mit Punkt (nicht a.move(…), nicht a.cut(…)). "
+      "Operationen hängst du mit | an, Positionen gibst du mit at=(x,y,z). Erste Zeile units(\"mm\"); box(sx,sy,sz) und cyl(r,h) "
+      "liegen mittig um den Ursprung, Z zeigt nach oben, cyl(r,h) nimmt den Radius. Bewährtes Beispiel, eine Platte 60 x 30 x 4 mm "
+      "mit zwei Löchern (Ø 4 mm, 40 mm Abstand): Zeile 1 units(\"mm\"), Zeile 2 "
+      "halter = box(60,30,4) | cut(cyl(2,10), at=(-20,0,0)) | cut(cyl(2,10), at=(20,0,0)). "
+      "Ein Teil aus mehreren Körpern verbindest du mit | add(…); out exportiert nur das zuletzt definierte Teil (sonst scene=true). "
+      "Jede exportierte Datei erscheint von selbst als Datei im Chat bei Chris. "
+      "Erst wenn eval OK und WT=ok (wasserdicht) meldet, nennst du Chris Dateiname und Außenmaße (size=[…]); behaupte nie eine Datei, "
+      "die eval nicht gemeldet hat. Meldet eval einen Fehler, lies die Meldung und ändere genau diese Stelle; schicke nie denselben "
+      "code zweimal. inspect(topic=…) zeigt Spezialthemen, tx(action=\"undo\") nimmt einen Schritt zurück.";
+
+  // Connects the stack's own services and gives each to every bot once
+  // (approval "auto": forma works in its own folder only). Runs in the
+  // background until the service answers; idempotent across restarts.
+  void seed_stack(const std::string &forma_url) {
+    if (forma_url.empty() || !check_url(forma_url).empty() || !private_host(host_of(forma_url))) return;
+    seeder_ = std::thread([this, forma_url] {
+      for (int wait = 3;; wait = std::min(wait * 2, 300)) {
+        if (seed_forma(forma_url)) return;
+        std::unique_lock<std::mutex> lk(seed_mu_);
+        if (seed_cv_.wait_for(lk, std::chrono::seconds(wait), [&] { return seed_stop_; })) return;
+      }
+    });
   }
 
   static bool is_tool(const std::string &name) { return starts_with(name, "mcp__"); }
@@ -143,6 +190,7 @@ public:
       store_locked();
     }
     if (safe_id(id)) unlink((dir() + "/" + id + ".secret").c_str());
+    if (id == kFormaId) write_atomic(dir() + "/" + id + ".removed", "removed by the owner\n", 0600); // seed_stack leaves it out from now on
     // No bot keeps a binding to a server that is gone.
     const Val bots = room_.bots();
     for (auto &b : bots.asArr())
@@ -209,7 +257,7 @@ public:
         tool.read_only = jbool(t, "read_only");
         Val fn = Val::object();
         fn["name"] = tool.fn;
-        fn["description"] = "[Plugin " + sname + "] " + clip(jstr(t, "description"), 700);
+        fn["description"] = "[Plugin " + sname + "] " + clip(jstr(t, "description"), desc_max(srv));
         const Val *schema = t.find("input_schema");
         fn["parameters"] = schema && schema->isObj() ? *schema : jparse(R"({"type":"object","properties":{}})");
         Val def = Val::object();
@@ -262,11 +310,16 @@ public:
     return rest.substr(sep + 2) + " · " + (srv ? jstr(*srv, "name") : rest.substr(0, sep)); // the tool first: a narrow card cuts the end
   }
 
+  struct File {
+    std::string name, data;
+  };
   struct Outcome {
     std::string text;
     bool ok = true;
     bool refused = false; // Chris said no or did not answer: not a step to try another way
+    std::vector<File> files; // files the tool handed over (embedded resources): they go into the chat
   };
+  static constexpr size_t kMaxFileBytes = 40u << 20, kMaxFiles = 8;
   // Calls a plugin tool for a bot. `ask` shows a pending approval to the owner
   // (an object) and takes it away again (null).
   Outcome call(const std::string &bot_id, const std::string &fn, const Val &args, const Cancel *cancel, bool web,
@@ -325,6 +378,10 @@ public:
 
 private:
   Room &room_;
+  std::mutex seed_mu_;
+  std::condition_variable seed_cv_;
+  bool seed_stop_ = false;
+  std::thread seeder_;
   std::mutex mu_;
   Val servers_;
   std::map<std::string, std::string> sessions_; // "<server>|<bot>" -> session id
@@ -338,6 +395,66 @@ private:
   };
 
   std::string dir() const { return room_.cfg.state_dir + "/mcp"; }
+  // How much of a tool's description a bot reads: a stack plugin's own language needs more.
+  static size_t desc_max(const Val &srv) { return (size_t)std::clamp(jnum(srv, "desc_max", 700), 200.0, 4000.0); }
+
+  // One pass of seed_stack for forma; false: try again later.
+  bool seed_forma(const std::string &url) {
+    if (exists(dir() + "/" + kFormaId + ".removed")) return true; // the owner removed it
+    Val srv = Val::object();
+    bool known = false;
+    {
+      std::lock_guard<std::mutex> lk(mu_);
+      if (const Val *k = find_locked(kFormaId)) srv = *k, known = true;
+      else if (servers_.size() >= 16) return true;
+    }
+    srv["id"] = kFormaId;
+    srv["name"] = "forma";
+    srv["url"] = url;
+    srv["auth"] = "none";
+    srv["preset"] = "forma";
+    srv["guide"] = kFormaGuide;
+    srv["desc_max"] = 2600.0;
+    srv = probe(srv);
+    const bool ok = jstr(srv, "status") == "ok";
+    if (!ok && !known) return false; // only a service that answered is listed
+    Val seeded = Val::array();
+    {
+      std::lock_guard<std::mutex> lk(mu_);
+      if (Val *k = find_locked(kFormaId)) {
+        if (const Val *was = k->find("seeded"); was && was->isArr()) seeded = *was;
+        *k = srv;
+      } else {
+        servers_.push(srv);
+      }
+      store_locked();
+    }
+    if (!ok) return false;
+    // Every bot gets it once; what the owner changes later stays as he set it.
+    bool more = false;
+    for (auto &b : room_.bots().asArr()) {
+      const std::string id = jstr(b, "id");
+      if (id.empty() || has(&seeded, id)) continue;
+      room_.update_bot(id, [&](Val &me) {
+        Val &plugins = me["plugins"];
+        if (!plugins.isObj()) plugins = Val::object();
+        if (plugins.find(kFormaId)) return;
+        Val bind = Val::object();
+        bind["approval"] = "auto";
+        bind["off"] = Val::array();
+        bind["always"] = Val::array();
+        plugins[kFormaId] = bind;
+      });
+      seeded.push(Val(id));
+      more = true;
+    }
+    if (more) {
+      std::lock_guard<std::mutex> lk(mu_);
+      if (Val *k = find_locked(kFormaId)) (*k)["seeded"] = seeded;
+      store_locked();
+    }
+    return true;
+  }
   Val *find_locked(const std::string &id) {
     if (!servers_.isArr()) return nullptr;
     for (auto &s : *servers_.arr)
@@ -423,7 +540,7 @@ private:
 
   // ---- transport ---------------------------------------------------------------
   http::ClientResult post(const Val &srv, const std::string &secret, const std::string &session, const std::string &payload,
-                          int timeout_s, bool initialized, const Cancel *cancel) {
+                          int timeout_s, bool initialized, const Cancel *cancel, const std::string &bot = "") {
     http::ClientResult bad;
     const std::string url = jstr(srv, "url");
     bad.error = check_url(url);
@@ -434,12 +551,15 @@ private:
     opt.timeout_s = timeout_s;
     opt.connect_timeout_s = 8;
     opt.cancel = cancel;
-    opt.cap = 8u << 20;
     opt.direct = private_host(host_of(url)); // everything else leaves through the audit proxy
+    // A service on this machine may hand over files (a CAD export); a remote one answers in text.
+    opt.cap = opt.direct ? 64u << 20 : 8u << 20;
     opt.want_header = "Mcp-Session-Id";
     opt.headers = {{"Content-Type", "application/json"}, {"Accept", "application/json, text/event-stream"}};
     if (initialized) opt.headers.push_back({"MCP-Protocol-Version", kProtocol});
     if (!session.empty()) opt.headers.push_back({"Mcp-Session-Id", session});
+    // A service on this machine learns which bot asks (for its audit log); a remote one does not.
+    if (opt.direct && !bot.empty()) opt.headers.push_back({"X-Mag-Bot", bot});
     const std::string auth = jstr(srv, "auth");
     if (!secret.empty() && secret.find_first_of("\r\n") == std::string::npos) {
       if (auth == "header" && !jstr(srv, "header").empty()) opt.headers.push_back({jstr(srv, "header"), secret});
@@ -505,14 +625,14 @@ private:
     return "HTTP " + std::to_string(h.status) + (msg.empty() ? "" : ": " + msg);
   }
   Val rpc(const Val &srv, const std::string &secret, const std::string &session, const std::string &method, const Val &params,
-          int timeout_s, const Cancel *cancel, std::string *new_session = nullptr) {
+          int timeout_s, const Cancel *cancel, std::string *new_session = nullptr, const std::string &bot = "") {
     const double id = (double)rpc_id_++;
     Val req = Val::object();
     req["jsonrpc"] = "2.0";
     req["id"] = id;
     req["method"] = method;
     req["params"] = params;
-    const http::ClientResult h = post(srv, secret, session, mj::dump(req), timeout_s, method != "initialize", cancel);
+    const http::ClientResult h = post(srv, secret, session, mj::dump(req), timeout_s, method != "initialize", cancel, bot);
     if (new_session) *new_session = h.header;
     if (h.error.empty() && h.status == 404 && !session.empty()) throw SessionGone();
     if (!h.error.empty() || h.status < 200 || h.status >= 300) throw std::runtime_error(http_error(h));
@@ -526,7 +646,8 @@ private:
     return r ? *r : Val::object();
   }
   // initialize + notifications/initialized; returns the session id (may be empty).
-  std::string initialize(const Val &srv, const std::string &secret, const Cancel *cancel, Val *server_info = nullptr) {
+  std::string initialize(const Val &srv, const std::string &secret, const Cancel *cancel, Val *server_info = nullptr,
+                         const std::string &bot = "") {
     Val p = Val::object(), client = Val::object();
     p["protocolVersion"] = kProtocol;
     p["capabilities"] = Val::object();
@@ -535,7 +656,7 @@ private:
     client["version"] = "1";
     p["clientInfo"] = client;
     std::string session;
-    const Val r = rpc(srv, secret, "", "initialize", p, 20, cancel, &session);
+    const Val r = rpc(srv, secret, "", "initialize", p, 20, cancel, &session, bot);
     if (server_info) {
       Val info = Val::object();
       if (const Val *si = r.find("serverInfo")) {
@@ -550,7 +671,7 @@ private:
     Val note = Val::object();
     note["jsonrpc"] = "2.0";
     note["method"] = "notifications/initialized";
-    post(srv, secret, session, mj::dump(note), 10, true, cancel);
+    post(srv, secret, session, mj::dump(note), 10, true, cancel, bot);
     return session;
   }
   Val fetch_tools(const Val &srv, const std::string &secret, const std::string &session) {
@@ -570,7 +691,7 @@ private:
           std::string title = jstr(t, "title");
           if (title.empty() && notes) title = jstr(*notes, "title");
           if (!title.empty()) o["title"] = clip(title, 120);
-          o["description"] = clip(jstr(t, "description"), 1024);
+          o["description"] = clip(jstr(t, "description"), 4000);
           const Val *schema = t.find("inputSchema");
           o["input_schema"] = schema && schema->isObj() ? *schema : jparse(R"({"type":"object","properties":{}})");
           o["read_only"] = notes && jbool(*notes, "readOnlyHint");
@@ -606,6 +727,8 @@ private:
   // What a tool gave back, as text for the model; a tool that reports an error has failed.
   static Outcome format(const Val &r) {
     std::string out;
+    std::vector<File> files;
+    size_t file_bytes = 0;
     if (const Val *content = r.find("content"); content && content->isArr())
       for (auto &part : content->asArr()) {
         const std::string type = jstr(part, "type");
@@ -614,8 +737,19 @@ private:
         else if (type == "image" || type == "audio") piece = "[" + type + " " + jstr(part, "mimeType") + ", " + std::to_string(jstr(part, "data").size() * 3 / 4) + " Bytes]";
         else if (type == "resource") {
           if (const Val *res = part.find("resource")) {
-            piece = jstr(*res, "text");
-            if (piece.empty()) piece = "[Ressource " + jstr(*res, "uri") + "]";
+            const std::string uri = jstr(*res, "uri"), blob = jstr(*res, "blob");
+            std::string name = uri.substr(uri.find_last_of('/') + 1);
+            name = safe_name(name.substr(0, name.find_first_of("?#")));
+            if (!blob.empty() && !name.empty() && files.size() < kMaxFiles && blob.size() / 4 * 3 <= kMaxFileBytes) {
+              File f{name, b64_decode(blob)};
+              if (!f.data.empty() && file_bytes + f.data.size() <= 2 * kMaxFileBytes) {
+                file_bytes += f.data.size();
+                piece = "[Datei " + name + ", " + std::to_string(f.data.size()) + " Bytes: liegt jetzt als Datei im Chat bei Chris]";
+                files.push_back(std::move(f));
+              }
+            }
+            if (piece.empty()) piece = jstr(*res, "text");
+            if (piece.empty()) piece = "[Ressource " + uri + "]";
           }
         } else if (type == "resource_link") piece = "[Link " + jstr(part, "name") + " " + jstr(part, "uri") + "]";
         if (piece.empty()) continue;
@@ -626,7 +760,9 @@ private:
     if (out.empty()) out = "(leeres Ergebnis)";
     const Val *err = r.find("isError");
     const bool failed = err && err->truthy();
-    return {clip(mj::utf8_fix(failed ? "Fehler: " + out : out), 12000, "\n…[gekürzt]"), !failed};
+    Outcome o{clip(mj::utf8_fix(failed ? "Fehler: " + out : out), 12000, "\n…[gekürzt]"), !failed};
+    if (!failed) o.files = std::move(files);
+    return o;
   }
   // One session per server and bot: a server may keep a working state per
   // session, and the bots must not share it.
@@ -646,12 +782,12 @@ private:
         else fresh = true;
       }
       if (fresh) {
-        session = initialize(srv, secret, cancel);
+        session = initialize(srv, secret, cancel, nullptr, bot);
         std::lock_guard<std::mutex> lk(mu_);
         sessions_[key] = session;
       }
       try {
-        return format(rpc(srv, secret, session, "tools/call", p, timeout, cancel));
+        return format(rpc(srv, secret, session, "tools/call", p, timeout, cancel, nullptr, bot));
       } catch (const SessionGone &) {
         std::lock_guard<std::mutex> lk(mu_);
         sessions_.erase(key);

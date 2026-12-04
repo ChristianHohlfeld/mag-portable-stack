@@ -21,6 +21,8 @@ int main() {
   Idol idol(room);
   Scenes scenes(room);
   Plugins plugins(room);
+  // forma (ops/forma) when the stack runs it: connected and given to the bots without the owner's settings.
+  plugins.seed_stack(env("MAG_ROOM_FORMA_URL"));
   Engine engine(room, guests, scenes, plugins);
   engine.imagine = [&idol](const std::string &prompt, int w, int h, const std::string &by, std::string &error, const std::string &then_video) { return idol.imagine(prompt, w, h, by, error, then_video); };
   // A bot names a picture as the chat shows it; without a name the newest picture.

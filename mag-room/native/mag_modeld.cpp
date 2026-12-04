@@ -447,6 +447,8 @@ struct Bot {
   Artifact model, draft, mmproj; // weights; optional drafter; optional vision projector
 
   std::string state = "unknown", detail;
+  std::string state_seen;  // the state state_since belongs to
+  time_t state_since = 0;  // since when the bot is in its state: "loading" for 80 minutes is something else than for 30 seconds
   bool ever_ready = false;       // since the current unit start
   bool observed_start = false;
   Clock::time_point model_verified_at{};
@@ -887,8 +889,12 @@ static void step(Bot &b) {
   }
   if (!maya && m.verify == Artifact::RUNNING) { b.state = "verifying"; return; }
   if (!maya && m.verify != Artifact::OK) {
-    b.state = m.exists || m.writer ? "downloading" : "missing";
-    if (!m.local_dir.empty()) b.detail = "Erwartet eine einzelne lokale Q6-GGUF-Datei";
+    // Say what is really the matter: a file nobody fetches is missing, not loading.
+    const bool fetches = g_auto_download && !m.url.empty() && access("/etc/mag-stack/no-model-download", F_OK) != 0;
+    b.state = m.writer || (m.exists && fetches) ? "downloading" : "missing";
+    if (!m.local_dir.empty()) b.detail = "Erwartet eine einzelne lokale Q6-GGUF-Datei in " + m.local_dir;
+    else if (!m.exists && !m.writer) b.detail = "Datei fehlt: " + m.path + (m.url.empty() ? " (keine Download-URL)" : fetches ? "" : " (automatischer Download ist aus)");
+    else if (!m.writer && !fetches) b.detail = "Datei unvollständig, niemand lädt sie: " + m.path;
     else if (!m.expected()) b.detail = "Größe bei Hugging Face noch nicht bekannt";
     else if (!m.writer && now - m.last_growth > std::chrono::seconds(g_quiet_s))
       b.detail = "Download wird fortgesetzt";
@@ -910,7 +916,7 @@ static void step(Bot &b) {
   if (p.required && (p.verify != Artifact::OK || flag(b.id, "mmproj.off"))) {
     b.state = p.verify == Artifact::BAD ? "corrupt" : p.exists ? "verifying" : "missing";
     if (flag(b.id, "mmproj.off")) b.state = "failed";
-    b.detail = "Benötigter Vision-Projektor ist nicht verfügbar";
+    b.detail = "Benötigter Vision-Projektor ist nicht verfügbar: " + p.path;
     return;
   }
   if (p.local_file && p.exists && (p.verify == Artifact::UNKNOWN || p.verify == Artifact::RUNNING) &&
@@ -1006,6 +1012,7 @@ static void write_status(const std::map<std::string, Bot> &bots) {
     const Bot &b = kv.second;
     Val v = Val::object();
     v["state"] = b.state;
+    if (b.state_since) v["state_since"] = (double)b.state_since;
     v["label"] = b.label;
     v["thinking_control"] = b.thinking_control;
     // The exact weights: file name without directory and ".gguf".
@@ -1241,6 +1248,10 @@ int main(int argc, char **argv) {
         continue;
       }
       step(kv.second);
+      if (kv.second.state != kv.second.state_seen) {
+        kv.second.state_seen = kv.second.state;
+        kv.second.state_since = time(nullptr);
+      }
       const std::string now = kv.second.state + (kv.second.detail.empty() ? "" : " (" + kv.second.detail + ")");
       if (last[kv.first] != now) logf(kv.first + ": " + now);
       last[kv.first] = now;

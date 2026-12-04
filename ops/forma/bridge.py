@@ -11,15 +11,24 @@ forma runs as a program of its own (GPL-3.0-or-later), never linked into a
 MAG binary. A file a tool exports is only ever a plain file name and lands in
 the session's folder (MAG_FORMA_ROOT/<session>/), nowhere else; the Blender
 bridge of forma (.blend, it starts a program) is not offered. Each call is
-logged as one line to the journal (journalctl -u mag-forma) and in full by
-forma-mcp itself into the session's calls.jsonl.
+logged as one line to the journal (journalctl -u mag-forma), in full by
+forma-mcp itself into the session's calls.jsonl, and as one event in the
+central audit log (/var/log/mag-audit through the gateway's POST
+/audit/v1/event: bot, tool, arguments, outcome, duration, files with SHA-256).
+
+A file a call exported goes back to the room as an embedded MCP resource
+(base64 `blob`); the room puts it into the chat as a file. The copy in the
+session's folder stays.
 
   GET  /api/forma/health   {"ok": true, ...} when forma-mcp answers
   POST /mcp                JSON-RPC (initialize, tools/list, tools/call, ping)
   DELETE /mcp              ends the session (Mcp-Session-Id)
 """
+import base64
+import hashlib
 import json
 import os
+import urllib.request
 import queue
 import re
 import subprocess
@@ -37,6 +46,11 @@ TIMEOUT_S = max(5, int(os.environ.get("MAG_FORMA_TIMEOUT_S", "110")))  # below t
 IDLE_S = max(60, int(os.environ.get("MAG_FORMA_IDLE_S", "1800")))
 MAX_SESSIONS = max(1, int(os.environ.get("MAG_FORMA_MAX_SESSIONS", "8")))
 MAX_BODY = 4 << 20
+MAX_FILE = int(os.environ.get("MAG_FORMA_MAX_FILE", str(40 << 20)))  # the room takes up to 40 MB per file
+AUDIT_URL = os.environ.get("MAG_FORMA_AUDIT_URL", "")  # http://127.0.0.1:8080/audit/v1/event; empty: no audit events
+MIME = {".stl": "model/stl", ".glb": "model/gltf-binary", ".gltf": "model/gltf+json", ".obj": "model/obj",
+        ".3mf": "model/3mf", ".step": "model/step", ".stp": "model/step", ".svg": "image/svg+xml", ".png": "image/png"}
+BOT_NAME = re.compile(r"[a-z][a-z0-9_-]{0,31}")
 PROTOCOLS = ("2025-06-18", "2025-03-26", "2024-11-05")
 FILE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
 EXPORTS = (".glb", ".gltf", ".step", ".stp", ".3mf", ".stl", ".obj", ".svg", ".png")
@@ -44,8 +58,54 @@ READ_ONLY = {"inspect"}
 INSTRUCTIONS = (
     "forma: B-rep CAD modelling (Forma-Pipe). Each session has its own scene. "
     "Export paths (eval out[], export path/paths) are plain file names such as "
-    "'teil.stl'; they are saved in this session's folder on the server. "
+    "'teil.stl'; every exported file is handed to the chat as a file. "
     "Formats: " + " ".join(EXPORTS) + ".")
+
+
+class Audit:
+    """Hands events to the audit gateway in order, off the request thread.
+    The gateway may be restarting: an event that cannot be delivered is
+    logged to the journal instead, never retried forever."""
+
+    def __init__(self, url):
+        self.url = url
+        self.q = queue.Queue(maxsize=1000)
+        if url:
+            threading.Thread(target=self._run, daemon=True).start()
+
+    def __call__(self, **event):
+        if not self.url:
+            return
+        event = dict(source="forma", **event)
+        try:
+            self.q.put_nowait(event)
+        except queue.Full:
+            log("audit queue full; event dropped:", event.get("kind"), event.get("tool", ""))
+
+    def _run(self):
+        while True:
+            event = self.q.get()
+            body = json.dumps(event, ensure_ascii=False).encode()
+            for attempt in range(3):
+                try:
+                    req = urllib.request.Request(self.url, data=body, method="POST",
+                                                 headers={"Content-Type": "application/json"})
+                    with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=5) as r:
+                        r.read()
+                    break
+                except OSError as e:
+                    if attempt == 2:
+                        log("audit event not delivered:", event.get("kind"), event.get("tool", ""), str(e)[:120])
+                    else:
+                        time.sleep(1 + attempt)
+
+
+audit = Audit(AUDIT_URL)
+
+
+def clip(value, limit):
+    text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+    return text if len(text) <= limit else text[:limit] + "…"
 
 
 def log(*parts):
@@ -63,8 +123,9 @@ class UnknownSession(Exception):
 class Session:
     """One forma-mcp process and its folder."""
 
-    def __init__(self):
+    def __init__(self, bot=""):
         self.id = uuid.uuid4().hex
+        self.bot = bot
         self.dir = ROOT / self.id
         self.dir.mkdir(parents=True, mode=0o700)
         self.lock = threading.Lock()
@@ -141,9 +202,10 @@ def reap(now=None):
     for s in old:
         s.close()
         log(s.id[:8], "session ended (idle)")
+        audit(kind="session_end", session=s.id, bot=s.bot, reason="idle")
 
 
-def open_session():
+def open_session(bot=""):
     reap()
     with sessions_lock:
         if len(sessions) >= MAX_SESSIONS:
@@ -154,16 +216,23 @@ def open_session():
             sessions.pop(oldest.id)
             oldest.close()
             log(oldest.id[:8], "session ended (room for a new one)")
-        s = Session()
+            audit(kind="session_end", session=oldest.id, bot=oldest.bot, reason="room for a new one")
+        s = Session(bot)
         sessions[s.id] = s
     return s
 
 
+UMLAUTS = str.maketrans({"ä": "ae", "ö": "oe", "ü": "ue", "Ä": "Ae", "Ö": "Oe", "Ü": "Ue", "ß": "ss", " ": "_"})
+
+
 def export_name(value):
-    """A plain file name for the session's folder, or Refused."""
-    if not isinstance(value, str) or not FILE_NAME.fullmatch(value.strip()):
+    """A plain file name for the session's folder, or Refused. A name in
+    German ('hülse.stl') is spelled out ('huelse.stl'); a folder never passes."""
+    if not isinstance(value, str) or "/" in value or "\\" in value or value.strip().startswith("."):
         raise Refused(f"Exportpfad {value!r}: nur ein Dateiname wie 'teil.stl' (ohne Ordner)")
-    name = value.strip()
+    name = re.sub(r"[^A-Za-z0-9._-]", "_", value.strip().translate(UMLAUTS))
+    if not FILE_NAME.fullmatch(name):
+        raise Refused(f"Exportpfad {value!r}: nur ein Dateiname wie 'teil.stl' (Buchstaben, Ziffern, . _ -)")
     if not name.lower().endswith(EXPORTS):
         raise Refused(f"Exportpfad {name!r}: Formate " + " ".join(EXPORTS))
     return name
@@ -199,12 +268,34 @@ def tools_for_room(result):
         notes["readOnlyHint"] = t.get("name") in READ_ONLY
         t["annotations"] = notes
         if t.get("name") in ("eval", "export"):
-            t["description"] = (t.get("description") or "") + "\nExport paths: plain file names (e.g. 'teil.stl'), saved in this session's folder; no .blend."
+            t["description"] = ((t.get("description") or "").replace(".blend/", "") +
+                                "\nExport paths: plain file names (e.g. 'teil.stl'); each exported file appears in the chat as a file; no .blend.")
         tools.append(t)
     return {"tools": tools}
 
 
-def handle(msg, session_id):
+def attach(folder, names):
+    """The exported files as MCP embedded resources (and what the audit log keeps of them)."""
+    parts, seen, kept, total = [], [], set(), 0
+    for n in names:
+        f = folder / n
+        if n in kept or not f.is_file():
+            continue
+        kept.add(n)
+        data = f.read_bytes()
+        seen.append({"name": n, "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()})
+        if len(data) > MAX_FILE or total + len(data) > MAX_FILE:
+            parts.append({"type": "text", "text": f"{n} ({len(data)} Bytes) ist zu groß für den Chat (zusammen höchstens {MAX_FILE} Bytes je Aufruf)."})
+            continue
+        total += len(data)
+        ext = os.path.splitext(n)[1].lower()
+        parts.append({"type": "resource", "resource": {"uri": f"forma://{folder.name[:8]}/{n}",
+                                                      "mimeType": MIME.get(ext, "application/octet-stream"),
+                                                      "blob": base64.b64encode(data).decode()}})
+    return parts, seen
+
+
+def handle(msg, session_id, bot=""):
     """One JSON-RPC message; (answer or None, session id to send back)."""
     if not isinstance(msg, dict) or msg.get("jsonrpc") != "2.0" or not isinstance(msg.get("method"), str):
         return {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "invalid request"}}, None
@@ -216,7 +307,7 @@ def handle(msg, session_id):
     def fail(code, text):
         return {"jsonrpc": "2.0", "id": rid, "error": {"code": code, "message": text}}
     if method == "initialize":
-        s = open_session()
+        s = open_session(bot)
         try:
             with s.lock:
                 info = s.call("initialize", params, timeout=20)
@@ -226,7 +317,8 @@ def handle(msg, session_id):
             s.close()
             raise
         asked = params.get("protocolVersion") if isinstance(params, dict) else None
-        log(s.id[:8], "session opened")
+        log(s.id[:8], "session opened", *([f"bot {bot}"] if bot else []))
+        audit(kind="session_open", session=s.id, bot=bot)
         return ok({"protocolVersion": asked if asked in PROTOCOLS else PROTOCOLS[0],
                    "capabilities": {"tools": {}},
                    "serverInfo": info.get("serverInfo") or {"name": "forma-mcp"},
@@ -245,23 +337,34 @@ def handle(msg, session_id):
             return fail(-32601, f"method not found: {method}"), None
         tool = str(params.get("name") or "")
         t0 = time.monotonic()
+        asked = params.get("arguments")
         try:
-            args, names = confine(tool, params.get("arguments"), s.dir)
+            args, names = confine(tool, asked, s.dir)
         except Refused as e:
             log(s.id[:8], "call", tool, "refused:", e)
+            audit(kind="tool_call", session=s.id, bot=s.bot, tool=tool, arguments=clip(asked, 16000), outcome="refused", error=str(e))
             return ok({"content": [{"type": "text", "text": f"ERR: {e}"}], "isError": True}), None
-        result = s.call("tools/call", {"name": tool, "arguments": args})
-        done = []
-        for n in names:
-            f = s.dir / n
-            if f.is_file():
-                done.append(f"{n} ({f.stat().st_size} Bytes)")
-        if done:
-            content = list(result.get("content") or [])
-            content.append({"type": "text", "text": f"Gespeichert in {s.dir}: " + ", ".join(done)})
-            result = dict(result, content=content)
+        try:
+            result = s.call("tools/call", {"name": tool, "arguments": args})
+        except Refused as e:
+            ms = int((time.monotonic() - t0) * 1000)
+            audit(kind="tool_call", session=s.id, bot=s.bot, tool=tool, arguments=clip(asked, 16000), outcome="error", error=str(e), ms=ms)
+            raise
+        # forma names the server's folder; the bot and Chris only need the file name.
+        result = dict(result, content=[dict(c, text=c["text"].replace(str(s.dir) + "/", ""))
+                                       if isinstance(c, dict) and isinstance(c.get("text"), str) else c
+                                       for c in result.get("content") or []])
+        # A file is only handed over when the call worked (strict eval rolls a failed one back).
+        files, seen = attach(s.dir, names) if not result.get("isError") else ([], [])
+        if files:
+            result = dict(result, content=list(result.get("content") or []) + files)
         ms = int((time.monotonic() - t0) * 1000)
-        log(s.id[:8], "call", tool, "error" if result.get("isError") else "ok", f"{ms} ms", *(["files:", ", ".join(done)] if done else []))
+        failed = bool(result.get("isError"))
+        done = [f"{f['name']} ({f['bytes']} Bytes)" for f in seen]
+        log(s.id[:8], "call", tool, "error" if failed else "ok", f"{ms} ms", *(["files:", ", ".join(done)] if done else []))
+        text = "\n".join(c.get("text", "") for c in result.get("content") or [] if isinstance(c, dict) and c.get("type") == "text")
+        audit(kind="tool_call", session=s.id, bot=s.bot, tool=tool, arguments=clip(asked, 16000),
+              outcome="error" if failed else "ok", ms=ms, files=seen, result=clip(text, 4000))
         s.used = time.monotonic()
         return ok(result), None
 
@@ -334,6 +437,7 @@ class API(BaseHTTPRequestHandler):
         with s.lock:
             s.close()
         log(s.id[:8], "session ended (client)")
+        audit(kind="session_end", session=s.id, bot=s.bot, reason="client")
         return self.send(204)
 
     def do_POST(self):
@@ -351,10 +455,12 @@ class API(BaseHTTPRequestHandler):
         batch = isinstance(body, list)
         answers, new_session = [], None
         sid = self.headers.get("Mcp-Session-Id")
+        bot = (self.headers.get("X-Mag-Bot") or "").strip().lower()
+        bot = bot if BOT_NAME.fullmatch(bot) else ""
         try:
             for msg in body if batch else [body]:
                 try:
-                    answer, opened = handle(msg, sid)
+                    answer, opened = handle(msg, sid, bot)
                 except Refused as e:
                     rid = msg.get("id") if isinstance(msg, dict) else None
                     log((sid or "-")[:8], "error:", e)

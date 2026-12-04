@@ -48,8 +48,8 @@ for f in run.sh run-mi50.sh gpu-guard.py mi50-mtp.py maya-glm53.py maya-recovery
   install_if_changed "$SOURCE/ops/models/$f" "$LIB/$f" 0755
 done
 # Paths and the unit's user follow this host's owner (ops/host.env).
-# A software deploy must not silently change local model selection.
-# Replace the retired uncensored default once, or on explicit operator request.
+# A software deploy must not silently change local model selection: the
+# manifest is written on a new host or on explicit operator request only.
 replace=${MAG_REPLACE_MODEL_CONFIG:-0}
 maya_active=0
 if [[ -f $LIB/models.json ]] && jq -e '.bots.qwen.gpu_runtime_variant == "maya-glm53"' "$LIB/models.json" >/dev/null; then
@@ -72,7 +72,7 @@ if [[ $replace != 0 && $replace != 1 ]]; then
   fi
   install_if_changed "$candidate" "$LIB/models.json" 0644
   rm -f "$candidate"
-elif [[ ! -f "$LIB/models.json" || $replace == 1 ]] || jq -e '.bots | to_entries | any((.value.model.path // "") | contains("/gemma4-26b-a4b-uncensored/"))' "$LIB/models.json" >/dev/null; then
+elif [[ ! -f "$LIB/models.json" || $replace == 1 ]]; then
   if (( maya_active )); then
     mag_render "$SOURCE/ops/models/models.json" | jq --slurpfile installed "$LIB/models.json" '.bots.qwen = $installed[0].bots.qwen' > "$LIB/models.json.next"
   else

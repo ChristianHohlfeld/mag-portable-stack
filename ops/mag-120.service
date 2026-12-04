@@ -25,6 +25,8 @@ Environment=MAG_ROOM_BIND=127.0.0.1
 Environment=MAG_ROOM_GATEWAY=http://127.0.0.1:8080
 Environment=MAG_BROWSER_BINARY=/opt/mag-stack/current/bin/mag-browser
 Environment=MAG_STT_URL=http://127.0.0.1:8194
+# forma (ops/forma): the room connects it and gives it to the bots by itself (Plugins::seed_stack).
+Environment=MAG_ROOM_FORMA_URL=http://127.0.0.1:8797/mcp
 # The room's own web requests (search, push) go through the audit proxy;
 # loopback and the VM network are reached directly.
 Environment=http_proxy=http://127.0.0.1:8888

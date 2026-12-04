@@ -129,23 +129,13 @@ text and an image request. Compare Blake's and Qwen's unit
 `InvocationID` values from before and after the cutover. If an earlier setup
 left a `noah.mmproj.off` flag, move it aside before starting DaisyRose.
 
-To roll back, stop Noah through modeld and wait for the unit to become
-inactive. Merge the backed-up Noah entry into the current manifest and
-atomically replace it. Restart the supervisor to load it, then start Noah
-through modeld. The Mistral weights remain in their original directory.
-
-```bash
-sudo "$modeld" ctl noah stop
-# After mag-model@noah.service is inactive:
-sudo bash -c 'set -e
-  next=$(mktemp "$1/models.json.XXXXXX")
-  jq -e --slurpfile previous "$2" \
-    ".bots.noah = \$previous[0].bots.noah" "$1/models.json" > "$next"
-  chmod 0644 "$next"
-  mv -f "$next" "$1/models.json"
-  systemctl restart mag-modeld.service' bash "$lib" "$backup" &&
-  sudo "$modeld" ctl noah start
-```
+Noah's two files come from `RadixArk/DaisyRose-27B-GGUF` (URL, size and
+SHA256 in `ops/models/models.json`). With `auto_download` off (or
+`/etc/mag-stack/no-model-download`) modeld does not fetch them; it reports
+`missing (Datei fehlt: <path> (automatischer Download ist aus))`. Fetch them
+once as the owner with `bash /usr/local/lib/mag-models/fetch.sh noah-mmproj`
+and `… noah-model` (resumable); modeld verifies the SHA256 and starts Noah.
+There is no rollback to the retired Mistral weights: they are gone from disk.
 
 A deploy installs the model units and reloads the systemd manager while the
 instances stay up. The runtime builders publish new binaries atomically for
@@ -278,8 +268,11 @@ systemctl list-timers 'mag*'
 ```
 
 `mag-stack-check.timer` runs `ops/health.sh` every minute. It fails only
-when the room, nginx, tailscaled, the audit gateway or mag-modeld is down;
-model states are printed, not judged.
+when the room, nginx, tailscaled, the audit gateway or mag-modeld is down.
+Model states, forma and which bots have the forma plugin are printed; a
+model that is missing, corrupt or failed, a supervisor status older than a
+minute or a forma bridge that does not answer is named in the last line
+(`ok, needs attention: …`) without failing the check.
 
 | Unit | What to look for |
 | --- | --- |

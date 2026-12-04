@@ -10,8 +10,21 @@ hand, a minor version for new features, a patch for fixes.
 
 - forma (B-rep CAD, GPL-3.0-or-later) for the bots as a plugin: built from its
   pinned source (`ops/forma/forma.lock`, `bootstrap.sh`), `mag-forma` serves
-  forma's MCP server over HTTP on 127.0.0.1:8797 with its own health check;
-  Chris connects it once in the settings.
+  forma's MCP server over HTTP on 127.0.0.1:8797 with its own health check.
+- forma without the settings: the room connects it at start
+  (`MAG_ROOM_FORMA_URL`) and gives it to every bot once (approval `auto`);
+  what the owner takes away or removes stays away. The bots are told to build
+  parts, STL and prints with forma, never as an HTML preview, and read the
+  Forma-Pipe rules with a tested example. A forma call a local model writes
+  into its text instead of making it is recovered; the same failing plugin
+  call is not repeated in a turn.
+- An exported STL (or GLB, 3MF, STEP, PNG) is a file in the chat under the
+  bot's answer (MCP embedded resource, up to 40 MB per call).
+- forma in the central audit log: every session and call (bot, tool,
+  arguments, outcome, duration, files with SHA-256) in `/var/log/mag-audit`.
+- Noah's DaisyRose 27B Q6_K has its Hugging Face URL and size; modeld says
+  which file is missing instead of "size unknown" and since when a bot is in
+  its state; `ops/health.sh` names what needs attention.
 - Jobs again, per bot: each bot's sheet lists its recurring jobs (and the
   VM they run in), the settings all of them; set up, change (name, what,
   when, bot), pause, run now and delete right there. The bots use the same

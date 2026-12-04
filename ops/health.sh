@@ -15,9 +15,12 @@ if [[ -r /run/mag-models/status.json ]]; then
   names='{}'
   [[ -r /var/lib/magbot/room/bots.json ]] &&
     names=$(jq -c 'map({(.id): .name}) | add // {}' /var/lib/magbot/room/bots.json 2>/dev/null || echo '{}')
-  jq -r --argjson names "$names" '.bots | to_entries[] |
+  jq -r --argjson names "$names" --argjson now "$(date +%s)" '.bots | to_entries[] |
       "model \($names[.key] // .key): \(.value.state)" +
-      (if (.value.detail // "") != "" then " (\(.value.detail))" else "" end)' \
+      (if (.value.detail // "") != "" then " (\(.value.detail))" else "" end) +
+      ((.value.state_since // $now) as $since |
+       if ((.value.state | IN("ready", "stopped", "paused")) | not) and $now - $since >= 300
+       then " for \((($now - $since) / 60) | floor) min" else "" end)' \
     /run/mag-models/status.json 2>/dev/null || true
   age=$(( $(date +%s) - $(jq -r '.updated // 0 | floor' /run/mag-models/status.json 2>/dev/null || echo 0) ))
   if (( age > 60 )); then

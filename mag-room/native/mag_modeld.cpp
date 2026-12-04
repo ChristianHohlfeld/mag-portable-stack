@@ -447,6 +447,8 @@ struct Bot {
   Artifact model, draft, mmproj; // weights; optional drafter; optional vision projector
 
   std::string state = "unknown", detail;
+  std::string state_seen;  // the state state_since belongs to
+  time_t state_since = 0;  // since when the bot is in its state: "loading" for 80 minutes is something else than for 30 seconds
   bool ever_ready = false;       // since the current unit start
   bool observed_start = false;
   Clock::time_point model_verified_at{};
@@ -1010,6 +1012,7 @@ static void write_status(const std::map<std::string, Bot> &bots) {
     const Bot &b = kv.second;
     Val v = Val::object();
     v["state"] = b.state;
+    if (b.state_since) v["state_since"] = (double)b.state_since;
     v["label"] = b.label;
     v["thinking_control"] = b.thinking_control;
     // The exact weights: file name without directory and ".gguf".
@@ -1245,6 +1248,10 @@ int main(int argc, char **argv) {
         continue;
       }
       step(kv.second);
+      if (kv.second.state != kv.second.state_seen) {
+        kv.second.state_seen = kv.second.state;
+        kv.second.state_since = time(nullptr);
+      }
       const std::string now = kv.second.state + (kv.second.detail.empty() ? "" : " (" + kv.second.detail + ")");
       if (last[kv.first] != now) logf(kv.first + ": " + now);
       last[kv.first] = now;

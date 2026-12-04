@@ -8,6 +8,10 @@ hand, a minor version for new features, a patch for fixes.
 
 ## Unreleased
 
+- forma (B-rep CAD, GPL-3.0-or-later) for the bots as a plugin: built from its
+  pinned source (`ops/forma/forma.lock`, `bootstrap.sh`), `mag-forma` serves
+  forma's MCP server over HTTP on 127.0.0.1:8797 with its own health check;
+  Chris connects it once in the settings.
 - Jobs again, per bot: each bot's sheet lists its recurring jobs (and the
   VM they run in), the settings all of them; set up, change (name, what,
   when, bot), pause, run now and delete right there. The bots use the same

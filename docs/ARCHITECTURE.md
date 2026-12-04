@@ -16,6 +16,7 @@ lives and what happens on a restart. Installation is in
 - [Bot VMs](#bot-vms)
 - [The MI50 queue: 3D, pictures, videos](#the-mi50-queue-opsidol)
 - [Scenes](#scenes-opsscene)
+- [forma](#forma-opsforma)
 - [Dictation](#dictation-opsstt)
 - [Reading aloud](#reading-aloud-opstts)
 - [Backups](#backups-opsbackup)
@@ -45,6 +46,7 @@ lives and what happens on a restart. Installation is in
    ├─► /run/mag-models/status.json, /var/lib/mag-models/control/ ◄── mag-modeld
    ├─► mag-idol    127.0.0.1:8793  one queue on the MI50 (3D, pictures, videos)
    ├─► mag-scene   127.0.0.1:8795  Blender on the CPU
+   ├─► mag-forma   127.0.0.1:8797  forma's MCP server (plugin, Streamable HTTP)
    ├─► mag-stt     127.0.0.1:8194  speech to text
    ├─► mag-browser-webrtc 127.0.0.1:18784 (offers), UDP :18783 (VMs)
    ├─► sudo magbot-guest-run / magbot-agent-ctl / magbot-netmode ─► magbot ─► libvirt
@@ -68,6 +70,7 @@ lives and what happens on a restart. Installation is in
 | `mag-browser-webrtc.service` | `/opt/mag-stack/current/bin/mag-browser-webrtc` (Go) | 127.0.0.1:18784, UDP :18783 | `magbot` | any |
 | `mag-idol.service` | `ops/idol/worker.py` | 127.0.0.1:8793 | `chris` | 28-55 |
 | `mag-scene.service` | `ops/scene/worker.py` | 127.0.0.1:8795 | `magbot` | 28-55 |
+| `mag-forma.service` | `ops/forma/bridge.py` (runs `/opt/mag-forma/current/bin/forma-mcp`) | 127.0.0.1:8797 | dynamic | 28-55 |
 | `mag-stt.service` | `/opt/mag-stt/bin/mag-stt` | 127.0.0.1:8194 | `magbot` | 28-55 |
 | `mag-bots-publish.service` | `/usr/local/lib/mag-bots/mag-bots-publish` | 192.168.122.1:8091 | root | any |
 | `mag-agents-network.service` | `ops/firewall.sh` (loads `ops/mag-agents.nft`) | | root | |
@@ -1002,6 +1005,45 @@ film request. Each voice's tempo is fitted to how long its mouth moves
 (0.8x-1.3x), so lips and voice start and end together; the scene's speaker
 button plays the same voices in the chat, following the viewer's clock. The film is lit with key, fill and rim light like the scene in
 the chat.
+
+## forma (`ops/forma`)
+
+forma (wrong-nebula/forma, GPL-3.0-or-later) is a B-rep CAD engine with its
+own MCP server (`forma-mcp`, tools `eval`, `inspect`, `tx`, `export`). It
+is pinned like Blender: `forma.lock` names version, commit, SHA256 and size
+of GitHub's source archive of that commit and the Rust toolchain.
+`bootstrap.sh` (owner, no sudo; Cargo from the owner's rustup) builds
+`forma` and `forma-mcp` with `cargo build --locked` on CPUs 28-55 into
+`~/.cache/mag-stack/forma/forma-<version>-<commit12>/`, smoke-tests both and
+marks the build; `--verify-only` checks it. `install.sh` (deploy, soft)
+copies the verified build to `/opt/mag-forma/<name>` (`current` points at
+it) and runs `mag-forma.service`; without a build the layer stays off.
+forma is never linked into a MAG binary.
+
+The room speaks Streamable HTTP to plugins, `forma-mcp` only stdio:
+`bridge.py` is the plugin endpoint `http://127.0.0.1:8797/mcp` (JSON-RPC
+over POST, `Mcp-Session-Id`; DELETE ends a session; a session the bridge
+does not know answers 404, so the room opens a new one). Every MCP session
+(the room keeps one per plugin and bot) is one `forma-mcp` process with its
+own scene and folder `/var/lib/mag-forma/sessions/<session>/`. Export paths
+(`eval` `out`, `export` `path`/`paths`) must be plain file names with a
+known extension and are rewritten into that folder; `.blend` (forma would
+start Blender) is refused. `inspect` is marked read-only, the other tools
+wait for Chris's yes unless the binding is `auto`. A call that does not
+answer within 110 s ends its session; at most 8 sessions, idle ones end
+after 30 minutes (their files stay). Only `Host` 127.0.0.1/localhost and no
+`Origin` are accepted. The unit runs as a dynamic user with no access to
+homes or room data, loopback only (`IPAddressDeny=any`), 4 GB.
+Logging: one line per session and call in the journal
+(`journalctl -u mag-forma`: session, tool, ok/error, duration, files) and
+every call in full in the session's `calls.jsonl` (forma-mcp's own
+journal). Health: `GET /api/forma/health` runs `forma-mcp` (initialize,
+tools/list) and gives `ok`, version and tools; `ops/health.sh` prints it.
+
+Connecting it is the owner's step (settings, `POST /api/plugins`): name
+`forma`, URL `http://127.0.0.1:8797/mcp`, sign-in none; then the plugin is
+given to a bot in its sheet. The bots' tools are then
+`mcp__forma__eval` and so on.
 
 ## Dictation (`ops/stt`)
 

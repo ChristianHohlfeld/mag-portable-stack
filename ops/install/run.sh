@@ -253,6 +253,9 @@ p_media() {
   as_owner bash "$REPO/ops/stt/bootstrap.sh"
   as_owner bash "$REPO/ops/scene/bootstrap.sh"
   as_owner bash "$REPO/ops/scene/face/bootstrap.sh"
+  # forma is built from its pinned source with the owner's Cargo (rustup):
+  # without Cargo the forma plugin stays off, nothing else depends on it.
+  as_owner bash "$REPO/ops/forma/bootstrap.sh" || note 'forma not built (install rustup for the owner, then: bash ops/forma/bootstrap.sh)'
 }
 
 p_idol() {

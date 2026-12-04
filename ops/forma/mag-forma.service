@@ -1,0 +1,42 @@
+[Unit]
+Description=MAG forma: forma's MCP server (B-rep CAD, pinned source build) for the room's plugins, 127.0.0.1:8797
+After=network.target
+ConditionPathExists=/opt/mag-forma/current/bin/forma-mcp
+
+[Service]
+Type=simple
+# A user of its own that owns nothing else: forma sees no room data, no home.
+DynamicUser=yes
+StateDirectory=mag-forma
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/mag-forma
+ExecStart=/usr/bin/python3 -I /opt/mag-stack/current/ops/forma/bridge.py
+Environment=MAG_FORMA_MCP=/opt/mag-forma/current/bin/forma-mcp
+Environment=MAG_FORMA_ROOT=/var/lib/mag-forma/sessions
+Environment=MAG_FORMA_PORT=8797
+Environment=PYTHONUNBUFFERED=1
+# Never the models' cores.
+CPUAccounting=yes
+AllowedCPUs=28-55
+Nice=10
+MemoryMax=4G
+TasksMax=512
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+# It answers on loopback and reaches nothing: forma needs no network.
+IPAddressDeny=any
+IPAddressAllow=localhost
+UMask=0077
+TimeoutStopSec=10
+
+[Install]
+WantedBy=multi-user.target

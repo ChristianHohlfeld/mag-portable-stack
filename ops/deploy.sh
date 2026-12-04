@@ -260,6 +260,9 @@ soft bash "$SOURCE/ops/stt/install.sh"
 # Scenes (mag-scene): the pinned Blender, on the CPU. A film that is being
 # rendered goes on through the worker's restart.
 soft bash "$SOURCE/ops/scene/install.sh"
+# forma (mag-forma): the pinned forma build and its MCP bridge for the room's
+# plugins on 127.0.0.1:8797. Off until ops/forma/bootstrap.sh has built it.
+soft bash "$SOURCE/ops/forma/install.sh"
 # Optional Idol worker (photo to 3D on the MI50).
 if [[ -x $MAG_IDOL_BASE/venv/bin/python && -d $MAG_IDOL_BASE/weights/idol ]]; then
   soft bash "$SOURCE/ops/idol/install.sh"

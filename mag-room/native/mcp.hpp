@@ -45,13 +45,20 @@ public:
   static constexpr const char *kFormaId = "forma";
   static constexpr const char *kFormaGuide =
       "forma ist dein CAD-Werkzeug auf diesem Server. Für jedes 3D-Teil, Bauteil, Gehäuse, Halter, Ersatzteil, jede Druckvorlage "
-      "und jede STL-, 3MF-, STEP- oder GLB-Datei nimmst du forma (mcp__forma__eval), nicht HTML, three.js, OpenSCAD-Text oder ein Python-Skript: "
-      "Eine HTML-Vorschau ist kein druckbares Teil. So geht es: eval mit code in Forma-Pipe, zuerst units(\"mm\"), Maße in mm, Z zeigt nach oben; "
-      "out sind nur Dateinamen ohne Ordner, z. B. [\"halter.stl\", \"halter.png\"]. "
-      "Beispiel: code \"units(\\\"mm\\\")\\nhalter = box(40,20,5) | cut(cyl(3,10), at=(10,0,0)) | bevel(vertical, 1)\", out [\"halter.stl\"]. "
-      "Jede exportierte Datei erscheint von selbst als Datei im Chat bei Chris; du musst sie nicht beschreiben, wo sie liegt, und nichts hochladen. "
-      "Prüfe in der Antwort von eval WT=ok (wasserdicht) und size=[…], bevor du exportierst, und nenne Chris Dateiname und Außenmaße. "
-      "Mit inspect(topic=…) liest du die Sprache nach, mit tx(action=\"undo\") nimmst du einen Schritt zurück.";
+      "und jede STL-, 3MF-, STEP- oder GLB-Datei rufst du das Werkzeug mcp__forma__eval auf, als echten Werkzeugaufruf: "
+      "nie als Text, Pseudocode oder Codeblock in der Antwort, und nie stattdessen HTML, three.js, OpenSCAD oder ein Skript. "
+      "Eine HTML-Vorschau ist kein druckbares Teil. "
+      "eval hat zwei Argumente: code (Forma-Pipe) und out (Liste reiner Dateinamen ohne Ordner, z. B. [\"halter.stl\"]). "
+      "Forma-Pipe ist kein Python: eine Anweisung pro Zeile, kein Semikolon, keine Methoden mit Punkt (nicht a.move(…), nicht a.cut(…)). "
+      "Operationen hängst du mit | an, Positionen gibst du mit at=(x,y,z). Erste Zeile units(\"mm\"); box(sx,sy,sz) und cyl(r,h) "
+      "liegen mittig um den Ursprung, Z zeigt nach oben, cyl(r,h) nimmt den Radius. Bewährtes Beispiel, eine Platte 60 x 30 x 4 mm "
+      "mit zwei Löchern (Ø 4 mm, 40 mm Abstand): Zeile 1 units(\"mm\"), Zeile 2 "
+      "halter = box(60,30,4) | cut(cyl(2,10), at=(-20,0,0)) | cut(cyl(2,10), at=(20,0,0)). "
+      "Ein Teil aus mehreren Körpern verbindest du mit | add(…); out exportiert nur das zuletzt definierte Teil (sonst scene=true). "
+      "Jede exportierte Datei erscheint von selbst als Datei im Chat bei Chris. "
+      "Erst wenn eval OK und WT=ok (wasserdicht) meldet, nennst du Chris Dateiname und Außenmaße (size=[…]); behaupte nie eine Datei, "
+      "die eval nicht gemeldet hat. Meldet eval einen Fehler, lies die Meldung und ändere genau diese Stelle; schicke nie denselben "
+      "code zweimal. inspect(topic=…) zeigt Spezialthemen, tx(action=\"undo\") nimmt einen Schritt zurück.";
 
   // Connects the stack's own services and gives each to every bot once
   // (approval "auto": forma works in its own folder only). Runs in the

@@ -3270,6 +3270,68 @@ class RoomContract(unittest.TestCase):
         r.idle()
         self.assertFalse([t for t in r.lena.chats()[-1]["tools"] if t["function"]["name"].startswith("mcp__")])
 
+    def test_stack_forma_is_given_to_every_bot_and_its_exports_reach_the_chat(self):
+        mcp = FakeMcp()
+        self.addCleanup(mcp.close)
+        mcp.tools = [{"name": "eval", "description": "Run Forma-Pipe. " + "x" * 1500, "inputSchema": {"type": "object", "properties": {
+            "code": {"type": "string"}, "out": {"type": "array", "items": {"type": "string"}}}, "required": ["code"]}},
+                     {"name": "inspect", "description": "Scene.", "annotations": {"readOnlyHint": True}, "inputSchema": {"type": "object", "properties": {}}}]
+        r = Room(MAG_ROOM_FORMA_URL=mcp.url)
+        self.addCleanup(r.close)
+        state = pathlib.Path(r.env["MAG_ROOM_STATE"])
+
+        def bots():
+            return {b["id"]: b for b in r.state()["bots"]}
+        # Connected by the room itself and given to every bot, without the owner's settings.
+        r.wait(lambda: all((b.get("plugins") or {}).get("forma") for b in bots().values()), "forma for every bot")
+        self.assertEqual({k: b["plugins"]["forma"] for k, b in bots().items()},
+                         {k: {"approval": "auto", "off": [], "always": []} for k in ("lena", "noah")})
+        [listed] = r.api("GET", "/api/plugins")[1]["plugins"]
+        self.assertEqual((listed["id"], listed["url"], listed["auth"], listed["status"]), ("forma", mcp.url, "none", "ok"))
+        # The bot is told to build parts with it, and reads its language in full.
+        script = iter([{"content": "", "tool_calls": [{"name": "mcp__forma__eval", "arguments": {"code": "h = box(40,20,5)", "out": ["halter.stl"]}}]},
+                       "Hier ist der Halter."])
+        r.lena.reply = lambda body: next(script, "Ok.")
+        r.say("@Lena mach mir einen Halter als STL")
+        r.idle()
+        asked = r.lena.chats()[-1]
+        tools = {t["function"]["name"]: t["function"] for t in asked["tools"]}
+        self.assertGreater(len(tools["mcp__forma__eval"]["description"]), 1500)
+        self.assertIn("forma ist dein CAD-Werkzeug", asked["messages"][0]["content"])
+        self.assertIn("nie stattdessen HTML", asked["messages"][0]["content"])
+        # No approval card, the asking bot is named to the local service, and the export is a file in the chat.
+        self.assertEqual((mcp.calls[-1]["tool"], mcp.calls[-1]["bot"]), ("eval", "lena"))
+        answer = [m for m in r.messages() if m["from"] == "lena"][-1]
+        [att] = answer["attachments"]
+        self.assertEqual((att["name"], att["kind"], att["mime"], att["by"], att["size"]), ("halter.stl", "model", "model/stl", "lena", len("solid halter.stl")))
+        self.assertEqual(r.api("GET", "/api/file/" + att["file"])[1], b"solid halter.stl")
+        self.assertIn("liegt jetzt als Datei im Chat", asked["messages"][-1]["content"])
+        # A call written into the prose instead of made (local models do that) still runs, once, and leaves the prose.
+        calls = len(mcp.calls)
+        script = iter(["Ich baue sie.\n\n```python\nmcp__forma__eval(code='units(\"mm\")\\nh = pipe(6, 2.5, 15)', out=['huelse.stl'])\n```",
+                       "Die Hülse liegt im Chat."])
+        r.say("@Lena und eine Hülse")
+        r.idle()
+        self.assertEqual((len(mcp.calls), mcp.calls[-1]["args"]), (calls + 1, {"code": 'units("mm")\nh = pipe(6, 2.5, 15)', "out": ["huelse.stl"]}))
+        answer = [m for m in r.messages() if m["from"] == "lena"][-1]
+        self.assertEqual([a["name"] for a in answer["attachments"]], ["huelse.stl"])
+        # The written call is gone from the text, the prose around it stays.
+        said = " ".join(p["text"] for p in answer["parts"] if p["k"] == "text")
+        self.assertNotIn("mcp__forma__eval", said)
+        self.assertIn("Ich baue sie.", said)
+        # What the owner changes stays: taken from Noah, removed altogether.
+        self.assertEqual(r.api("PUT", "/api/bot/noah", {"plugins": {}})[0], 200)
+        r.stop()
+        r.start()
+        time.sleep(1.5)  # the room has connected forma again by now
+        self.assertEqual(r.api("GET", "/api/plugins")[1]["plugins"][0]["status"], "ok")
+        self.assertEqual(({k: bool((b.get("plugins") or {}).get("forma")) for k, b in bots().items()}), {"lena": True, "noah": False})
+        self.assertEqual(r.api("DELETE", "/api/plugins/forma")[0], 200)
+        r.stop()
+        r.start()
+        time.sleep(1.5)
+        self.assertEqual((r.api("GET", "/api/plugins")[1]["plugins"], (state / "mcp" / "forma.removed").exists()), ([], True))
+
     def test_an_approval_nobody_gives_runs_out(self):
         r = Room(MAG_MCP_APPROVAL_S="2")
         self.addCleanup(r.close)

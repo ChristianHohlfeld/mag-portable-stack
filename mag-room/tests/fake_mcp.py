@@ -2,6 +2,7 @@
 """Stand-in for a remote MCP server (Streamable HTTP): initialize with a
 session id, tools/list, tools/call. Answers as JSON or as an event stream,
 wants a bearer token when one is set, and records what it was asked."""
+import base64
 import json
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -75,12 +76,18 @@ class FakeMcp:
                         fake.sessions.remove(session)
                         return self.plain(404, "session expired")
                     name, args = message["params"]["name"], message["params"].get("arguments") or {}
-                    fake.calls.append({"tool": name, "args": args, "session": session, "protocol": self.headers.get("MCP-Protocol-Version")})
+                    fake.calls.append({"tool": name, "args": args, "session": session, "protocol": self.headers.get("MCP-Protocol-Version"),
+                                       "bot": self.headers.get("X-Mag-Bot")})
                     if name == "lookup":
                         return result({"content": [{"type": "text", "text": fake.notes.get(args.get("key"), "(nichts)")}]})
                     if name == "write_note":
                         fake.notes[args["key"]] = args["text"]
                         return result({"content": [{"type": "text", "text": "gespeichert"}], "structuredContent": {"ok": True}})
+                    if name == "eval":  # forma-like: a part exported as a file (an embedded resource)
+                        files = [{"type": "resource", "resource": {"uri": "forma://s/" + n, "mimeType": "model/stl",
+                                                                   "blob": base64.b64encode(("solid " + n).encode()).decode()}}
+                                 for n in args.get("out") or []]
+                        return result({"content": [{"type": "text", "text": "OK parts=1 WT=ok"}] + files})
                     if name == "boom":
                         return result({"content": [{"type": "text", "text": "das ging schief"}], "isError": True})
                     return self.answer({"jsonrpc": "2.0", "id": message["id"], "error": {"code": -32602, "message": "Unknown tool: " + name}})

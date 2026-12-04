@@ -8,18 +8,27 @@ for unit in mag-audit-gateway.service mag-modeld.service; do
   if systemctl cat "$unit" >/dev/null 2>&1; then systemctl is-active --quiet "$unit"; fi
 done
 curl --noproxy '*' --fail --silent --show-error --max-time 5 -o /dev/null http://127.0.0.1:8766/readyz
+# Things that need a person (a model file missing, a stale supervisor) are
+# counted and named in the last line; they do not fail the check.
+attention=()
 if [[ -r /run/mag-models/status.json ]]; then
-  if [[ -r /var/lib/magbot/room/bots.json ]]; then
-    jq -r --slurpfile bots /var/lib/magbot/room/bots.json '
-      ($bots[0] // [] | map({(.id): .name}) | add // {}) as $names |
-      .bots | to_entries[] |
+  names='{}'
+  [[ -r /var/lib/magbot/room/bots.json ]] &&
+    names=$(jq -c 'map({(.id): .name}) | add // {}' /var/lib/magbot/room/bots.json 2>/dev/null || echo '{}')
+  jq -r --argjson names "$names" '.bots | to_entries[] |
       "model \($names[.key] // .key): \(.value.state)" +
-      (if .value.detail != "" then " (\(.value.detail))" else "" end)' \
-      /run/mag-models/status.json 2>/dev/null || true
-  else
-    jq -r '.bots | to_entries[] | "model \(.key): \(.value.state)" + (if .value.detail != "" then " (\(.value.detail))" else "" end)' \
-      /run/mag-models/status.json 2>/dev/null || true
+      (if (.value.detail // "") != "" then " (\(.value.detail))" else "" end)' \
+    /run/mag-models/status.json 2>/dev/null || true
+  age=$(( $(date +%s) - $(jq -r '.updated // 0 | floor' /run/mag-models/status.json 2>/dev/null || echo 0) ))
+  if (( age > 60 )); then
+    echo "models: status is ${age} s old (journalctl -u mag-modeld)"
+    attention+=("model status stale")
   fi
+  while IFS= read -r bot; do
+    [[ -n $bot ]] && attention+=("model $bot")
+  done < <(jq -r --argjson names "$names" '.bots | to_entries[] |
+      select(.value.state | IN("missing", "corrupt", "failed")) | ($names[.key] // .key)' \
+    /run/mag-models/status.json 2>/dev/null || true)
 fi
 # forma (ops/forma, optional): the bridge for the room's forma plugin. Printed, never an error.
 if systemctl cat mag-forma.service >/dev/null 2>&1; then
@@ -27,6 +36,23 @@ if systemctl cat mag-forma.service >/dev/null 2>&1; then
     echo "forma: $(jq -r 'if .ok then "ok \(.version)" else "not ready" end' <<<"$forma" 2>/dev/null || echo ok)"
   else
     echo 'forma: not answering (journalctl -u mag-forma)'
+    attention+=(forma)
+  fi
+  # The room connects forma by itself (MAG_ROOM_FORMA_URL); which bots have it.
+  servers=/var/lib/magbot/room/mcp/servers.json
+  if [[ -r $servers && -r /var/lib/magbot/room/bots.json ]]; then
+    if jq -e 'any(.[]; .id == "forma" and .status == "ok")' "$servers" >/dev/null 2>&1; then
+      echo "forma plugin: $(jq -r '[.[] | select(.plugins.forma) | .name] | if length > 0 then join(", ") else "no bot" end' \
+        /var/lib/magbot/room/bots.json 2>/dev/null)"
+    elif [[ -e /var/lib/magbot/room/mcp/forma.removed ]]; then
+      echo 'forma plugin: removed by the owner'
+    else
+      echo 'forma plugin: not connected yet (journalctl -u mag-120)'
+    fi
   fi
 fi
-echo ok
+if (( ${#attention[@]} )); then
+  printf 'ok, needs attention: %s\n' "$(IFS=,; echo "${attention[*]}" | sed 's/,/, /g')"
+else
+  echo ok
+fi

@@ -40,7 +40,8 @@ for line in sys.stdin:
         out = args.get("out") or []
         for p in out if isinstance(out, list) else [out]:
             stl(p)
-        result = {"content": [{"type": "text", "text": "OK " + json.dumps(args)}], "isError": False}
+        result = {"content": [{"type": "text", "text": "OK " + json.dumps(args)}] +
+                  [{"type": "text", "text": f"OK exported '{p}'"} for p in (out if isinstance(out, list) else [out])], "isError": False}
     else:
         print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "error": {"code": -32601, "message": "nope"}}), flush=True)
         continue

@@ -1349,7 +1349,8 @@ private:
         "- Ältere Teile des Gesprächs können aus deinem Kontext entfernt worden sein.\n"
         "- Wenn Chris eine Webseite, Demo oder ein Spiel als HTML verlangt, liefere eine vollständige, eigenständige Demo "
         "in einem mit ```html eröffneten und mit ``` geschlossenen Codeblock. Die Demo läuft direkt in der Chat-Vorschau. "
-        "Skripte von CDNs sind erlaubt. Mache davon keine Screenshots.\n";
+        "Skripte von CDNs sind erlaubt. Mache davon keine Screenshots. Sonst schreibst du keinen HTML-Codeblock, auch keinen Platzhalter; "
+        "ein 3D-Teil oder eine Datei für den Drucker ist kein HTML.\n";
     if (has_vm)
       s += "\nWerkzeuge\n"
            "- Du hast eine eigene Linux-VM (Benutzer bot, Home /home/bot) mit Shell, Dateien und einem echten Chrome-Browser. Chris sieht jeden Schritt live mit Befehl, Ausgabe und Laufzeit und kann ihn abbrechen.\n"
@@ -3870,6 +3871,11 @@ private:
     // Tolerance counts completed decisions without new evidence, never
     // seconds spent thinking or pre-filling on a slow CPU.
     const int recovery_tolerance = (int)std::clamp(envl("MAG_ROOM_RECOVERY_TOLERANCE", 8), 4L, 32L);
+    // Plugin calls that failed in this turn: the same call is not sent again,
+    // and after kMaxPluginFailures the bot stops and tells Chris.
+    std::map<std::string, int> plugin_failed;
+    int plugin_failures = 0;
+    static constexpr int kMaxPluginFailures = 8;
     int rejected_dialogue = 0;
     bool slice_handoff = false;
     std::string goal_retry_reason;
@@ -4303,6 +4309,19 @@ private:
             t.held.clear();
             if (!t.id.empty()) room_.retake_text(t.id, text0, "");
             logf("engine: " + b.id + " recovered standalone Python tool call: " + python_call.name);
+          }
+        }
+        if (res.calls.empty()) {
+          // forma, the stack's own CAD plugin, written into the prose instead of called.
+          llm::ToolCall text_call;
+          std::string rest;
+          if (goal::embedded_stack_call(res.content, std::string("mcp__") + Plugins::kFormaId + "__", tools, text_call, rest)) {
+            res.calls.push_back(text_call);
+            res.content = rest;
+            t.tail.clear();
+            t.held.clear();
+            if (!t.id.empty()) room_.retake_text(t.id, text0, rest);
+            logf("engine: " + b.id + " recovered a written-out stack plugin call: " + text_call.name);
           }
         }
       }
@@ -5105,6 +5124,12 @@ private:
                             ? "Das Bild ist schon als Auftrag an Bild erzeugen unterwegs. image_generate wird dafür nicht aufgerufen."
                             : "Das Video ist schon als Auftrag an Video erzeugen unterwegs. video_generate wird dafür nicht aufgerufen.",
                         false, true};
+            } else if (Plugins::is_tool(c.name) && plugin_failed.count(c.name + "\n" + mj::dump(args))) {
+              result = {"Fehler: Genau dieser Aufruf ist in dieser Antwort schon gescheitert. Lies die Fehlermeldung und ändere die "
+                        "Argumente, oder sag Chris, was nicht geht.", false};
+            } else if (Plugins::is_tool(c.name) && plugin_failures >= kMaxPluginFailures) {
+              result = {"Fehler: Plugin-Aufrufe sind in dieser Antwort " + std::to_string(plugin_failures) +
+                        "-mal gescheitert. Hör auf, es weiter zu versuchen, und sag Chris kurz, woran es hängt.", false};
             } else if (Plugins::is_tool(c.name)) {
               // A tool that changes something waits for Chris: the step shows
               // what is asked, and his answer comes back through /api/approval.
@@ -5117,6 +5142,10 @@ private:
                 if (ask.isObj() && on_approval) on_approval(name, title);
               });
               result = {out.text, out.ok, out.refused};
+              if (!out.ok && !out.refused) {
+                plugin_failed[c.name + "\n" + mj::dump(args)]++;
+                plugin_failures++;
+              }
               // What the tool handed over as files (a forma export) is in the chat with Chris, under this answer.
               for (auto &f : out.files) {
                 const Val att = room_.store_file(f.name, f.data, b.id);

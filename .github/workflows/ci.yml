@@ -71,6 +71,8 @@ jobs:
             RoomContract.test_autonomous_chat_unlimited_continues_past_both_hidden_caps \
             RoomContract.test_stop_cancels_a_running_answer \
             RoomContract.test_daisyrose_keeps_noah_thinking_toggle_and_uses_medium_effort \
+            RoomContract.test_stack_forma_is_given_to_every_bot_and_its_exports_reach_the_chat \
+            RoomContract.test_plugins_are_remote_tools_the_owner_binds_and_approves \
             RoomContract.test_mistral_small4_chat_roles_and_effort_without_touching_gemma \
             RoomContract.test_autonomous_work_can_repair_verify_and_finish_in_same_turn \
             RoomContract.test_whois_and_csrf_guard

@@ -172,11 +172,19 @@ class BridgeContract(unittest.TestCase):
         [res] = resources(body)
         self.assertEqual((res["uri"], res["mimeType"]), ("forma://%s/cube.stl" % sid[:8], "model/stl"))
         self.assertEqual(base64.b64decode(res["blob"]), stl.read_bytes())
+        self.assertIn("OK exported 'cube.stl'", text(body))  # no server folder in what the bot reads
         call = json.loads(self.b.calls.read_text().splitlines()[-1])
         self.assertEqual(call["params"]["arguments"]["out"], [str(stl)])
         self.assertEqual(call["cwd"], str(self.b.root / sid))
         status, body, _ = self.b.rpc("tools/call", {"name": "export", "arguments": {"path": "teil.glb"}}, sid, 4)
         self.assertEqual(json.loads(self.b.calls.read_text().splitlines()[-1])["params"]["arguments"]["path"], str(self.b.root / sid / "teil.glb"))
+
+    def test_german_file_names_are_spelled_out(self):
+        sid, _ = self.b.open()
+        status, body, _ = self.b.rpc("tools/call", {"name": "eval", "arguments": {"code": "x", "out": ["Abstandshülse groß.stl"]}}, sid, 3)
+        self.assertFalse(body["result"]["isError"], body)
+        self.assertTrue((self.b.root / sid / "Abstandshuelse_gross.stl").is_file())
+        self.assertEqual([r["uri"].rsplit("/", 1)[1] for r in resources(body)], ["Abstandshuelse_gross.stl"])
 
     def test_large_exports_stay_on_the_server(self):
         self.b.close()

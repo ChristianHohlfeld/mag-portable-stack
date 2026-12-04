@@ -222,11 +222,17 @@ def open_session(bot=""):
     return s
 
 
+UMLAUTS = str.maketrans({"ä": "ae", "ö": "oe", "ü": "ue", "Ä": "Ae", "Ö": "Oe", "Ü": "Ue", "ß": "ss", " ": "_"})
+
+
 def export_name(value):
-    """A plain file name for the session's folder, or Refused."""
-    if not isinstance(value, str) or not FILE_NAME.fullmatch(value.strip()):
+    """A plain file name for the session's folder, or Refused. A name in
+    German ('hülse.stl') is spelled out ('huelse.stl'); a folder never passes."""
+    if not isinstance(value, str) or "/" in value or "\\" in value or value.strip().startswith("."):
         raise Refused(f"Exportpfad {value!r}: nur ein Dateiname wie 'teil.stl' (ohne Ordner)")
-    name = value.strip()
+    name = re.sub(r"[^A-Za-z0-9._-]", "_", value.strip().translate(UMLAUTS))
+    if not FILE_NAME.fullmatch(name):
+        raise Refused(f"Exportpfad {value!r}: nur ein Dateiname wie 'teil.stl' (Buchstaben, Ziffern, . _ -)")
     if not name.lower().endswith(EXPORTS):
         raise Refused(f"Exportpfad {name!r}: Formate " + " ".join(EXPORTS))
     return name
@@ -344,6 +350,10 @@ def handle(msg, session_id, bot=""):
             ms = int((time.monotonic() - t0) * 1000)
             audit(kind="tool_call", session=s.id, bot=s.bot, tool=tool, arguments=clip(asked, 16000), outcome="error", error=str(e), ms=ms)
             raise
+        # forma names the server's folder; the bot and Chris only need the file name.
+        result = dict(result, content=[dict(c, text=c["text"].replace(str(s.dir) + "/", ""))
+                                       if isinstance(c, dict) and isinstance(c.get("text"), str) else c
+                                       for c in result.get("content") or []])
         # A file is only handed over when the call worked (strict eval rolls a failed one back).
         files, seen = attach(s.dir, names) if not result.get("isError") else ([], [])
         if files:

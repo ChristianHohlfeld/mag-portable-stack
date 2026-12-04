@@ -47,6 +47,7 @@ Read next:
 | Bot sites | `<name>.bot.stardenburg.de` (tailnet only), uploaded through `mag-bots-publish` | `ops/bots` |
 | MI50 queue | `mag-idol`: photo to 3D (TripoSG, Idol), pictures (FLUX.2 klein 4B), videos with sound (HyperFlow H3 Flash); one job at a time, 78 W | `ops/idol`, `ops/imagegen`, `ops/video/h3` |
 | Scenes | `mag-scene`: pinned Blender on the CPU, rigging, recorded and worked-out motion, films | `ops/scene` |
+| forma | `mag-forma`: forma (B-rep CAD) built from its pinned source, its MCP server over HTTP on 127.0.0.1:8797 for the room's plugins | `ops/forma` |
 | Dictation | `mag-stt`: transcribe.cpp with German Parakeet TDT, CPU only | `mag-room/native/mag_stt.cpp`, `ops/stt` |
 | Reading aloud | Supertonic 3 in the browser alone (onnxruntime-web, WebGPU or WASM), fetched by the browser from Hugging Face and jsDelivr | `mag-room/web/app/speak.js`, `mag-room/web/app/tts-worker.js` |
 | Ingress | Tailscale, nginx with whois `auth_request`, Let's Encrypt via lego DNS-01 | `ops/private-access`, `ops/nginx`, `ops/tailscale` |
@@ -73,6 +74,7 @@ Read next:
 | `ops/bots` | bot sites: publisher, nginx vhost, wildcard certificate |
 | `ops/idol`, `ops/imagegen`, `ops/video` | MI50 worker and weight fetchers |
 | `ops/scene` | scene worker, Blender scripts, motions, face landmarker |
+| `ops/forma` | forma: pinned source build, MCP bridge for the room's plugins |
 | `ops/stt` | speech to text |
 | `ops/private-access`, `ops/nginx`, `ops/tailscale`, `ops/trust` | ingress, TLS, Tailscale, trust roots |
 | `ops/gitea`, `ops/gitea-ci`, `ops/runners` | Gitea, its public vhost, the Actions runner |
@@ -129,6 +131,7 @@ python3 ops/scene/tests/test_rig.py           # scenes
 python3 ops/scene/tests/test_motion.py
 python3 ops/scene/tests/test_animal.py
 python3 ops/scene/tests/test_worker.py
+python3 ops/forma/tests/test_bridge.py      # forma MCP bridge (MAG_FORMA_TEST_MCP=<forma-mcp> also models a real cube)
 python3 devices/s23/tests/test_s23ctl.py      # phone control daemon
 ./build/test-group-dispatcher                 # room
 ./build/test-model-text
@@ -154,6 +157,7 @@ recorded here, read the upstream model card before relying on it.
 | MediaPipe face landmarker | faces in scenes | Apache-2.0 (`ops/scene/face/bootstrap.sh`) |
 | CMU Graphics Lab Motion Capture Database (BVH by Bruce Hahne) | `ops/scene/motions.npz` | free for research and commercial use, credit required (`ops/scene/MOTIONS.md`) |
 | Blender 4.5.16 | scenes | pinned in `ops/scene/blender.lock`; licence not recorded here |
+| forma 0.4.5 (wrong-nebula/forma) | B-rep CAD for the bots (plugin) | GPL-3.0-or-later; built from source pinned in `ops/forma/forma.lock`, run as a separate program, never linked into a MAG binary; source archive and licence kept beside the build |
 | Gemma 4 26B-A4B (HauhauCS build) | Lena, Noah | not recorded here; URLs in `ops/models/models.json` |
 | SAM 2.1 hiera small, Depth Anything V2 metric indoor small | object selection, room depth | not recorded here; revisions pinned in `ops/idol/install.sh` |
 | Idol | splat sampling on the MI50 | not recorded here; installed outside this repository |

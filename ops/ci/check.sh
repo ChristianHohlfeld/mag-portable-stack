@@ -5,7 +5,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 scripts=(ops/deploy.sh ops/rollback.sh ops/health.sh ops/build-targets.sh ops/prune-releases.sh
-  ops/boot/ensure-boot.sh ops/models/*.sh ops/idol/*.sh ops/stt/*.sh ops/scene/*.sh ops/private-access/deploy-nginx.sh
+  ops/boot/ensure-boot.sh ops/models/*.sh ops/idol/*.sh ops/stt/*.sh ops/scene/*.sh ops/forma/*.sh ops/private-access/deploy-nginx.sh
   ops/magbot-guest-run ops/magbot-agent-ctl ops/ci/check.sh
   ops/agent-drift.sh ops/gitea-ci/bot-auth.sh ops/gitea-ci/admin-session.sh)
 for f in "${scripts[@]}"; do bash -n "$f"; done
@@ -14,7 +14,15 @@ python3 -B ops/models/tests/test_mi50_topology.py
 python3 -B ops/models/tests/test_maya_glm53.py
 python3 -B ops/models/tests/test_maya_recovery.py
 python3 -m py_compile ops/models/bench-maya-glm53.py ops/models/make-maya-coding-prompt.py
-python3 -m py_compile ops/models/gpu-guard.py ops/idol/worker.py ops/idol/runner.py ops/idol/mesh.py ops/scene/worker.py ops/scene/scene.py ops/scene/rig.py ops/scene/face.py ops/scene/phonemes.py
+python3 -m py_compile ops/models/gpu-guard.py ops/idol/worker.py ops/idol/runner.py ops/idol/mesh.py ops/scene/worker.py ops/scene/scene.py ops/scene/rig.py ops/scene/face.py ops/scene/phonemes.py ops/forma/bridge.py
+# forma runs as a program of its own (GPL), sandboxed, on loopback only, never on the models' cores.
+grep -qx 'DynamicUser=yes' ops/forma/mag-forma.service
+grep -qx 'ProtectHome=true' ops/forma/mag-forma.service
+grep -qx 'IPAddressDeny=any' ops/forma/mag-forma.service
+grep -qx 'AllowedCPUs=28-55' ops/forma/mag-forma.service
+grep -Fq 'ThreadingHTTPServer(("127.0.0.1", PORT)' ops/forma/bridge.py
+read -r _ forma_commit forma_sha _ < ops/forma/forma.lock
+[[ $forma_commit =~ ^[0-9a-f]{40}$ && $forma_sha =~ ^[0-9a-f]{64}$ ]]
 # A restart of the Idol worker must leave a running stage alone, and one of
 # the scene worker a film that is being rendered.
 grep -qx 'KillMode=process' ops/idol/mag-idol.service

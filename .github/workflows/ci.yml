@@ -84,6 +84,8 @@ jobs:
         run: python3 ops/bots/tests/test_publishd_http.py
       - name: Shell syntax
         run: bash ops/ci/check.sh
+      - name: forma MCP bridge
+        run: python3 ops/forma/tests/test_bridge.py
       - name: Model supervisor
         run: python3 ops/models/tests/test_modeld.py
       - name: Idol priority over Qwen

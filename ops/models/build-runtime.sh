@@ -38,8 +38,15 @@ BINDIR=$(dirname "$BIN")
 mkdir -p "$DIR"
 exec 9>"$DIR/.$variant-build.lock"
 flock 9
-PATCH="$ROOT/ops/models/llama-server-shutdown.patch"
-patch_hash=$(sha256sum < "$PATCH")
+PATCHES=("$ROOT/ops/models/llama-server-shutdown.patch")
+# The MI50 runtime keeps MoE experts in host RAM (GLM-5.3 IQ1_S/IQ2_XXS); its
+# AVX2 dot kernels are the decode bottleneck. The CPU runtime keeps its build.
+if [[ $variant == hip ]]; then PATCHES+=("$ROOT/ops/models/llama-cpu-avx2-iq1s-iq2xxs.patch"); fi
+if (( ${#PATCHES[@]} == 1 )); then
+  patch_hash=$(sha256sum < "${PATCHES[0]}")
+else
+  patch_hash=$(for p in "${PATCHES[@]}"; do sha256sum < "$p"; done | sha256sum)
+fi
 patch_hash=${patch_hash%% *}
 if [[ -x $BIN && $(cat "$BINDIR/source-commit" 2>/dev/null || true) == "$REV" ]] &&
    [[ $(cat "$BINDIR/build-profile" 2>/dev/null || true) == "$build_profile $patch_hash" ]]; then
@@ -59,7 +66,7 @@ git -C "$SRC" checkout -q --force --detach "$REV"
 for arch in GEMMA4 OPENAI_MOE; do
   grep -Fq "LLM_ARCH_$arch" "$SRC/src/llama-arch.cpp" || { echo "runtime lacks $arch" >&2; exit 4; }
 done
-git -C "$SRC" apply "$PATCH"
+for p in "${PATCHES[@]}"; do git -C "$SRC" apply "$p"; done
 cmake -S "$SRC" -B "$BUILD" -G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=ON \
   -DBUILD_SHARED_LIBS=OFF -DGGML_VULKAN=OFF -DGGML_CUDA=OFF \
   -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF "${flags[@]}"

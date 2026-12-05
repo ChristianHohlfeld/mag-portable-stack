@@ -261,6 +261,8 @@
         add('Name', b.name);
         add('Modell', modelName(b));
         add('Website', siteLink(b));
+        add('Context aus', toggle(S.settings.context_off?.[id] === true,
+          (v) => call('PUT', '/api/settings', { context_off: { [id]: v } }), !owner()));
         add('Zustand', modelText(b) + (!b.enabled && m.state !== 'stopped' ? ' · pausiert, antwortet nicht' : ''));
         if (m.state === 'downloading' && f.total) add('Download', MAG.bytes(f.bytes) + ' von ' + MAG.bytes(f.total) + (f.rate > 1 ? ' · ' + MAG.bytes(f.rate) + '/s' : ''));
         if (m.detail && m.state !== 'downloading') add('Hinweis', m.detail);

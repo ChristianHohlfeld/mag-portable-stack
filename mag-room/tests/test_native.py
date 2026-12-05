@@ -1293,6 +1293,30 @@ class RoomContract(unittest.TestCase):
         self.assertEqual(len(r.lena.chats()), 1)
         self.assertEqual(len(r.noah.chats()), 1)
 
+    def test_context_off_is_per_bot_and_keeps_current_tool_loop(self):
+        r = self.room
+        r.say("@Lena HISTORICAL_CONTEXT_MARKER")
+        r.idle()
+        r.api("PUT", "/api/settings", {"context_off": {"lena": True, "noah": False}})
+        script = iter([{"tool_calls": [{"name": "remember", "arguments": {"fact": "CURRENT_TOOL_MARKER"}}]},
+                       "Gespeichert."])
+        r.lena.reply = lambda body: next(script)
+        r.say("@Lena CURRENT_MESSAGE_MARKER")
+        r.idle()
+        requests = r.lena.chats()[-2:]
+        for request in requests:
+            prompt = json.dumps(request["messages"])
+            self.assertNotIn("HISTORICAL_CONTEXT_MARKER", prompt)
+            self.assertIn("CURRENT_MESSAGE_MARKER", prompt)
+        self.assertTrue(any(m["role"] == "tool" for m in requests[-1]["messages"]))
+        self.assertEqual(r.state()["settings"]["context_off"], {"lena": True, "noah": False})
+        r.lena.reply = lambda body: "Wieder mit Verlauf."
+        r.api("PUT", "/api/settings", {"context_off": {"lena": False}})
+        r.say("Neue Nachricht an beide")
+        r.idle()
+        self.assertIn("HISTORICAL_CONTEXT_MARKER", json.dumps(r.lena.chats()[-1]["messages"]))
+        self.assertIn("HISTORICAL_CONTEXT_MARKER", json.dumps(r.noah.chats()[-1]["messages"]))
+
     def test_mention_asks_one_bot_and_the_other_only_reads(self):
         r = self.room
         first = r.say("@Lena wie geht es dir?")
@@ -2143,6 +2167,23 @@ class RoomContract(unittest.TestCase):
         code, headers, _ = site("mia", "/")
         self.assertEqual((code, headers["location"]), (302, "https://lena.bot.stardenburg.de/"))
         self.assertEqual(site("lena", "/")[0], 200)
+
+    def test_renamed_mentions_keep_identity_and_current_message_without_context(self):
+        r = self.room
+        self.assertEqual(r.api("PUT", "/api/bot/lena", {"name": "GLM"})[0], 200)
+        r.api("PUT", "/api/settings", {"context_off": {"lena": True}})
+        for mention in ("@Lena", "@GLM"):
+            message = r.say(mention + " Bitte antworte nur mit dem Ergebnis: 19 mal 7.")
+            r.idle()
+            self.assertEqual(message["mentions"], ["lena"])
+            request = r.lena.chats()[-1]
+            system = request["messages"][0]["content"]
+            self.assertIn("Du bist GLM", system)
+            self.assertIn("@lena", system)
+            prompt = json.dumps(request["messages"], ensure_ascii=False)
+            self.assertIn("19 mal 7", prompt)
+            self.assertIn("an dich, GLM, gerichtet", prompt)
+        self.assertEqual(len(r.noah.chats()), 0)
 
     def test_rename_updates_vm_context_automatically(self):
         r = self.room

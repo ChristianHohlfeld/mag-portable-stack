@@ -113,5 +113,63 @@
       ]
     }
   },
-  "auto_download": false
+  "auto_download": false,
+  "catalog": {
+    "qwen4-35b-a3b": {
+      "source": "https://huggingface.co/Qwen/Qwen4-35B-A3B (Apache-2.0, 2026-12-03); GGUF unsloth/Qwen4-35B-A3B-GGUF@85a51187d937d87d799be9a10fa30732ee31432c",
+      "slots": [
+        "qwen"
+      ],
+      "files": [
+        {
+          "path": "/home/chris/models/qwen4-35b-a3b/Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf",
+          "url": "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/85a51187d937d87d799be9a10fa30732ee31432c/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf",
+          "size": 11520258240,
+          "sha256": "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4"
+        }
+      ],
+      "spec": {
+        "label": "Qwen4 35B-A3B · UD-Q4_K_XL (MI50)",
+        "ctx": 16384,
+        "room_ctx": 12000,
+        "thinking_control": "toggle",
+        "model": {
+          "path": "/home/chris/models/qwen4-35b-a3b/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
+          "url": "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/85a51187d937d87d799be9a10fa30732ee31432c/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
+          "size": 24719106144,
+          "sha256": "c70ce391c1a6bb464837e52c5c5648292cb48b7ab38fb01b2238ed0676b97cb8"
+        },
+        "mmproj": {
+          "path": "/home/chris/models/qwen4-35b-a3b/mmproj-F16.gguf",
+          "url": "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/85a51187d937d87d799be9a10fa30732ee31432c/mmproj-F16.gguf",
+          "size": 899283200,
+          "sha256": "3805de49141d2695d7d399ec67766b9f9d9b5f7b00050c1f3e78b3793be77ac6"
+        },
+        "args": [
+          "--flash-attn",
+          "on",
+          "-ctk",
+          "q8_0",
+          "-ctv",
+          "q8_0",
+          "--override-tensor",
+          "per_layer_token_embd=CPU",
+          "--temp",
+          "1.0",
+          "--top-p",
+          "0.95",
+          "--top-k",
+          "20",
+          "--min-p",
+          "0.0"
+        ],
+        "mtp_args": [
+          "--spec-type",
+          "draft-mtp",
+          "--spec-draft-n-max",
+          "2"
+        ]
+      }
+    }
+  }
 }

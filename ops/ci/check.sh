@@ -37,6 +37,14 @@ jq -e '.bots | to_entries | all(.value.port and (.value | if .gpu == "mi50" then
 if jq -r '.bots[] | (.args + (.draft.args // []))[]' ops/models/models.json | grep -Eq '^(--device|-ngl|--n-gpu-layers|--gpu-layers)'; then
   echo 'models.json: GPU placement flags belong in the launchers' >&2; exit 1
 fi
+# Selectable models (catalog): pinned files, slots that exist, no placement.
+jq -e '.bots as $b | (.catalog // {}) | to_entries | all(.value |
+  (.slots | length > 0 and all(. as $s | $b | has($s))) and
+  ([.spec.model, (.spec.mmproj // empty), (.files // [])[]] |
+   all(.path and .url and (.sha256 | test("^[0-9a-f]{64}$")) and .size > 0)))' ops/models/models.json >/dev/null
+if jq -r '(.catalog // {})[] | .spec.args[]?' ops/models/models.json | grep -Eq '^(--device|-ngl|--n-gpu-layers|--gpu-layers)'; then
+  echo 'models.json: GPU placement flags belong in the launchers' >&2; exit 1
+fi
 grep -Fq -- '--device none --n-gpu-layers 0' ops/models/run.sh
 # The launcher selects logical devices explicitly: one for upstream/single
 # MI50, two only for the opt-in dual-MI50 path. Full offload is mandatory.

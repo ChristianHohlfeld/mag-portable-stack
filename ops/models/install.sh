@@ -110,6 +110,30 @@ if [[ $replace == 0 || $replace == 1 ]]; then
     rm -f "$LIB/models.json.next"
   fi
 fi
+# Selectable models: the catalog of models.json follows the repository on
+# every install (mag-modeld reads .bots alone, so this changes no running
+# model). MAG_SELECT_MODEL=<bot>:<id> gives one bot a model from it, keeping
+# its slot; `mag-modeld ctl <bot> restart` then loads it. The bot's default
+# comes back with MAG_REPLACE_MODEL_CONFIG=<bot>.
+pick=${MAG_SELECT_MODEL:-}
+if [[ -n $pick ]]; then
+  [[ $replace == 0 ]] || { echo 'MAG_SELECT_MODEL and MAG_REPLACE_MODEL_CONFIG exclude each other' >&2; exit 64; }
+  if (( maya_active )) && [[ ${pick%%:*} == qwen ]]; then
+    echo "Switch to Qwen before selecting another model for it." >&2; exit 78
+  fi
+fi
+if ! jq -f "$SOURCE/ops/models/catalog.jq" --slurpfile repo <(mag_render "$SOURCE/ops/models/models.json") \
+    --arg pick "$pick" "$LIB/models.json" > "$LIB/models.json.next"; then
+  rm -f "$LIB/models.json.next"
+  exit 1
+fi
+if [[ $(jq -S . "$LIB/models.json.next") != "$(jq -S . "$LIB/models.json")" ]]; then
+  chmod 0644 "$LIB/models.json.next"
+  touch "$pending"
+  mv -f "$LIB/models.json.next" "$LIB/models.json"
+else
+  rm -f "$LIB/models.json.next"
+fi
 install_if_changed "$BIN" "$LIB/mag-modeld" 0755
 systemctl enable mag-modeld.service >/dev/null
 # Only the supervisor needs to reread changed launch inputs. Model instances

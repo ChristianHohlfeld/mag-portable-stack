@@ -97,6 +97,23 @@ sudo /usr/local/lib/mag-models/mag-modeld ctl lena restart  # start | stop | res
 - To change a model or its arguments, edit `ops/models/models.json` in a
   pull request and deploy. Install just that bot's spec with
   `MAG_REPLACE_MODEL_CONFIG=<bot>` and use `mag-modeld ctl` to apply it.
+- Selectable models are in the `catalog` of `models.json`: a pinned spec
+  and the slots it fits. Every install copies the catalog into the installed
+  manifest and changes no bot. To give a bot one of them (its port, CPUs,
+  GPU and room name stay):
+  `sudo env MAG_SELECT_MODEL=qwen:qwen4-35b-a3b bash /opt/mag-stack/current/ops/models/install.sh --units-installed`,
+  then `mag-modeld ctl qwen restart` when the slot may change. Back to the
+  default: `MAG_REPLACE_MODEL_CONFIG=qwen` and a restart. Not while Qwen
+  runs GLM (Maya): switch back to Qwen first.
+- `qwen4-35b-a3b` is Qwen4-35B-A3B (Qwen, Apache-2.0, 2026-12-03) as
+  unsloth UD-Q4_K_XL in `~/models/qwen4-35b-a3b`: two files, the second
+  (`files`) holds only the n-gram table, which stays in RAM/on disk
+  (`--override-tensor per_layer_token_embd=CPU`). modeld verifies the first
+  file; check the second by its SHA256 before selecting. Keep the room's
+  Thinking effort at Kurz or Gründlich: its template refuses `medium`.
+  The pinned runtime knows the graph (`qwen4exp`) but not the pre-tokenizer
+  name `qwen4` (llama.cpp #33626); the spec loads it as `qwen35`, the same
+  split without `ignore_merges`. A runtime from 74e7f446 on can drop that.
 
 ### Noah to DaisyRose
 

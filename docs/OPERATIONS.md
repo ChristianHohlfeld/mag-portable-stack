@@ -111,6 +111,9 @@ sudo /usr/local/lib/mag-models/mag-modeld ctl lena restart  # start | stop | res
   (`--override-tensor per_layer_token_embd=CPU`). modeld verifies the first
   file; check the second by its SHA256 before selecting. Keep the room's
   Thinking effort at Kurz or Gründlich: its template refuses `medium`.
+  The pinned runtime knows the graph (`qwen4exp`) but not the pre-tokenizer
+  name `qwen4` (llama.cpp #33626); the spec loads it as `qwen35`, the same
+  split without `ignore_merges`. A runtime from 74e7f446 on can drop that.
 
 ### Noah to DaisyRose
 

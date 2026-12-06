@@ -154,6 +154,8 @@
           "q8_0",
           "--override-tensor",
           "per_layer_token_embd=CPU",
+          "--override-kv",
+          "tokenizer.ggml.pre=str:qwen35",
           "--temp",
           "1.0",
           "--top-p",

@@ -8,6 +8,8 @@ hand, a minor version for new features, a patch for fixes.
 
 ## Unreleased
 
+- Ultron (Qwen 3.8 27B Q6 on the MI50): context 16384 -> 65536, room budget
+  12000 -> 49152, so long room turns no longer exceed the context.
 - forma (B-rep CAD, GPL-3.0-or-later) for the bots as a plugin: built from its
   pinned source (`ops/forma/forma.lock`, `bootstrap.sh`), `mag-forma` serves
   forma's MCP server over HTTP on 127.0.0.1:8797 with its own health check.

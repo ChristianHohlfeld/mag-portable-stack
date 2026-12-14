@@ -92,8 +92,8 @@
       "cpus": "28-55",
       "threads": 8,
       "port": 8193,
-      "ctx": 16384,
-      "room_ctx": 12000,
+      "ctx": 65536,
+      "room_ctx": 49152,
       "thinking_control": "toggle",
       "model": {
         "local_dir": "/home/chris/models/qwen3.8-27b"

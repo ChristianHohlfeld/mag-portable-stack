@@ -50,7 +50,7 @@ Use an idle maintenance window. The script takes the global GPU lock for
 the entire run, including the first build. A GPU bot started during this
 time may have to wait. It leaves services and configuration unchanged.
 Exit 75 means deferred. It checks the Kern marker, the priority lock and
-VRAM on the NUMA 0 pair (05/08, at most 1 GiB used on each before start).
+free VRAM on HIP 0 only (model file size plus an estimated 4 GiB).
 It terminates its own process group on Kern/Idol demand. External jobs
 that ignore MAG locks can still race the checks.
 

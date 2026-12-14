@@ -1,4 +1,5 @@
 """One-shot A/B on an idle MAG. Never stop services or change production config."""
+import ctypes
 import fcntl
 import http.client
 import json
@@ -135,14 +136,21 @@ def compare(binaries, model, fd):
         print(f"Prefill {n}: {100*(new/old-1):+.1f} %")
 
 
-def idle_pair(root=Path("/sys/bus/pci/devices")):
-    for bus in ("05", "08"):
-        device = root / f"0000:{bus}:00.0"
-        if ((device / "vendor").read_text().strip() != "0x1002"
-                or int((device / "numa_node").read_text()) != 0):
-            defer("Abweichende NUMA-Topologie")
-        if int((device / "mem_info_vram_used").read_text()) > 1024**3:
-            defer(f"VRAM auf {bus} belegt")
+def check_capacity(device, size):
+    total = int((device / "mem_info_vram_total").read_text())
+    used = int((device / "mem_info_vram_used").read_text())
+    # Estimate for 16K Q8 KV and compute buffers, without vision or draft.
+    if total - used < size + 4 * 1024**3:
+        defer(f"{device.name}: nur {(total-used)/1024**3:.1f} GiB VRAM frei")
+
+
+def selected_device(candidate):
+    rocm = Path(candidate.with_name("rocm-path").read_text().strip())
+    hip = ctypes.CDLL(str(rocm / "lib/libamdhip64.so"))
+    bus = ctypes.create_string_buffer(32)
+    if hip.hipInit(0) or hip.hipDeviceGetPCIBusId(bus, len(bus), 0):
+        defer("HIP-Gerät unbekannt")
+    return Path("/sys/bus/pci/devices") / bus.value.decode().lower()
 
 
 def main():
@@ -169,18 +177,20 @@ def main():
             fcntl.flock(gpu, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             defer("GPU belegt")
-        idle_pair()
         if not candidate.exists():
             guarded(["bash", HERE / "build-gfx906-dev-v2.sh"], gpu, priority)
         if candidate.with_name("source-commit").read_text().strip() != REV:
             raise SystemExit("Falscher Build")
-        idle_pair()
         guarded([sys.executable, "-I", __file__, "--worker", str(gpu.fileno()), base, candidate, model],
                 gpu, priority)
 
 
 if __name__ == "__main__":
     if len(sys.argv) == 6 and sys.argv[1] == "--worker":
+        os.environ["HIP_VISIBLE_DEVICES"] = "0"
+        device = selected_device(Path(sys.argv[4]))
+        print(f"ROCm0 = {device.name}", flush=True)
+        check_capacity(device, Path(sys.argv[5]).stat().st_size)
         compare(sys.argv[3:5], sys.argv[5], int(sys.argv[2]))
     else:
         signal.signal(signal.SIGTERM, lambda *_: sys.exit(75))

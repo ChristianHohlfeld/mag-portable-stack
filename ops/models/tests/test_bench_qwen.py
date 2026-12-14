@@ -16,16 +16,14 @@ spec.loader.exec_module(bench)
 class Benchmark(unittest.TestCase):
     def test_occupied(self):
         with tempfile.TemporaryDirectory() as tmp:
-            for bus in ("05", "08"):
-                node = Path(tmp) / f"0000:{bus}:00.0"
-                node.mkdir()
-                (node/"vendor").write_text("0x1002")
-                (node/"numa_node").write_text("0")
-                (node/"mem_info_vram_used").write_text("0")
-            bench.idle_pair(Path(tmp))
-            (node/"mem_info_vram_used").write_text(str(2**31))
+            gib = 1024**3
+            node = Path(tmp)
+            (node/"mem_info_vram_total").write_text(str(32*gib))
+            (node/"mem_info_vram_used").write_text(str(3*gib))
+            bench.check_capacity(node, 23*gib)
+            (node/"mem_info_vram_used").write_text(str(8*gib))
             with self.assertRaises(SystemExit) as result:
-                bench.idle_pair(Path(tmp))
+                bench.check_capacity(node, 23*gib)
             self.assertEqual(result.exception.code, 75)
 
     def test_priority(self):

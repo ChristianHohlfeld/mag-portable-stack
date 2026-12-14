@@ -899,7 +899,7 @@ public:
       v["message"] = b->message;
       v["ctx_tokens"] = (double)b->ctx_tokens;
       const long room_budget = jnum(model, "room_ctx", b->budget);
-      v["ctx_budget"] = (double)(room_budget + plugins_.weight(conf));
+      v["ctx_budget"] = (double)llm::context_budget(room_budget + plugins_.weight(conf), (long)jnum(model, "ctx", 0));
       v["tps"] = b->tps;
       v["kv"] = b->kv;
       v["cache_tokens"] = (double)b->last_cached;
@@ -934,6 +934,10 @@ private:
     std::mutex inference_mu; // serializes that llama.cpp slot against peer review
     std::thread worker;
     long budget = 32000;
+    // The context the server named when it refused a prompt as too long (its
+    // slot may hold less than the configured ctx). Worker thread only.
+    long server_ctx = 0;
+    double server_ctx_since = -1;
     // --- guarded by Engine::mu_ ---
     bool want = false;
     bool routine_pending = false;
@@ -1046,6 +1050,12 @@ private:
     std::lock_guard<std::mutex> lk(models_mu_);
     const Val *m = models_.find(bot);
     return m ? jnum(*m, "room_ctx", fallback) : fallback;
+  }
+  // The server's context in tokens (modeld status), 0 when unknown.
+  long model_ctx(const std::string &bot) {
+    std::lock_guard<std::mutex> lk(models_mu_);
+    const Val *m = models_.find(bot);
+    return m ? (long)jnum(*m, "ctx", 0) : 0;
   }
 
   // Maya keeps a resident prefix but does not implement llama.cpp slot files.
@@ -3283,6 +3293,11 @@ private:
       cut = i + 1;
     }
     while (cut < msgs.arr->size() - 1 && jstr((*msgs.arr)[cut], "role") != "user") ++cut;
+    // No user message behind the cut (a long tool loop): cut in front of the
+    // newest one, so the order and its whole loop stay and no tool result
+    // loses its call.
+    if (jstr((*msgs.arr)[cut], "role") != "user")
+      for (cut = msgs.arr->size() - 1; cut > 1 && jstr((*msgs.arr)[cut], "role") != "user"; --cut) {}
     if (cut <= 1 || cut >= msgs.arr->size()) return;
     // Old chat may be summarized, but long-term memory data must remain
     // available without being moved into the immutable system prefix.
@@ -3294,6 +3309,77 @@ private:
     save_wire(b);
     logf("engine: " + b.id + " context compacted, dropped " +
          std::to_string(cut - 1 - memory_keep.size()) + " messages (memory retained)");
+  }
+
+  // Makes the prompt of `body` fit before it is sent. The whole prompt is
+  // counted by the server (llm::prompt_size); over the budget the history is
+  // cut to llm::compact_target (the order, the goal with its done and open
+  // steps, and whole tool pairs stay: see compact), then long tool results
+  // are cut to about 4096 tokens each, then older ones to 1024. `rebuild`
+  // renders body["messages"] anew from the log. False when it still does not
+  // fit: `error` says so in words for Chris.
+  bool fit_context(Bot &b, const Val &me, Val &body, const std::function<void()> &rebuild, std::string &error) {
+    long ctx = model_ctx(b.id);
+    if (b.server_ctx > 0) ctx = ctx > 0 ? std::min(ctx, b.server_ctx) : b.server_ctx;
+    const long budget = llm::context_budget(model_budget(b.id, b.budget) + plugins_.weight(me), ctx);
+    llm::PromptSize size = llm::prompt_size(b.backend, body);
+    const long first = size.tokens;
+    auto note = [&](const std::string &what) {
+      logf("engine: " + b.id + " context " + what + ": " + std::to_string(size.tokens) + "/" + std::to_string(budget) +
+           " tokens (" + (size.exact ? "counted" : "estimated: " + clip(size.error, 120)) + ")");
+    };
+    note("prompt");
+    auto recount = [&] {
+      rebuild();
+      size = llm::prompt_size(b.backend, body);
+    };
+    // 1. The history, cut to the target in rounds: the cut falls in front of
+    //    a user message, so a round may take less than asked. Cut once well
+    //    below the budget, not on every step (the KV cache keeps the prefix).
+    const long target = llm::compact_target(budget);
+    for (int round = 0; round < 3 && first > budget && size.tokens > target; ++round) {
+      const Val *msgs = b.wire.find("messages");
+      if (!msgs || !msgs->isArr()) break;
+      size_t bytes = 0;
+      for (size_t i = 1; i < msgs->asArr().size(); ++i) bytes += mj::dump(msgs->asArr()[i]).size();
+      const double drop = (double)(size.tokens - target) * size.bytes_per_token;
+      if (bytes == 0) break;
+      const std::string before = mj::dump(*msgs);
+      compact(b, std::clamp(1.0 - drop / (double)bytes, 0.02, 0.95));
+      if (mj::dump(b.wire["messages"]) == before) break;
+      recount();
+      note("after compaction");
+    }
+    // 2. Long tool results: each to about 4096 tokens, then all but the
+    //    newest to 1024. The call and its result both stay.
+    for (const long cap : {llm::kToolResultTokens, 1024L}) {
+      if (size.tokens <= budget) break;
+      Val *msgs = b.wire.find("messages");
+      if (!msgs || !msgs->isArr()) break;
+      size_t newest = 0;
+      for (size_t i = 0; i < msgs->arr->size(); ++i)
+        if (jstr((*msgs->arr)[i], "role") == "tool") newest = i;
+      int clipped = 0;
+      for (size_t i = 1; i < msgs->arr->size(); ++i) {
+        Val &m = (*msgs->arr)[i];
+        if (jstr(m, "role") != "tool" || (cap < llm::kToolResultTokens && i == newest)) continue;
+        if (llm::clip_tool_result(m, (size_t)((double)cap * size.bytes_per_token))) ++clipped;
+      }
+      if (!clipped) continue;
+      save_wire(b);
+      recount();
+      note("after cutting " + std::to_string(clipped) + " tool results to " + std::to_string(cap) + " tokens");
+    }
+    if (size.tokens <= budget) {
+      body["max_tokens"] = (double)llm::answer_tokens((long)jnum(body, "max_tokens", llm::kOutputTokens), ctx, size.tokens);
+      return true;
+    }
+    error = "Der Gesprächsverlauf ist zu lang für das Modell (" + std::to_string(size.tokens) + " von " +
+            std::to_string(budget) + " Token, anfangs " + std::to_string(first) +
+            "), auch nachdem ältere Nachrichten und lange Werkzeugergebnisse gekürzt wurden. "
+            "Der Auftrag bleibt offen; bitte den Verlauf leeren oder den Auftrag kleiner fassen.";
+    note("still over the budget");
+    return false;
   }
 
   // A tool call whose arguments are no JSON object must not stand in a prompt
@@ -3866,6 +3952,9 @@ private:
     // pass per image here: it answers first and describes afterwards.
     if (!jbool(me, "thinking", false)) describe_images(b, me);
 
+    // A context the server named belongs to that server process.
+    if (b.server_ctx_since != since) b.server_ctx = 0;
+    b.server_ctx_since = since;
     b.wire["model_since"] = since;
     bool cancelled = false, failed = false, retried = false, rethought = false, nudged = false, dumped = false;
     // Tolerance counts completed decisions without new evidence, never
@@ -3985,7 +4074,12 @@ private:
       // during inference must invalidate the stale autonomous action.
       const Val will_at_request = room_.will(b.id);
       Val body = Val::object();
-      body["messages"] = request_with_goal(b, closing || (jstr(b.goal, "state") == "done" && step > 0));
+      const bool wrapping = closing || (jstr(b.goal, "state") == "done" && step > 0);
+      body["messages"] = request_with_goal(b, wrapping);
+      // What comes from the log; request-local cues follow it (fit_context
+      // renders the log part anew after a cut).
+      const size_t from_log = body["messages"].arr->size();
+      size_t orientation_at = std::string::npos;
       if (!will_retry_note.empty()) {
         Val hint = Val::object();
         hint["role"] = "user";
@@ -4100,6 +4194,7 @@ private:
         auto &prompt = *body["messages"].arr;
         const size_t at = !prompt.empty() && jstr(prompt.front(), "role") == "system" ? 1 : 0;
         prompt.insert(prompt.begin() + at, inner);
+        orientation_at = at;
       }
       // Keep the SAME tool schemas, order and sampler template across all
       // browser steps and retries. Changing tools only for recovery rewrites
@@ -4170,7 +4265,24 @@ private:
       const bool shown0 = t.visible;
       const int64_t call_started_ms = mono_ms();
       llm::ChatResult res;
-      {
+      // Count the whole prompt before it is sent; cut what does not fit.
+      std::string context_error;
+      const bool fits = fit_context(b, me, body, [&] {
+        const Val fresh = request_with_goal(b, wrapping);
+        const auto &now = body["messages"].asArr();
+        const size_t local_from = from_log + (orientation_at == std::string::npos ? 0 : 1);
+        Val out = Val::array();
+        for (size_t i = 0; i < fresh.asArr().size(); ++i) {
+          if (i == orientation_at) out.push(now[orientation_at]);
+          out.push(fresh.asArr()[i]);
+        }
+        if (orientation_at != std::string::npos && orientation_at >= fresh.asArr().size()) out.push(now[orientation_at]);
+        for (size_t i = local_from; i < now.size(); ++i) out.push(now[i]);
+        body["messages"] = out;
+      }, context_error);
+      if (!fits) {
+        res.error = context_error;
+      } else {
         std::lock_guard<std::mutex> inference(b.inference_mu);
         const bool background = t.routine || reason == "autonomous" || reason == "bot" || reason == "continue";
         if (background) start_background(b);
@@ -4219,14 +4331,21 @@ private:
       }
       if (!res.ok() && !res.cancelled) {
         const std::string low = lower(res.error);
-        if (!retried && (low.find("context") != std::string::npos || low.find("exceed") != std::string::npos)) {
+        if (fits && !retried && (low.find("context") != std::string::npos || low.find("exceed") != std::string::npos)) {
           retried = true;
-          compact(b, 0.4);
+          // The server names its real context: the next count fits the
+          // prompt to it. Otherwise cut the history blind, as before.
+          if (const long n = llm::server_ctx_from_error(res.error); n > 0) {
+            b.server_ctx = n;
+            logf("engine: " + b.id + " server context is " + std::to_string(n) + " tokens");
+          } else {
+            compact(b, 0.4);
+          }
           --step;
           continue;
         }
         failed = true;
-        error = llm::short_error(res.error);
+        error = fits ? llm::short_error(res.error) : res.error;
         if (driving) {
           b.goal["progress"] = "stalled";
           b.goal["error"] = "Modellaufruf gestoppt: " + clip(error, 200) + ". Auftrag bleibt offen.";

@@ -18,7 +18,7 @@ struct Config {
       version, access_file, s23_token_file;
   bool sudo = true; // the guest wrappers run through sudo (off only for the test fixture)
   int port = 8766, bridge_port = 8767, max_steps = 48, turn_budget_s = 3600, tool_timeout_s = 900,
-      max_tokens = 4096, bot_rounds = 0, s23_port = 18721;
+      max_tokens = 8192, bot_rounds = 0, s23_port = 18721;
   static Config from_env() {
     Config c;
     c.state_dir = env("MAG_ROOM_STATE", "/var/lib/magbot/room");
@@ -49,7 +49,9 @@ struct Config {
     c.max_steps = (int)envl("MAG_ROOM_MAX_STEPS", 48);
     c.turn_budget_s = (int)envl("MAG_ROOM_RUN_BUDGET_S", 3600);
     c.tool_timeout_s = (int)envl("MAG_ROOM_TOOL_TIMEOUT_S", 900);
-    c.max_tokens = (int)envl("MAG_ROOM_MAX_TOKENS", 4096);
+    // An answer writes at most 8192 tokens: the room keeps that much of the
+    // context free for it (llm::kOutputTokens).
+    c.max_tokens = (int)std::clamp(envl("MAG_ROOM_MAX_TOKENS", 8192), 1L, 8192L);
     c.bot_rounds = (int)envl("MAG_ROOM_BOT_ROUNDS", 0);
     return c;
   }

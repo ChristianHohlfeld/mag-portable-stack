@@ -252,6 +252,66 @@ int main() {
     CHECK(!state_driver::observe(d, "browser_click", "click2", Val(), Val(), false, "unconfirmed", 8).novel);
   }
 
+  // The context budget of a prompt (llm.hpp, prompt size).
+  {
+    CHECK(context_budget(49152, 65536) == 49152);           // Ultron: room_ctx 49152, ctx 65536
+    CHECK(context_budget(60000, 65536) == 65536 - 16384);   // never into the answer and the reserve
+    CHECK(context_budget(16000, 16384) == 8192);             // a small server keeps half for the prompt
+    CHECK(context_budget(16000, 0) == 16000);                // ctx unknown: the room's limit
+    CHECK(compact_target(49152) == 40960);
+    CHECK(compact_target(16000) == 13333);
+    CHECK(answer_tokens(4096, 65536, 40000) == 4096);
+    CHECK(answer_tokens(20000, 65536, 40000) == 8192);       // an answer writes at most 8192
+    CHECK(answer_tokens(8192, 65536, 60000) == 5536);        // and no more than the context leaves
+    CHECK(answer_tokens(8192, 0, 60000) == 8192);
+    CHECK(server_ctx_from_error("request (16497 tokens) exceeds the available context size (16384 tokens), try increasing it") == 16384);
+    CHECK(server_ctx_from_error("the context size (abc) is odd") == 0);
+    CHECK(server_ctx_from_error("Modell nicht erreichbar") == 0);
+  }
+  {
+    // Pictures count by their size (one token per 28x28 px, at least 280), not by their base64.
+    std::string png("\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\x05\0\0\0\x03\x20", 24); // 1280 x 800
+    long w = 0, h = 0;
+    CHECK(image_size(png, w, h) && w == 1280 && h == 800);
+    std::string jpeg("\xFF\xD8\xFF\xE0\0\x04" "ab\xFF\xC0\0\x11\x08\x02\xD0\x05\x00", 18); // APP0, then SOF0 720 x 1280
+    CHECK(image_size(jpeg, w, h) && w == 1280 && h == 720);
+    CHECK(!image_size("not an image", w, h));
+    CHECK(image_tokens_of("data:image/png;base64," + b64_encode(png)) == 46 * 29);
+    CHECK(image_tokens_of("data:image/jpeg;base64,AAAA") == 1024);  // unknown size
+    Val body = jparse(R"({"messages":[{"role":"system","content":"S"},{"role":"user","content":[
+      {"type":"text","text":"Bild:"},{"type":"image_url","image_url":{"url":"data:image/png;base64,)" + b64_encode(png) + R"("}}]}],
+      "tools":[{"type":"function","function":{"name":"shell"}}],"max_tokens":4096})");
+    PromptSize size;
+    Val req = template_request(body, size);
+    CHECK(size.images == 1 && size.image_tokens == 46 * 29);
+    CHECK(mj::dump(req).find("base64") == std::string::npos && req.find("tools") && !req.find("max_tokens"));
+    CHECK((*req["messages"].arr)[1]["content"].asArr().size() == 1);
+    // The estimate is the JSON without pictures, with a margin, plus the pictures.
+    const long estimate = estimate_prompt_tokens(body);
+    CHECK(estimate > (long)mj::dump(req).size() / 3 + 46 * 29 && estimate < (long)mj::dump(req).size() / 2 + 46 * 29);
+    // A server that does not answer: the estimate stands, and why.
+    Backend gone;
+    gone.port = 1;
+    const PromptSize fallback = prompt_size(gone, body, 2);
+    CHECK(!fallback.exact && fallback.tokens == estimate && !fallback.error.empty());
+  }
+  {
+    // A long tool result keeps its head and its end; the middle is named.
+    Val tool = Val::object();
+    tool["role"] = "tool";
+    tool["tool_call_id"] = "call_1";
+    std::string out = "ANFANG ";
+    for (int i = 0; i < 4000; ++i) out += "Zeile äöü ";
+    out += " ENDE";
+    tool["content"] = out;
+    CHECK(clip_tool_result(tool, 3000));
+    const std::string cut = jstr(tool, "content");
+    CHECK(cut.size() < 3200 && cut.rfind("ANFANG", 0) == 0 && cut.find("ENDE") != std::string::npos);
+    CHECK(cut.find("Zeichen dieses Werkzeugergebnisses ausgelassen") != std::string::npos);
+    CHECK(mj::utf8_valid(cut) && jstr(tool, "tool_call_id") == "call_1");
+    CHECK(!clip_tool_result(tool, 4000));  // already fits
+  }
+
   if (fails) return 1;
   std::printf("model text ok\n");
   return 0;

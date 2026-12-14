@@ -395,7 +395,9 @@ static std::string live_model_label(const std::string &bot_id,const std::string 
 }
 static void proxy(int fd){
   Http r;if(!request_read(fd,r))return;
-  const bool quiet=r.path=="/health"||r.path=="/v1/models"||r.path=="/props"||r.path=="/metrics"||r.path=="/slots";
+  // The room counts every prompt before it sends it (/apply-template, /tokenize):
+  // no generation, and the chat request that follows is audited in full.
+  const bool quiet=r.path=="/health"||r.path=="/v1/models"||r.path=="/props"||r.path=="/metrics"||r.path=="/slots"||r.path=="/apply-template"||r.path=="/tokenize";
   std::string id=audit_id(),selected="configured";
   int upstream=0;
   if((r.method=="GET"||r.method=="HEAD")&&(r.path=="/v1/models"||r.path=="/v1/models/")){

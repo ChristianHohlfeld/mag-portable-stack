@@ -484,17 +484,23 @@ inline void prepare_mistral_request(Val &body) {
   body["messages"] = normalized;
 }
 
-// Streams one chat completion. `body` is the complete request (messages,
-// tools, sampling); stream, cache and slot fields are set here.
-inline ChatResult chat(const Backend &be, Val body, const Cancel *cancel, const ChatCallbacks &cb,
-                       int budget_s = 3600) {
-  ChatResult out;
+// The model-specific shape of a request. The chat and the prompt count
+// (prompt_size) render the same template input.
+inline void prepare(const Backend &be, Val &body) {
   const Val model = model_status(be);
   if (is_mistral_small4(model)) {
     prepare_mistral_request(body);
   } else if (lower(jstr(model, "file")) == "daisyrose-27b-q6_k") {
     body["chat_template_kwargs"]["reasoning_effort"] = "medium";
   }
+}
+
+// Streams one chat completion. `body` is the complete request (messages,
+// tools, sampling); stream, cache and slot fields are set here.
+inline ChatResult chat(const Backend &be, Val body, const Cancel *cancel, const ChatCallbacks &cb,
+                       int budget_s = 3600) {
+  ChatResult out;
+  prepare(be, body);
   body["model"] = be.bot;
   body["stream"] = true;
   Val so = Val::object();
@@ -681,6 +687,212 @@ inline ChatResult chat(const Backend &be, Val body, const Cancel *cancel, const 
     out.calls.push_back(kv.second);
   }
   return out;
+}
+
+// ---- prompt size -------------------------------------------------------------
+// The room estimated a prompt from its JSON bytes. A long tool loop on Ultron
+// got past that estimate and the server refused it ("request (16497 tokens)
+// exceeds the available context size"). Before every call the whole prompt
+// (system, tool schemas, history, tool results, request-local cues) is now
+// rendered by the server's own chat template and tokenized there. Images are
+// not rendered: their tokens come from the picture's size.
+static constexpr long kOutputTokens = 8192;   // the longest answer a call may write
+static constexpr long kReserveTokens = 8192;  // template, counting and image slack
+static constexpr long kCompactTokens = 40960; // where the history is cut to
+static constexpr long kToolResultTokens = 4096; // one tool result after a cut
+static constexpr double kFallbackBytesPerToken = 3.0, kFallbackMargin = 1.15;
+
+struct PromptSize {
+  long tokens = 0, images = 0, image_tokens = 0;
+  bool exact = false;           // counted by the server, not estimated
+  double bytes_per_token = kFallbackBytesPerToken / kFallbackMargin;
+  std::string error;            // why the server could not count
+};
+
+// What a prompt may hold: the room's own limit, and never more than the
+// server's context minus the answer and a reserve. A small server still keeps
+// half its context for the prompt.
+inline long context_budget(long room_ctx, long ctx) {
+  if (ctx <= 0) return room_ctx;
+  const long hard = std::max(ctx / 2, ctx - kOutputTokens - kReserveTokens);
+  return room_ctx > 0 ? std::min(room_ctx, hard) : hard;
+}
+// Where an overfull history is cut to: 40960 tokens at Ultron's 49152, the
+// same share of a smaller budget.
+inline long compact_target(long budget) {
+  return std::max(1024L, std::min(kCompactTokens, budget * 5 / 6));
+}
+// The answer may write at most kOutputTokens, and no more than the context leaves.
+inline long answer_tokens(long wanted, long ctx, long prompt) {
+  long n = std::min(wanted > 0 ? wanted : kOutputTokens, kOutputTokens);
+  if (ctx > 0 && prompt > 0) n = std::min(n, std::max(1L, ctx - prompt));
+  return n;
+}
+// "request (16497 tokens) exceeds the available context size (16384 tokens)":
+// the context the server really has (one slot of it), 0 when not named.
+inline long server_ctx_from_error(const std::string &error) {
+  const std::string key = "context size (";
+  const size_t at = error.find(key);
+  if (at == std::string::npos) return 0;
+  long n = 0;
+  size_t i = at + key.size();
+  while (i < error.size() && std::isdigit((unsigned char)error[i])) n = n * 10 + (error[i++] - '0');
+  return error.compare(i, 7, " tokens") == 0 ? n : 0;
+}
+
+// Pixel size of a JPEG or PNG; false when it is neither.
+inline bool image_size(const std::string &b, long &w, long &h) {
+  auto u = [&](size_t i) { return i < b.size() ? (long)(unsigned char)b[i] : 0L; };
+  if (b.size() >= 24 && b.compare(0, 8, "\x89PNG\r\n\x1a\n") == 0) {
+    w = (u(16) << 24) | (u(17) << 16) | (u(18) << 8) | u(19);
+    h = (u(20) << 24) | (u(21) << 16) | (u(22) << 8) | u(23);
+    return w > 0 && h > 0;
+  }
+  if (b.size() < 4 || u(0) != 0xFF || u(1) != 0xD8) return false;
+  size_t i = 2;
+  while (i + 3 < b.size()) {
+    if (u(i) != 0xFF) return false;
+    const long m = u(i + 1);
+    if (m == 0xFF) { ++i; continue; }
+    if (m == 0x01 || (m >= 0xD0 && m <= 0xD9)) { i += 2; continue; }
+    const size_t len = (size_t)((u(i + 2) << 8) | u(i + 3));
+    if (m >= 0xC0 && m <= 0xCF && m != 0xC4 && m != 0xC8 && m != 0xCC) {
+      h = (u(i + 5) << 8) | u(i + 6);
+      w = (u(i + 7) << 8) | u(i + 8);
+      return w > 0 && h > 0;
+    }
+    if (len < 2) return false;
+    i += 2 + len;
+  }
+  return false;
+}
+// Tokens of one image. The vision encoders in use (Qwen-VL: 14 px patches,
+// merged 2x2; Gemma: a fixed 256-280 tokens per image) take one token per
+// 28x28 pixels and at least 280. An image of unknown size counts as
+// MAG_ROOM_IMAGE_TOKENS (1024), every image at most MAG_ROOM_IMAGE_TOKENS_MAX.
+inline long image_tokens_of(const std::string &url) {
+  const long cap = std::max(280L, envl("MAG_ROOM_IMAGE_TOKENS_MAX", 4096));
+  long tokens = std::min(cap, std::max(280L, envl("MAG_ROOM_IMAGE_TOKENS", 1024)));
+  const size_t at = url.find(";base64,");
+  if (starts_with(url, "data:") && at != std::string::npos) {
+    long w = 0, h = 0;
+    if (image_size(b64_decode(url.substr(at + 8)), w, h))
+      tokens = std::min(cap, std::max(280L, ((w + 27) / 28) * ((h + 27) / 28)));
+  }
+  return tokens;
+}
+// The messages without their images (a template must not render base64,
+// and a server without a projector refuses them), and what the images take.
+inline Val strip_images(const Val &messages, long &images, long &tokens) {
+  Val out = Val::array();
+  if (!messages.isArr()) return out;
+  for (const auto &m : messages.asArr()) {
+    const Val *content = m.find("content");
+    if (!content || !content->isArr()) { out.push(m); continue; }
+    Val copy = m, parts = Val::array();
+    for (const auto &part : content->asArr()) {
+      const std::string type = jstr(part, "type");
+      if (type == "image_url" || type == "input_image" || type == "image") {
+        ++images;
+        const Val *img = part.find("image_url");
+        tokens += image_tokens_of(img && img->isObj() ? jstr(*img, "url") : img ? jstr(part, "image_url") : "");
+        continue;
+      }
+      parts.push(part);
+    }
+    copy["content"] = parts;
+    out.push(copy);
+  }
+  return out;
+}
+// The template input of a request: messages without images, tool schemas,
+// tool choice and the template switches.
+inline Val template_request(const Val &body, PromptSize &size) {
+  Val req = Val::object();
+  const Val *messages = body.find("messages");
+  req["messages"] = strip_images(messages ? *messages : Val::array(), size.images, size.image_tokens);
+  for (const char *key : {"tools", "tool_choice", "parallel_tool_calls", "chat_template_kwargs"})
+    if (const Val *v = body.find(key)) req[key] = *v;
+  return req;
+}
+// The old estimate (JSON bytes) with a safety margin: what the room counts
+// when the server cannot.
+inline long estimate_prompt_tokens(const Val &body) {
+  PromptSize size;
+  const Val req = template_request(body, size);
+  const double bytes = (double)mj::dump(req).size();
+  return (long)(bytes / kFallbackBytesPerToken * kFallbackMargin) + 1 + size.image_tokens;
+}
+// One long text cut to max_bytes: its head and its end stay, the middle is
+// named. False when it already fits.
+inline bool clip_middle(std::string &text, size_t max_bytes) {
+  if (text.size() <= max_bytes || max_bytes < 64) return false;
+  const size_t head_n = max_bytes * 2 / 3;
+  std::string head = mj::utf8_cut(text, head_n);
+  size_t from = text.size() - (max_bytes - head_n);
+  while (from < text.size() && ((unsigned char)text[from] & 0xC0) == 0x80) ++from;
+  const size_t omitted = from - head.size();
+  text = head + "\n\n[… " + std::to_string(omitted) +
+         " Zeichen dieses Werkzeugergebnisses ausgelassen (Kontextgrenze) …]\n\n" + text.substr(from);
+  return true;
+}
+// A tool result cut to max_bytes; text parts of a result with pictures each.
+inline bool clip_tool_result(Val &message, size_t max_bytes) {
+  Val *content = message.find("content");
+  if (!content) return false;
+  if (content->type == Val::STR) return clip_middle(content->str, max_bytes);
+  bool changed = false;
+  if (content->isArr())
+    for (auto &part : *content->arr)
+      if (Val *text = part.find("text"); text && text->type == Val::STR) changed = clip_middle(text->str, max_bytes) || changed;
+  return changed;
+}
+
+inline http::ClientResult post_json(const Backend &be, const std::string &path, const Val &body, int timeout_s) {
+  http::ClientOptions opt;
+  opt.method = "POST";
+  opt.headers = be.headers();
+  opt.headers.push_back({"Content-Type", "application/json"});
+  opt.body = mj::dump(body);
+  opt.timeout_s = timeout_s;
+  opt.connect_timeout_s = 2;
+  return http::fetch(be.url(path), opt);
+}
+// The whole prompt of `body` in tokens, counted by the server: POST
+// /apply-template renders the chat template, POST /tokenize counts it. When
+// the server cannot (an older server, a different one, no answer), the
+// estimate with its margin stands and `error` says why.
+inline PromptSize prompt_size(const Backend &be, Val body, int timeout_s = 30) {
+  PromptSize size;
+  prepare(be, body);
+  const Val req = template_request(body, size);
+  const size_t bytes = mj::dump(req).size();
+  auto fallback = [&](const std::string &why) {
+    size.exact = false;
+    size.error = why;
+    size.tokens = (long)((double)bytes / kFallbackBytesPerToken * kFallbackMargin) + 1 + size.image_tokens;
+    size.bytes_per_token = kFallbackBytesPerToken / kFallbackMargin;
+    return size;
+  };
+  const auto rendered = post_json(be, "/apply-template", req, timeout_s);
+  if (!rendered.ok()) return fallback("apply-template: " + error_text(rendered));
+  const Val prompt = jparse(rendered.body);
+  const Val *text = prompt.find("prompt");
+  if (!text || text->type != Val::STR) return fallback("apply-template: kein prompt");
+  Val tok = Val::object();
+  tok["content"] = text->str;
+  tok["add_special"] = true;
+  tok["parse_special"] = true;
+  const auto counted = post_json(be, "/tokenize", tok, timeout_s);
+  if (!counted.ok()) return fallback("tokenize: " + error_text(counted));
+  const Val tokens = jparse(counted.body);
+  const Val *list = tokens.find("tokens");
+  if (!list || !list->isArr()) return fallback("tokenize: keine tokens");
+  const long n = (long)list->asArr().size();
+  size.exact = true;
+  size.tokens = n + size.image_tokens;
+  size.bytes_per_token = std::clamp((double)bytes / (double)std::max(1L, n), 1.0, 8.0);
+  return size;
 }
 
 // ---- slot actions (all need --slot-save-path on the server) ---------------

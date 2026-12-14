@@ -5691,6 +5691,102 @@ class RoomContract(unittest.TestCase):
         goal = json.loads((pathlib.Path(r.env["MAG_ROOM_STATE"]) / "goals" / "lena.json").read_text())
         self.assertEqual(goal, {}, "room clear removes the complete old goal")
 
+    def _context_loop(self, r, order, shells):
+        """Chris gives an order; Lena runs `shells` long shell commands, then answers."""
+        def call(command):
+            return {"content": "", "tool_calls": [{"name": "shell", "arguments": {"command": command}}]}
+        calls = iter([call("python3 -c \"print('Messwert%d ' * 900)\"" % i) for i in range(shells)])
+        r.lena.reply = lambda body: next(calls, "Fertig.")
+        before = len(r.lena.chats())
+        r.say("@Lena " + order)
+        r.idle(60)
+        return r.lena.chats()[before:]
+
+    def _assert_whole_pairs(self, messages):
+        """Every tool call has its result and every result its call."""
+        called, answered = set(), set()
+        for m in messages:
+            for c in m.get("tool_calls") or []:
+                called.add(c["id"])
+            if m["role"] == "tool":
+                self.assertIn(m["tool_call_id"], called, "a result without its call")
+                answered.add(m["tool_call_id"])
+        self.assertEqual(called, answered, "a call without its result")
+
+    def test_agent_loop_counts_the_whole_prompt_and_compacts_before_overflow(self):
+        """The Ultron failure: the room's byte estimate let a long tool loop grow
+        past the server's context ("request (16497 tokens) exceeds the available
+        context size (16384 tokens)"). Now every prompt is counted by the server
+        (/apply-template + /tokenize) before it is sent; over the budget the old
+        history goes first, then long tool results are cut, the order and whole
+        tool pairs stay, and what still does not fit is a clear error."""
+        r = Room(connect_events=False, MAG_ROOM_CTX_TOKENS="52000")
+        self.addCleanup(r.close)
+        r.lena.chars_per_token = 1  # a dense tokenizer: the prompt is large in tokens
+        r.lena.reply = lambda body: "Notiert."
+        for i in range(3):
+            r.say("@Lena Alte Notiz %d: " % i + ("Vorgeschichte%d " % i) * 220)
+            r.idle()
+        order = "Untersuche die Messwerte und fasse sie zusammen"
+        chats = self._context_loop(r, order, 3)
+        self.assertEqual(len(chats), 4)
+        # Every prompt was counted by the server before it went out, and none
+        # was larger than the budget: the server never had to refuse one.
+        self.assertGreaterEqual(len(r.lena.counted), len(r.lena.chats()))
+        for body in chats:
+            self.assertLessEqual(r.lena.tokens(r.lena.render(body)), 52000)
+            self.assertLessEqual(body["max_tokens"], 8192)
+            sent = json.dumps(body["messages"], ensure_ascii=False)
+            self.assertIn(order, sent)  # the order stays
+            self._assert_whole_pairs(body["messages"])
+        last = json.dumps(chats[-1]["messages"], ensure_ascii=False)
+        self.assertNotIn("Vorgeschichte0", last)  # old history went first
+        for i in range(3):
+            self.assertIn("Messwert%d" % i, last)
+        self.assertIn("Zeichen dieses Werkzeugergebnisses ausgelassen (Kontextgrenze)", last)
+        log = (r.tmp / "magroom.log").read_text()
+        self.assertIn("context compacted, dropped", log)
+        self.assertIn("tool results to 4096 tokens", log)
+        self.assertEqual(r.messages()[-1]["text"], "Fertig.")
+        self.assertEqual(r.lena.overflowed, 0)
+
+        # The server's slot holds less than the room believed: it refuses
+        # once, names its context, and the room fits the prompt to it. Here
+        # even the bare request does not fit: a clear error, no crash.
+        r.lena.n_ctx = 30000
+        r.lena.reply = lambda body: "Das darf nicht ankommen."
+        r.say("@Lena Und jetzt?")
+        r.idle()
+        self.assertEqual(r.lena.overflowed, 1)
+        log = (r.tmp / "magroom.log").read_text()
+        self.assertIn("server context is 30000 tokens", log)
+        self.assertIn("still over the budget", log)
+        said = json.dumps(r.messages()[-1], ensure_ascii=False)
+        self.assertIn("zu lang für das Modell", said)
+        self.assertIn("Der Auftrag bleibt offen", said)
+        self.assertNotIn("Das darf nicht ankommen", said)
+
+    def test_agent_loop_fits_the_prompt_to_the_context_the_server_names(self):
+        """A server with less context than configured refuses a prompt once;
+        the room takes the context it names and cuts to it, and the order is
+        done in the same turn."""
+        r = Room(connect_events=False, MAG_ROOM_CTX_TOKENS="200000")
+        self.addCleanup(r.close)
+        r.lena.chars_per_token = 1
+        r.lena.n_ctx = 64000
+        r.lena.reply = lambda body: "Notiert."
+        for i in range(3):
+            r.say("@Lena Alte Notiz %d: " % i + ("Vorgeschichte%d " % i) * 220)
+            r.idle()
+        chats = self._context_loop(r, "Untersuche die Messwerte", 4)
+        self.assertEqual(r.lena.overflowed, 1)
+        log = (r.tmp / "magroom.log").read_text()
+        self.assertIn("server context is 64000 tokens", log)
+        for body in chats[-2:]:
+            self.assertLessEqual(r.lena.tokens(r.lena.render(body)), 64000 - 16384)
+            self._assert_whole_pairs(body["messages"])
+        self.assertEqual(r.messages()[-1]["text"], "Fertig.")
+
     def test_whois_and_csrf_guard(self):
         r = self.room
         req = urllib.request.Request(r.url("/_internal/tailscale/whois"), headers={"X-Mag-Remote": "192.0.2.1:34567"})

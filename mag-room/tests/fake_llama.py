@@ -31,6 +31,16 @@ class FakeLlama:
         self.hung_up = 0        # answers the room ended before they were complete
         self.refused = 0        # requests refused for unreadable tool-call arguments
         self.lock = threading.Lock()
+        # The prompt count of the real server: /apply-template renders the
+        # messages and tool schemas as text, /tokenize counts it, here one
+        # token per `chars_per_token` characters. `counting = False` plays a
+        # server without those endpoints. A chat request whose count exceeds
+        # `n_ctx` is refused with the real server's words.
+        self.counting = True
+        self.chars_per_token = 4
+        self.n_ctx = 0
+        self.counted = []       # token counts the room asked for, in order
+        self.overflowed = 0     # chat requests refused as too long
         fake = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -68,11 +78,26 @@ class FakeLlama:
                     if action == "restore" and not known:
                         return self._json(400, {"error": {"message": "invalid slot save file"}})
                     return self._json(200, {"id_slot": 0, "action": action})
+                if self.path in ("/apply-template", "/tokenize") and not fake.counting:
+                    return self._json(404, {"error": {"code": 404, "message": "File Not Found"}})
+                if self.path == "/apply-template":
+                    return self._json(200, {"prompt": fake.render(json.loads(raw))})
+                if self.path == "/tokenize":
+                    n = fake.tokens(json.loads(raw).get("content", ""))
+                    with fake.lock:
+                        fake.counted.append(n)
+                    return self._json(200, {"tokens": [7] * n})
                 if self.path != "/v1/chat/completions":
                     return self._json(404, {"error": "not found"})
                 body = json.loads(raw)
                 with fake.lock:
                     fake.requests.append(body)
+                if fake.n_ctx and body.get("max_tokens") != 1:
+                    n = fake.tokens(fake.render(body))
+                    if n > fake.n_ctx:
+                        fake.overflowed += 1
+                        return self._json(400, {"error": {"code": 400, "type": "exceed_context_size_error", "message": (
+                            "request (%d tokens) exceeds the available context size (%d tokens), try increasing it" % (n, fake.n_ctx))}})
                 # The real server reads the arguments of every tool call in the
                 # history and refuses the request when one is no JSON, quoting it.
                 for message in body.get("messages", []):
@@ -153,6 +178,19 @@ class FakeLlama:
         self.server.daemon_threads = True
         self.port = self.server.server_address[1]
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    @staticmethod
+    def render(body):
+        """A chat template: every message with its role, its text, its tool
+        calls; the tool schemas in front. Images are not text."""
+        out = [json.dumps(body.get("tools") or [], ensure_ascii=False)]
+        for m in body.get("messages", []):
+            out.append("<|%s|>%s%s" % (m.get("role"), text_of(m.get("content")),
+                                       json.dumps(m.get("tool_calls") or "", ensure_ascii=False)))
+        return "\n".join(out)
+
+    def tokens(self, text):
+        return -(-len(text) // self.chars_per_token)
 
     # What the "model" says. Tests override `reply`; by default it answers
     # human messages and passes on bot-triggered turns, like a polite bot.

@@ -705,6 +705,20 @@ each), drops older page dumps first, and always keeps the task, the
 corrections, the latest page and the last two tool pairs. It does not
 shrink the log to the system line plus a nudge.
 
+Before every model call the whole prompt is counted by the bot's server
+(`/apply-template` renders the chat template with the tool schemas,
+`/tokenize` counts it; images count by their size). The budget is
+`min(room_ctx, ctx - 8192 - 8192)`: the answer (at most 8192 tokens) and a
+reserve stay free. Over it the history is cut to 40960 tokens (the same
+share of a smaller budget), always in front of a user message, so the order
+and every tool call with its result stay; then long tool results are cut in
+the middle to about 4096 tokens, older ones to 1024. What still does not fit
+ends the turn with a clear message instead of a server error. A server that
+refuses a prompt as too long names its context; the room keeps that number
+until the model process changes. Without the two endpoints the room falls
+back to the byte estimate with a margin. Every call logs
+`engine: <bot> context prompt: N/B tokens (counted|estimated: why)`.
+
 `lead_` is the addressed bot as soon as the task is given. While the goal
 is open the other bot gets no automatic turn, no acting tool and no consent
 nudge. An explicit new task to that other bot still runs. "Noah du nicht"

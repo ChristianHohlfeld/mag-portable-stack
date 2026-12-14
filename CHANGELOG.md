@@ -10,6 +10,20 @@ hand, a minor version for new features, a patch for fixes.
 
 - Ultron (Qwen 3.8 27B Q6 on the MI50): context 16384 -> 65536, room budget
   12000 -> 49152, so long room turns no longer exceed the context.
+- Agent loop: before every model call the room counts the whole prompt
+  (system prompt, tool schemas, history, tool results, request-local cues)
+  with the server's own chat template and tokenizer (`/apply-template`,
+  `/tokenize`); images count by their size (one token per 28x28 px, at least
+  280). A server without these endpoints gets the old byte estimate with a 15%
+  margin. The budget is `min(room_ctx, ctx - 8192 answer - 8192 reserve)`
+  (Ultron: 49152). Over it, the history is cut to 40960 tokens first, then
+  long tool results to about 4096 tokens each (older ones to 1024); the
+  order, the goal and every tool call with its result stay. What still does
+  not fit ends the turn with a clear message, the order stays open. A server
+  that refuses a prompt as too long names its real context; the room fits
+  the next prompt to it. An answer writes at most 8192 tokens
+  (`MAG_ROOM_MAX_TOKENS`, default now 8192). The audit gateway does not log
+  the counting requests (the chat request that follows is logged in full).
 - forma (B-rep CAD, GPL-3.0-or-later) for the bots as a plugin: built from its
   pinned source (`ops/forma/forma.lock`, `bootstrap.sh`), `mag-forma` serves
   forma's MCP server over HTTP on 127.0.0.1:8797 with its own health check.

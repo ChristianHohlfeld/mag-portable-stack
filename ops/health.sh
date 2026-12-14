@@ -3,11 +3,24 @@
 # A bot that is downloading, loading, paused or stopped is a normal state:
 # it is printed, never an error. Only the room and its ingress must be up.
 set -euo pipefail
-systemctl is-active --quiet mag-120.service nginx.service tailscaled.service
+# systemctl is-active with several units succeeds if ANY is up.
+required=(mag-120.service nginx.service tailscaled.service)
 for unit in mag-audit-gateway.service mag-modeld.service; do
-  if systemctl cat "$unit" >/dev/null 2>&1; then systemctl is-active --quiet "$unit"; fi
+  if systemctl cat "$unit" >/dev/null 2>&1; then required+=("$unit"); fi
 done
-curl --noproxy '*' --fail --silent --show-error --max-time 5 -o /dev/null http://127.0.0.1:8766/readyz
+failed=0
+for unit in "${required[@]}"; do
+  if ! systemctl is-active --quiet "$unit"; then
+    echo "$unit: inactive" >&2
+    failed=1
+  fi
+done
+if ! curl --noproxy '*' --fail --silent --show-error --max-time 5 http://127.0.0.1:8766/readyz |
+     jq -e '.ok == true and (.bots | type == "object")' >/dev/null; then
+  echo 'room: invalid or missing readiness response' >&2
+  failed=1
+fi
+if (( failed )); then exit 1; fi
 # Things that need a person (a model file missing, a stale supervisor) are
 # counted and named in the last line; they do not fail the check.
 attention=()
@@ -36,7 +49,12 @@ fi
 # forma (ops/forma, optional): the bridge for the room's forma plugin. Printed, never an error.
 if systemctl cat mag-forma.service >/dev/null 2>&1; then
   if forma=$(curl --noproxy '*' --fail --silent --max-time 15 http://127.0.0.1:8797/api/forma/health 2>/dev/null); then
-    echo "forma: $(jq -r 'if .ok then "ok \(.version)" else "not ready" end' <<<"$forma" 2>/dev/null || echo ok)"
+    if jq -e '.ok == true' <<<"$forma" >/dev/null 2>&1; then
+      echo "forma: ok $(jq -r '.version // ""' <<<"$forma")"
+    else
+      echo 'forma: not ready'
+      attention+=(forma)
+    fi
   else
     echo 'forma: not answering (journalctl -u mag-forma)'
     attention+=(forma)

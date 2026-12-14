@@ -53,7 +53,15 @@ def run(slots, command, resident=False):
         tmp.replace(state)
 
     def yield_requested(priority):
-        return not resident and idol_waiting(priority)
+        if not resident:
+            return idol_waiting(priority)
+        # Shared Idol demand may wait for Maya. Kern takes an EXCLUSIVE
+        # lease on .idol before waiting for gpu.lock. Never wait in a
+        # blocking flock here: the trainer is waiting for our child.
+        if try_lock(priority, fcntl.LOCK_SH):
+            fcntl.flock(priority, fcntl.LOCK_UN)
+            return False
+        return True
 
     def serve(gpu, priority):
         child = subprocess.Popen(command, start_new_session=True, pass_fds=(gpu.fileno(),))

@@ -4093,6 +4093,90 @@ class RoomContract(unittest.TestCase):
         wire = (r.tmp / "state" / "wire" / "noah.json").read_text()
         self.assertNotIn("Technischer Nachrichtenübergang", wire)
 
+    def test_training_lease_defers_model_work_and_preserves_input(self):
+        marker = self.room.tmp / "lease"
+        r = Room(connect_events=False, MAG_TRAINING_MARKER=str(marker))
+        self.addCleanup(r.close)
+        body = {"text": "@Lena Test", "client_id": "during-training"}
+        marker.touch(mode=0o600)
+        self.assertTrue(all(b["training"] for b in r.state()["bots"]))
+        for path in ("/api/message", "/api/bot/lena/model", "/api/room/clear"):
+            self.assertEqual(r.api("POST", path, body)[0], 423)
+        self.assertEqual(r.messages(), [])
+        self.assertFalse(r.lena.chats())
+        marker.unlink()
+        self.assertEqual(r.api("POST", "/api/message", body)[0], 201)
+        r.idle()
+        self.assertFalse(any(b["training"] for b in r.state()["bots"]))
+        self.assertEqual(len(r.lena.chats()), 1)
+
+    def test_delivery_retry_once_with_attachments_across_restart(self):
+        from concurrent.futures import ThreadPoolExecutor
+        r = self.room
+        file = r.api("POST", "/api/upload?name=plan.txt", raw=b"Test")[1]["file"]
+        request = dict(client_id="same-delivery", text="@Lena lies das", attachments=[file])
+        send = lambda body: r.api("POST", "/api/message", body)
+        self.assertEqual(send(dict(request, attachments=[file, "missing"]))[0], 409)
+        self.assertEqual(r.messages(), [])
+        with ThreadPoolExecutor(4) as pool:
+            replies = list(pool.map(send, [request] * 4))
+        self.assertEqual(sorted(code for code, _ in replies), [200, 200, 200, 201])
+        self.assertEqual(len({out["message"]["id"] for _, out in replies}), 1)
+        self.assertEqual(replies[0][1]["message"]["attachments"][0]["file"], file)
+        r.idle()
+        self.assertEqual(len(r.lena.chats()), 1)
+        r.stop()
+        r.start()
+        self.assertEqual(send(request)[0], 200)
+        self.assertEqual(send(dict(request, text="anders"))[0], 409)
+        self.assertEqual(len([m for m in r.messages() if m["from"] == "chris"]), 1)
+        self.assertEqual(len(r.lena.chats()), 1)
+
+    def test_storage_errors_do_not_accept_or_apply_changes(self):
+        r = self.room
+        state = r.tmp / "state"
+        file = r.api("POST", "/api/upload?name=a.txt", raw=b"a")[1]["file"]
+        request = dict(client_id="retry", text="@Lena test", attachments=[file])
+        (state / "messages").rename(state / "saved")
+        try:
+            self.assertEqual(r.api("POST", "/api/message", request)[0], 503)
+            self.assertEqual(r.messages(), [])
+            self.assertFalse(r.lena.chats())
+        finally:
+            (state / "saved").rename(state / "messages")
+        self.assertEqual(r.api("POST", "/api/message", request)[0], 201)
+        r.idle()
+        before = r.state()
+        for name in ("bots.json", "settings.json"):
+            path = state / name
+            if path.exists():
+                path.rename(state / (name + ".bak"))
+            path.mkdir()
+        self.assertEqual(r.api("PUT", "/api/settings", {"bot_rounds": 17})[0], 503)
+        self.assertEqual(r.api("PUT", "/api/bot/lena", {"name": "Testbot"})[0], 503)
+        self.assertEqual(r.state()["settings"], before["settings"])
+        self.assertEqual(r.state()["bots"][0]["name"], before["bots"][0]["name"])
+
+    def test_failed_publication_keeps_write_receipt_and_stops_continuation(self):
+        r = self.room
+        home = r.tmp / "guests" / "agent1"
+        home.mkdir(parents=True, exist_ok=True)
+        (home / "publish-site").write_text("exit 1\n")
+        script = iter([{"content": "", "tool_calls": [{"name": "remember", "arguments": {"fact": "demo"}}]},
+                       {"content": "", "tool_calls": [{"name": "write_file", "arguments": {
+                           "path": "www/demo.html", "content": "<p>Demo</p>"}}]},
+                       "Die Veröffentlichung ist fehlgeschlagen. [[MAG:WEITER]]"])
+        r.lena.reply = lambda body: next(script, "Unerwartete Fortsetzung.")
+        r.say("@Lena schreibe die Demo")
+        r.idle()
+        msg = next(m for m in r.messages() if m["from"] == "lena")
+        step = next(p for p in msg["parts"] if p.get("tool") == "write_file")
+        self.assertEqual(step["state"], "error")
+        self.assertEqual(step["fs_evidence"]["kind"], "write_verified")
+        self.assertIn("Nicht veröffentlicht", step["output"])
+        self.assertFalse(msg.get("pages"))
+        self.assertFalse(any(m.get("reason") == "continue" for m in r.messages()))
+
     def test_state_survives_a_restart(self):
         r = self.room
         r.say("@Noah hallo")

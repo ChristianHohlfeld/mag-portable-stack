@@ -30,6 +30,9 @@ case "$variant" in
   upstream) ;;
   gfx906-dev-v2)
     exp_rev=36e84ddb7e5792af6994ee79e12452ba4c918e63
+    if [[ $(q '.gfx906_experiment.tiles_64 // false') == true ]]; then
+      exp_rev=19378433bbd8a90c014d691383203f304a3377f8
+    fi
     BIN="$runtime_dir/$exp_rev/hip-gfx906-dev-v2/bin/llama-server"
     [[ $(cat "$(dirname "$BIN")/source-commit" 2>/dev/null) == "$exp_rev" ]] || exit 78
     [[ $(q '.gfx906_experiment.validated // false') == true ]] || { echo "Experimental runtime needs explicit validation" >&2; exit 78; }
@@ -124,4 +127,26 @@ if (("${#mtp_args[@]}")); then
   # Both attempts run in the same guarded process group under the GPU lock.
   command=(python3 -I "$here/mi50-mtp.py" "$port" "$SLOTS/.spec" "${#mtp_args[@]}" "${command[@]}" "${mtp_args[@]}")
 fi
-exec taskset -c "$(q .cpus)" python3 -I "$here/gpu-guard.py" "$SLOTS" "${command[@]}"
+# Keep Qwen's host threads on the SMT siblings local to the MI50 pair.
+# Only narrow the stock mask on the verified MAG layout.
+mag_local_pair() {
+  local sys=$1 bus path
+  [[ $2 == 28-55 && $3 =~ ^(0|1|0,1|1,0)$ ]] || return 1
+  [[ -z ${ROCR_VISIBLE_DEVICES:-}${GPU_DEVICE_ORDINAL:-} ]] || return 1
+  grep -qx '0-13,28-41' "$sys/devices/system/node/node0/cpulist" || return 1
+  grep -qx '14-27,42-55' "$sys/devices/system/node/node1/cpulist" || return 1
+  for bus in 05 08 83; do
+    path="$sys/bus/pci/devices/0000:$bus:00.0"
+    grep -qx '0x1002' "$path/vendor" || return 1
+    if [[ $bus == 83 ]]; then
+      grep -qx 1 "$path/numa_node" || return 1
+    else
+      grep -qx 0 "$path/numa_node" || return 1
+    fi
+  done
+}
+host_cpus=$(q .cpus)
+if [[ $bot == qwen ]] && mag_local_pair /sys "$host_cpus" "$device_ids" 2>/dev/null; then
+  host_cpus=28-41
+fi
+exec taskset -c "$host_cpus" python3 -I "$here/gpu-guard.py" "$SLOTS" "${command[@]}"

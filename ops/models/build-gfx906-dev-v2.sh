@@ -7,7 +7,8 @@ fi
 ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
 source "$ROOT/ops/host.sh"
 [[ $(id -un) == "$MAG_OWNER" ]] || exit 4
-REV=36e84ddb7e5792af6994ee79e12452ba4c918e63
+[[ ! -e /run/mag-lehrer-exclusive.json ]] || { echo "Trainingslauf aktiv" >&2; exit 75; }
+REV=19378433bbd8a90c014d691383203f304a3377f8
 URL=https://github.com/AlwaysLearning-dev/gfx906-llama-cpp.git
 PATCH="$ROOT/ops/models/gfx906-dev-v2-shutdown.patch"
 # Reuse the existing MAG ROCm installation; no second distribution.

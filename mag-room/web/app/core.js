@@ -95,9 +95,31 @@
       throw Object.assign(new Error('Keine Verbindung zum Raum'), { network: true });
     }
     const type = res.headers.get('content-type') || '';
-    const data = type.includes('json') ? await res.json().catch(() => ({})) : await res.text();
+    let data;
+    try {
+      data = type.includes('json') ? await res.json() : await res.text();
+    } catch {
+      throw Object.assign(new Error('Unvollständige Antwort vom Raum'), { status: res.status, network: true });
+    }
     if (!res.ok) throw Object.assign(new Error((data && data.error) || 'Fehler ' + res.status), { status: res.status, data });
     return data;
+  };
+
+  // One pending delivery per editor. A lost response must not turn
+  // a manual retry into a second order. Editing creates a new intent.
+  MAG.messageSender = () => {
+    let pending;
+    return async (body) => {
+      const signature = JSON.stringify(body);
+      if (pending?.signature !== signature)
+        pending = { signature, id: crypto.randomUUID?.() || String(Math.random()) };
+      const current = pending;
+      const out = await MAG.api('POST', '/api/message', { ...body, client_id: current.id });
+      if (!out?.message?.id || out.message.client_id !== current.id)
+        throw new Error('Zustellung unklar. Dieselbe Nachricht kann erneut gesendet werden.');
+      if (pending === current) pending = null;
+      return out;
+    };
   };
 
   // A plain fetch with the page token, for responses that are read as a stream.
@@ -311,6 +333,18 @@
     return {claim,release,stop,pause,resume:resumeFocus,
       get state(){return phase},get owner(){return focus?.owner}};
   })());
+  // The timeline and the bot sheet describe the same server state.
+  MAG.goalStatus = (goal) => {
+    if (!goal?.state) return '';
+    if (goal.state === 'active' && ['paused', 'stalled'].includes(goal.progress)) {
+      if (goal.retry_at_ms > 0) return 'Fortsetzung ab ' + new Date(goal.retry_at_ms)
+        .toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
+      return goal.progress === 'paused' ? 'Pausiert' : 'Unterbrochen';
+    }
+    return ({ active: 'Läuft', pending: 'Wartet', missing: 'Zustand fehlt', done: 'Abgeschlossen',
+      blocked: 'Blockiert', ended: 'Beendet' })[goal.state] || goal.state;
+  };
+
   MAG.bot = (id) => S.bots.find((b) => b.id === id);
   MAG.name = (from) => (from === 'chris' ? S.you.name || 'Chris' : from === 'idol' ? '3D' : MAG.bot(from)?.name || from);
 
@@ -354,6 +388,7 @@
         emit('gone', ev.id);
         break;
       case 'cleared':
+        chatCursor = '';
         S.messages.clear();
         S.more = false;
         emit('reset');
@@ -376,9 +411,12 @@
   // only newer events are applied. A reconnect repeats this, so the view
   // always equals the server's state and nothing is lost or doubled.
   let source = null, buffer = null, retry = 0, chatCursor = '';
-  async function sync() {
+  let generation = 0, reconnect, retrySync;
+  async function sync(epoch) {
+    if (epoch !== generation) return;
     try {
       const snap = await MAG.api('GET', '/api/state?limit=150');
+      if (epoch !== generation) return;
       if (snap.token) token = snap.token;
       if (snap.version) MAG.version = snap.version;
       if (ui && snap.ui && snap.ui !== ui) {
@@ -397,29 +435,43 @@
       pending.forEach(apply);
       setOnline(true);
     } catch (err) {
-      setTimeout(sync, 1500);
+      if (epoch !== generation) return;
+      setOnline(false);
+      retrySync = setTimeout(() => sync(epoch), 1500);
     }
   }
   function setOnline(on) {
-    if (S.online === on) return;
+    if (S.online === on && S.ready) return;
     S.online = on;
     emit('online', on);
   }
   MAG.connect = function () {
+    clearTimeout(reconnect);
+    clearTimeout(retrySync);
+    ++generation;
     source?.close();
     buffer = [];
-    source = new EventSource('/api/events');
-    source.onopen = () => { retry = 0; buffer = []; sync(); };
-    source.onmessage = (e) => {
+    const stream = source = new EventSource('/api/events');
+    stream.onopen = () => {
+      if (stream !== source) return;
+      retry = 0;
+      buffer = [];
+      sync(++generation);
+    };
+    stream.onmessage = (e) => {
+      if (stream !== source) return;
       let ev;
       try { ev = JSON.parse(e.data); } catch { return; }
       if (buffer) buffer.push(ev);
       else apply(ev);
     };
-    source.onerror = () => {
+    stream.onerror = () => {
+      if (stream !== source) return;
+      ++generation;
+      clearTimeout(retrySync);
       setOnline(false);
-      // EventSource retries by itself; when it gave up, start a fresh one.
-      if (source.readyState === EventSource.CLOSED) setTimeout(MAG.connect, Math.min(8000, 800 * 2 ** retry++));
+      if (stream.readyState === EventSource.CLOSED)
+        reconnect = setTimeout(MAG.connect, Math.min(8000, 800 * 2 ** retry++));
     };
   };
   // Phones freeze background tabs: resync when the page is shown again.
@@ -431,7 +483,9 @@
     // Older media may already be hydrated separately. It must NOT shift
     // the ordinary chat cursor or skip all intervening text messages.
     if (!chatCursor) return;
-    const page = await MAG.api('GET', '/api/messages?limit=150&before=' + chatCursor);
+    const epoch = generation, cursor = chatCursor;
+    const page = await MAG.api('GET', '/api/messages?limit=150&before=' + cursor);
+    if (generation !== epoch || cursor !== chatCursor) return;
     if (page.messages?.length) chatCursor = page.messages[0].id;
     for (const m of page.messages || []) S.messages.set(m.id, m);
     S.more = page.more;

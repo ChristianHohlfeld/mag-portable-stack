@@ -62,6 +62,8 @@ assert.strictEqual(groups[0].contains(document.querySelector('.goal-browser')), 
                    'live browser must be available BELOW the foldable step history');
 assert(document.querySelector('.goal-browser').open, 'live browser available while working');
 
+groups[0].querySelector('summary').click();
+assert(!groups[0].open);
 // A human approval is inside the current step and must remain actionable.
 first.parts.push(step('consent', 'Braucht Freigabe', 'running', t + 4000, null, {
   id: 'approval1', server: 'example', tool: 'write', args: '{}',
@@ -69,6 +71,14 @@ first.parts.push(step('consent', 'Braucht Freigabe', 'running', t + 4000, null, 
 test.upsert(first, false);
 assert(document.querySelector('.goal-group .step.current.asking .ask'),
        'approval card cannot be hidden by collapsing old work');
+
+assert(document.querySelector('.goal-group').open, 'a new approval reopens collapsed work');
+assert.equal(document.querySelector('.goal-status').textContent, 'Freigabe nötig');
+const allow = document.querySelector('.goal-group .ask .yes');
+MAG.api = async () => { throw Error('offline'); };
+allow.click();
+assert(allow.disabled);
+const approvalRestored = new Promise(resolve => setImmediate(resolve)).then(() => assert(!allow.disabled, 'can decide after transport failure'));
 
 // Multiple server messages belonging to the same goal are still one group.
 first.state = 'done';
@@ -156,5 +166,18 @@ scroll.scrollTop = 580;
 scroll.dispatchEvent(new window.Event('scroll'));
 jump.click();
 assert.strictEqual(jump.hidden, true, 'jump arrow always explicitly restores following');
-window.close();
+S.bots[0].goal = { id: 'g1', state: 'active', progress: 'paused', retry_at_ms: Date.now() + 60000 };
+test.refreshGroup(first);
+assert.match(document.querySelector('.goal-status').textContent, /^Fortsetzung ab /);
+S.bots[0].goal.state = 'blocked';
+test.refreshGroup(first);
+assert.equal(document.querySelector('.goal-status').textContent, 'Blockiert');
+S.bots[0].goal = null;
+second.state = 'stopped';
+test.refreshGroup(first);
+assert.equal(document.querySelector('.goal-status').textContent, 'Gestoppt');
+second.state = 'error';
+test.refreshGroup(first);
+assert.equal(document.querySelector('.goal-status').textContent, 'Fehlgeschlagen');
+approvalRestored.finally(() => window.close());
 console.log('goal group timeline ok (desktop state + 390px mobile rules)');

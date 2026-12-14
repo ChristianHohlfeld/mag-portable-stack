@@ -181,16 +181,49 @@ public:
   // ---- messages -----------------------------------------------------------
   Val add(Val m) {
     std::lock_guard<std::mutex> lk(mu_);
-    if (jstr(m, "id").empty()) m["id"] = new_id();
-    if (!m.find("ts")) m["ts"] = (double)now_ms();
-    if (!m.find("state")) m["state"] = "done";
-    const std::string id = jstr(m, "id");
-    messages_[id] = m;
-    persist_locked(id);
-    Val ev = Val::object();
-    ev["m"] = m;
-    bus.publish("message", ev);
-    return m;
+    return add_locked(std::move(m), false);
+  }
+
+  // Acknowledge one durable message. Check retries before looking at
+  // uploads, which belong to the message after first acceptance.
+  int accept(Val &m, const Val &request, std::string &error) {
+    std::lock_guard<std::mutex> lk(mu_);
+    const std::string key = jstr(m, "client_id");
+    if (!key.empty()) {
+      const std::string digest = sha256_hex(mj::dump(request));
+      auto prior = accepted_.find(key);
+      if (prior != accepted_.end()) {
+        const auto &original = messages_.at(prior->second);
+        if (jstr(original, "request_hash") != digest) {
+          error = "Die Sende-ID gehört bereits zu einer anderen Nachricht.";
+          return 409;
+        }
+        m = original;
+        return 200;
+      }
+      m["request_hash"] = digest;
+    }
+    Val files = Val::array();
+    if (const Val *list = request.find("attachments")) {
+      if (!list->isArr()) { error = "Ungültige Anhänge."; return 400; }
+      std::set<std::string> seen;
+      for (const auto &name : list->asArr()) {
+        const auto it = staged_.find(name.asStr());
+        if (it == staged_.end() || !seen.insert(it->first).second ||
+            file_size(cfg.files_dir + "/" + it->first) != (int64_t)jnum(it->second.first, "size")) {
+          error = "Anhang fehlt oder ist unvollständig. Bitte erneut anhängen.";
+          return 409;
+        }
+        files.push(it->second.first);
+      }
+    }
+    if (jstr(m, "text").empty() && files.asArr().empty()) { error = "Leere Nachricht"; return 400; }
+    m["attachments"] = files;
+    m = add_locked(std::move(m), true);
+    if (!m.isObj()) { error = "Nachricht nicht gespeichert. Bitte erneut senden."; return 503; }
+    for (const auto &file : files.asArr()) staged_.erase(jstr(file, "file"));
+    if (!key.empty()) accepted_[key] = jstr(m, "id");
+    return 201;
   }
 
   bool get(const std::string &id, Val &out) {
@@ -376,6 +409,7 @@ public:
     if (it == messages_.end()) return false;
     if (removed) *removed = it->second;
     drop_files_locked(it->second);
+    accepted_.erase(jstr(it->second, "client_id"));
     messages_.erase(it);
     unlink((cfg.state_dir + "/messages/" + id + ".json").c_str());
     unlink((cfg.state_dir + "/self-orientation/" + id + ".json").c_str());
@@ -392,6 +426,8 @@ public:
     std::vector<Val> gone;
     for (auto &kv : messages_) gone.push_back(kv.second);
     messages_.clear();
+    accepted_.clear();
+    staged_.clear();
     std::error_code ec;
     for (const char *sub : {"/messages", "/files", "/uploads", "/vision", "/text", "/self-orientation"}) {
       fs::remove_all(cfg.state_dir + sub, ec);
@@ -488,15 +524,6 @@ public:
       } else ++it;
     }
   }
-  bool take_staged(const std::string &stored, Val &att) {
-    std::lock_guard<std::mutex> lk(mu_);
-    const auto it = staged_.find(stored);
-    if (it == staged_.end()) return false;
-    att = it->second.first;
-    staged_.erase(it);
-    return true;
-  }
-
   // ---- bots and settings --------------------------------------------------
   Val model_config() const {
     const std::string configured = env("MAG_ROOM_MODELS_CONFIG");
@@ -519,8 +546,9 @@ public:
     if (!bots_.isArr()) return false;
     for (auto &b : *bots_.arr)
       if (jstr(b, "id") == id) {
+        Val before = b;
         fn(b);
-        save_bots_locked();
+        if (!save_bots_locked()) { b = std::move(before); return false; }
         return true;
       }
     return false;
@@ -566,13 +594,16 @@ public:
     std::lock_guard<std::mutex> lk(mu_);
     return settings_;
   }
-  void update_settings(const std::function<void(Val &)> &fn) {
+  bool update_settings(const std::function<void(Val &)> &fn) {
     std::lock_guard<std::mutex> lk(mu_);
-    fn(settings_);
-    write_json(cfg.state_dir + "/settings.json", settings_);
+    Val next = settings_;
+    fn(next);
+    if (!write_json(cfg.state_dir + "/settings.json", next)) return false;
+    settings_ = std::move(next);
     Val ev = Val::object();
     ev["settings"] = settings_;
     bus.publish("settings", ev);
+    return true;
   }
 
   // ---- skills ---------------------------------------------------------------
@@ -627,6 +658,24 @@ private:
   static constexpr size_t kStepOutputMax = 96 * 1024;
   std::mutex mu_, skills_mu_;
   std::map<std::string, Val> messages_;
+  std::map<std::string, std::string> accepted_;
+  Val add_locked(Val m, bool require_store) {
+    if (jstr(m, "id").empty()) m["id"] = new_id();
+    if (!m.find("ts")) m["ts"] = (double)now_ms();
+    if (!m.find("state")) m["state"] = "done";
+    const std::string id = jstr(m, "id");
+    if (!write_json(cfg.state_dir + "/messages/" + id + ".json", m)) {
+      if (require_store) return Val();
+      logf("room: message storage failed");
+    }
+    messages_[id] = m;
+    Val ev = Val::object();
+    ev["m"] = m;
+    bus.publish("message", ev);
+    return m;
+  }
+
+
   std::map<std::string, std::pair<Val, int64_t>> staged_;
   Val bots_ = Val::array(), settings_ = Val::object();
 
@@ -667,8 +716,8 @@ private:
       }
   }
 
-  void save_bots_locked() {
-    write_json(cfg.state_dir + "/bots.json", bots_);
+  bool save_bots_locked() {
+    if (!write_json(cfg.state_dir + "/bots.json", bots_)) return false;
     // The WebRTC gateway and the boot helper read agents.json: [{id, vm, ...}].
     Val agents = Val::array();
     for (auto &b : bots_.asArr()) {
@@ -684,7 +733,8 @@ private:
       if (const Val *reset = b.find("reset")) a["pending_vm"] = jstr(*reset, "vm");
       agents.push(a);
     }
-    write_json(cfg.state_dir + "/agents.json", agents);
+    if (!write_json(cfg.state_dir + "/agents.json", agents)) logf("room: agents.json sync failed");
+    return true;
   }
 
   // Preserve owner-written narrators (including empty ones). Upgrade only
@@ -776,6 +826,7 @@ private:
         write_json(entry.path().string(), m);
       }
       messages_[id] = m;
+      if (m.find("request_hash")) accepted_[jstr(m, "client_id")] = id;
     }
     // Files nobody references any more (an upload that was never sent, a
     // crash between store and message) do not pile up.

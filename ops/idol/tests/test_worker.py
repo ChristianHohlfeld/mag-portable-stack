@@ -310,6 +310,8 @@ time.sleep(60)
         model.terminate()
         assert model.wait(timeout=10) == 0 and not alive(resident_pid)
         wait(queued["id"], lambda s: s["state"] == "done", "queued image runs after explicit stop")
+        # Remove the resident-model fixture before testing selection for leaked jobs.
+        assert call("DELETE", "/api/idol/jobs/" + queued["id"])[0] == 200
         # New guards are independently non-preemptible, even if an old or
         # external producer holds the demand lock. They still honor the
         # exclusive device lock and explicit termination.
@@ -321,8 +323,18 @@ time.sleep(60)
             protected_generation = (tmp / ".gpu").read_text()
             time.sleep(.8)
             assert alive(protected_pid) and (tmp / ".gpu").read_text() == protected_generation
+            fcntl.flock(demand, fcntl.LOCK_EX)
+            deadline = time.monotonic() + 10
+            while alive(protected_pid) and time.monotonic() < deadline:
+                time.sleep(.1)
+            assert not alive(protected_pid), "resident model did not yield to training"
+            with gpu.open("rb") as trainer:
+                fcntl.flock(trainer, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                assert (tmp / ".gpu").read_text().strip() == "waiting"
+            fcntl.flock(demand, fcntl.LOCK_UN)
+            resumed_pid = wait_model(protected_pid)
             model.terminate()
-            assert model.wait(timeout=10) == 0 and not alive(protected_pid)
+            assert model.wait(timeout=10) == 0 and not alive(resumed_pid)
         select_model("upstream")
         if "--gpu-priority" in sys.argv:
             print("ok")

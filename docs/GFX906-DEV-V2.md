@@ -1,7 +1,13 @@
 # Experimental gfx906 dev_v2 runtime (not enabled by default)
 
-Pinned source: https://github.com/AlwaysLearning-dev/gfx906-llama-cpp/tree/36e84ddb7e5792af6994ee79e12452ba4c918e63 (dev_v2).
+Pinned source: https://github.com/AlwaysLearning-dev/gfx906-llama-cpp/tree/19378433bbd8a90c014d691383203f304a3377f8 (dev_v2).
 The production CPU and HIP runtime revision is unchanged. No model files, BIOS, kernel, ROCm packages or systemd units are changed by the experimental build. Do not deploy this branch before review and acceptance.
+
+The 2026-12-02 candidate contains Q8_0 64-row tiles and fused GDN kernels.
+Select it only in a separately tested configuration with `gfx906_experiment.tiles_64: true`.
+Omitting the flag keeps the previous 36e84ddb binary for installations already using it.
+The fork reports 482 prompt tokens/s on two MI50 cards at 20k Q8_0.
+That is an external measurement. MAG uses Q6 by default and needs its own benchmark.
 
 ## Build
 As MAG owner, reuse the existing MAG ROCm 6.3.4 installation:
@@ -23,6 +29,7 @@ In a reviewed test configuration for the existing Qwen GPU bot (do not edit the 
   "gpu_runtime_variant": "gfx906-dev-v2",
   "gfx906_experiment": {
     "validated": true,
+      "tiles_64": true,
     "devices": [0],
     "native_p2p_verified": false,
     "q8_repack": true

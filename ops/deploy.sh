@@ -15,6 +15,13 @@
 set -euo pipefail
 SOURCE="$(cd -- "$(dirname -- "$0")/.." && pwd)"
 [[ $EUID == 0 ]] || { echo 'Run with sudo' >&2; exit 1; }
+check_training() {
+  if [[ -e /run/mag-lehrer-exclusive.json ]]; then
+    echo 'Trainingslauf aktiv. MAG-Deployment zurückgestellt.' >&2
+    exit 75
+  fi
+}
+check_training
 # Everything started here (build, checksums) stays off the model cores 0-27;
 # services restarted through systemd do not inherit this affinity.
 if [[ -z ${MAG_BUILD_PINNED:-} ]] && taskset -c "${MAG_BUILD_CPUS:-28-55}" true 2>/dev/null; then
@@ -171,6 +178,7 @@ rollback() {
 }
 
 export MAG_NGINX_TXN="$BACKUP"
+check_training
 phase=1
 nginx_sync stage
 phase=2
@@ -248,6 +256,7 @@ nginx_sync smoke
 nginx_sync commit
 # The release is live and verified: nothing below may roll it back.
 phase=3
+check_training
 log "release $RELEASE_ID is live"
 
 # ------------------------------------------------------ 5. independent layers
@@ -256,21 +265,26 @@ log "release $RELEASE_ID is live"
 command -v pdftotext >/dev/null || warn 'pdftotext missing: the bots cannot read PDFs (apt-get install poppler-utils)'
 # Speech to text (mag-stt): built against the pinned recognizer when it is
 # there, restarted only when its binary, model or unit changed.
+check_training
 soft bash "$SOURCE/ops/stt/install.sh"
 # Scenes (mag-scene): the pinned Blender, on the CPU. A film that is being
 # rendered goes on through the worker's restart.
+check_training
 soft bash "$SOURCE/ops/scene/install.sh"
 # forma (mag-forma): the pinned forma build and its MCP bridge for the room's
 # plugins on 127.0.0.1:8797. Off until ops/forma/bootstrap.sh has built it.
+check_training
 soft bash "$SOURCE/ops/forma/install.sh"
 # Optional Idol worker (photo to 3D on the MI50).
 if [[ -x $MAG_IDOL_BASE/venv/bin/python && -d $MAG_IDOL_BASE/weights/idol ]]; then
+  check_training
   soft bash "$SOURCE/ops/idol/install.sh"
 fi
 # The audit firewall: the model ports for the gateway only (ops/audit/apply-nft.sh).
 [[ ! -e $UNITS/mag-audit-nft.service ]] || soft bash "$SOURCE/ops/audit/apply-nft.sh"
 # Refresh supervisor inputs after the release is verified. Running models
 # keep their current runtime and slot until an explicit lifecycle change.
+check_training
 soft env MAG_MODELD_BIN="$RELEASE/bin/mag-modeld" bash "$RELEASE/ops/models/install.sh" --units-installed
 # The bots' sites (<name>.bot.stardenburg.de): vhost and publisher.
 soft bash "$SOURCE/ops/bots/install.sh"

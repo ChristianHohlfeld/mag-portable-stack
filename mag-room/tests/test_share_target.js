@@ -89,7 +89,7 @@ window.ResizeObserver = class { observe() {} disconnect() {} };</script>
     w.MAG.api = async (method, u, body) => {
       calls.push({ method, u, body });
       if (u.startsWith('/api/upload')) return { file: 'f' + calls.length + '-' + decodeURIComponent(u.split('name=')[1]), kind: 'file', size: body.size };
-      return { ok: true };
+      return { message: { id: 'm1', client_id: body.client_id } };
     };
     w.document.dispatchEvent(new w.Event('DOMContentLoaded'));
     for (let i = 0; i < 50 && !calls.some((c) => c.u === '/api/message') && !toasts.length; i++) await new Promise((r) => setTimeout(r, 10));

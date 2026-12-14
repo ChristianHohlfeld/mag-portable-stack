@@ -199,6 +199,11 @@ public:
     }
 
     // Everything below changes something.
+    if (r.method == "POST" && engine_.training() &&
+        (p == "/api/message" || p == "/api/room/clear" || p == "/api/stt" ||
+         starts_with(p, "/api/3d/") || starts_with(p, "/api/video/") ||
+         (starts_with(p, "/api/bot/") && ends_with(p, "/model"))))
+      return http::send_error(fd, 423, "Trainingslauf aktiv. Bitte danach erneut senden.");
     if (r.method == "POST" && p == "/api/message") return post_message(fd, r, who);
     if (r.method == "POST" && p == "/api/stop") return post_stop(fd, r);
     if (r.method == "POST" && p == "/api/upload") return upload(fd, r);
@@ -763,22 +768,15 @@ private:
     if (!in.isObj()) return http::send_error(fd, 400, "JSON erwartet");
     std::string text = trim(jstr(in, "text"));
     if (text.size() > 64000) return http::send_error(fd, 413, "Nachricht zu lang");
-    Val atts = Val::array();
-    if (const Val *list = in.find("attachments"); list && list->isArr())
-      for (auto &a : list->asArr()) {
-        Val att;
-        if (room_.take_staged(a.asStr(), att)) atts.push(att);
-      }
-    if (text.empty() && atts.asArr().empty()) return http::send_error(fd, 400, "Leere Nachricht");
     const std::string mode = jstr(in, "mode");
     Val m = Val::object();
     m["from"] = "chris";
     m["role"] = "user";
     m["name"] = who.name;
     m["text"] = text;
-    m["attachments"] = atts;
     const std::string client_id = jstr(in, "client_id");
-    if (!client_id.empty() && client_id.size() <= 64) m["client_id"] = client_id;
+    if (client_id.size() > 64) return http::send_error(fd, 400, "Sende-ID zu lang");
+    if (!client_id.empty()) m["client_id"] = client_id;
     std::vector<std::string> to;
     if (const Val *list = in.find("to"); list && list->isArr())
       for (auto &b : list->asArr()) to.push_back(b.asStr());
@@ -822,9 +820,13 @@ private:
         m["about"] = about;
       }
     }
-    const Val stored = room_.add(m);
+    std::string problem;
+    const int status = room_.accept(m, in, problem);
+    if (status >= 400) return http::send_error(fd, status, problem);
+    const Val &stored = m, &atts = *stored.find("attachments");
     Val out = Val::object();
     out["message"] = stored;
+    if (status == 200) return http::send_json(fd, 200, out);
     if (mode == "image") {
       std::string error;
       const std::string shape = jstr(in, "shape", "square");
@@ -1876,7 +1878,7 @@ private:
     const Val in = jparse(r.body);
     if (!in.isObj()) return http::send_error(fd, 400, "JSON erwartet");
     bool net = false;
-    room_.update_settings([&](Val &s) {
+    if (!room_.update_settings([&](Val &s) {
       if (const Val *v = in.find("bot_rounds"); v && v->type == Val::NUM) s["bot_rounds"] = std::max(0.0, std::min(1000.0, v->num));
       if (const Val *v = in.find("auto_chat"); v && v->type == Val::BOOL) s["auto_chat"] = v->b;
       if (const Val *v = in.find("auto_chat_visible"); v && v->type == Val::BOOL) s["auto_chat_visible"] = v->b;
@@ -1885,7 +1887,7 @@ private:
       if (const Val *v = in.find("show_will_line"); v && v->type == Val::BOOL) s["show_will_line"] = v->b;
       if (const Val *v = in.find("web"); v && v->type == Val::BOOL) { s["web"] = v->b; net = true; }
       if (const Val *v = in.find("assist"); v && v->isObj()) s["assist"] = Assist::clean_rules(*v);
-    });
+    })) return http::send_error(fd, 503, "Einstellungen nicht gespeichert.");
     if (net) engine_.apply_netmode();
     engine_.settings_changed();
     http::send_json(fd, 200, room_.settings());
@@ -1979,7 +1981,7 @@ private:
           b["self"]["narrator"] = clip(v->str, 1200);
       }
     });
-    if (!ok) return http::send_error(fd, 404, "Bot nicht gefunden");
+    if (!ok) return http::send_error(fd, 503, "Bot-Einstellungen nicht gespeichert.");
     if (renamed) {
       // A name in use belongs to its bot alone, not to another one's past.
       const Val all = room_.bots();
@@ -2047,7 +2049,7 @@ private:
     if (text.empty() || text.size() > 500)
       return http::send_error(fd, 400, "Erinnerung muss 1 bis 500 Zeichen lang sein");
     bool full = false, duplicate = false, added = false;
-    room_.update_bot(id, [&](Val &b) {
+    if (!room_.update_bot(id, [&](Val &b) {
       Val &mem = b["memory"];
       if (!mem.isArr()) mem = Val::array();
       for (const auto &m : mem.asArr()) if (jstr(m, "text") == text) { duplicate = true; return; }
@@ -2056,7 +2058,7 @@ private:
       entry["text"] = text;
       mem.push(entry);
       added = true;
-    });
+    })) return http::send_error(fd, 503, "Erinnerungen nicht gespeichert.");
     if (duplicate) return http::send_error(fd, 409, "Diese Erinnerung existiert bereits");
     if (full) return http::send_error(fd, 409, "Maximal 64 Erinnerungen je Bot");
     if (!added) return http::send_error(fd, 500, "Erinnerung konnte nicht gespeichert werden");
@@ -2071,7 +2073,7 @@ private:
     const size_t at = r.path.rfind('/');
     const std::string index = r.path.substr(at + 1);
     bool done = false;
-    room_.update_bot(id, [&](Val &b) {
+    if (!room_.update_bot(id, [&](Val &b) {
       Val &mem = b["memory"];
       if (!mem.isArr()) return;
       if (index == "all") { mem = Val::array(); done = true; return; }
@@ -2079,7 +2081,7 @@ private:
       if (index.find_first_not_of("0123456789") != std::string::npos || i >= mem.arr->size()) return;
       mem.arr->erase(mem.arr->begin() + (long)i);
       done = true;
-    });
+    })) return http::send_error(fd, 503, "Erinnerungen nicht gespeichert.");
     if (!done) return http::send_error(fd, 404, "Erinnerung nicht gefunden");
     engine_.settings_changed();
     http::send_ok(fd);

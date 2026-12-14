@@ -810,16 +810,18 @@ inline Result call(const std::string &name, const Val &args, Ctx &ctx) {
     text += "\nDatei zurückgelesen: " + jstr(seen, "path") + ", SHA-256 " + jstr(seen, "sha256");
     // "saved <path> <n> bytes": a file of the bot's site goes online at once.
     const std::string rel = site::rel_path(jstr(seen, "path"));
+    bool published = true;
     if (!rel.empty()) {
       const std::string error = site::publish(ctx.guests, vm, ctx.cancel);
       const std::string low = lower(rel);
-      if (!error.empty()) text += "\nNicht veröffentlicht: " + error;
+      published = error.empty();
+      if (!published) text += "\nNicht veröffentlicht: " + error;
       else if (ends_with(low, ".html") || ends_with(low, ".htm")) {
         if (ctx.page) ctx.page(site::page(jstr(ctx.bot, "id"), rel, site::title(content->str)));
         text += "\nVeröffentlicht: " + site::base_url(ctx.bot) + "/" + rel + " (Chris sieht die Seite live im Chat.)";
       } else text += "\nVeröffentlicht: " + site::base_url(ctx.bot) + "/" + rel;
     }
-    Result out{text, true};
+    Result out{text, published};
     out.fs_evidence = Val::object();
     out.fs_evidence["kind"] = "write_verified";
     out.fs_evidence["path"] = jstr(seen, "path");
@@ -1009,7 +1011,7 @@ inline Result call(const std::string &name, const Val &args, Ctx &ctx) {
     const std::string fact = clip(trim(jstr(args, "fact")), 500);
     if (fact.empty()) return fail("fact fehlt.");
     bool duplicate = false;
-    ctx.room.update_bot(jstr(ctx.bot, "id"), [&](Val &b) {
+    if (!ctx.room.update_bot(jstr(ctx.bot, "id"), [&](Val &b) {
       Val &mem = b["memory"];
       if (!mem.isArr()) mem = Val::array();
       for (auto &m : mem.asArr())
@@ -1020,7 +1022,7 @@ inline Result call(const std::string &name, const Val &args, Ctx &ctx) {
       entry["text"] = fact;
       mem.push(entry);
       while (mem.arr->size() > 60) mem.arr->erase(mem.arr->begin());
-    });
+    })) return fail("Erinnerung nicht gespeichert.");
     return {duplicate ? "Schon gemerkt." : "Gemerkt.", true};
   }
   if (name == "skill") {

@@ -1179,8 +1179,12 @@ int main(int argc, char **argv) {
       if (!b.gpu_runtime.empty()) {
         const auto *variant = kv.second.find("gpu_runtime_variant");
         b.gpu_variant = variant ? variant->asStr() : "upstream";
-        if (b.gpu_variant == "gfx906-dev-v2")
-          b.gpu_runtime += "/36e84ddb7e5792af6994ee79e12452ba4c918e63/hip-gfx906-dev-v2/bin/llama-server";
+        if (b.gpu_variant == "gfx906-dev-v2") {
+          const Val *exp = kv.second.find("gfx906_experiment");
+          const Val *tiles = exp ? exp->find("tiles_64") : nullptr;
+          b.gpu_runtime += tiles && tiles->asBool() ? "/19378433bbd8a90c014d691383203f304a3377f8" : "/36e84ddb7e5792af6994ee79e12452ba4c918e63";
+          b.gpu_runtime += "/hip-gfx906-dev-v2/bin/llama-server";
+        }
         else if (b.gpu_variant == "upstream")
           b.gpu_runtime += "/" + rev + "/hip-gfx906/bin/llama-server";
         else if (b.gpu_variant == "maya-glm53") {

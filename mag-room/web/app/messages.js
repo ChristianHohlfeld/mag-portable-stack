@@ -178,17 +178,31 @@
     as: 'Bild als', site: 'Seite', reason: 'Grund', url: 'Adresse', query: 'Suche', path: 'Datei', text: 'Text', n: 'Element', key: 'Taste',
     enter: 'Enter drücken', what: 'Was', shop: 'Shop', amount_eur: 'Betrag (€)', action: 'Aktion', name: 'Name', scope: 'Umfang', fact: 'Notiz', title: 'Titel' };
   const INPUT_VALUE = { square: 'quadratisch', wide: 'quer', tall: 'hoch', first: 'erstes Bild', reference: 'Figur', newest: 'neuestes Video', true: 'ja', false: 'nein' };
-  function stepTime(step) { return MAG.stopwatch((step.t1 || Date.now()) - (step.t0 || Date.now())); }
+  function stepTime(step) { return !step.t1 && step.state !== 'running' ? '' : MAG.stopwatch((step.t1 || Date.now()) - (step.t0 || Date.now())); }
+  // No automatic resubmission of a decision. A transport failure
+  // leaves the controls usable until the server closes this request.
+  const decideApproval = (ask) => (decision) => async (e) => {
+    e.preventDefault();
+    const buttons = e.currentTarget.parentNode.querySelectorAll('button');
+    buttons.forEach((b) => { b.disabled = true; });
+    try { await MAG.api('POST', '/api/approval/' + ask.id, { decision }); }
+    catch (x) {
+      buttons.forEach((b) => { b.disabled = false; });
+      MAG.toast(x.message, true);
+    }
+  };
+  const jobAction = (path, body) => async (e) => {
+    const button = e.currentTarget;
+    button.disabled = true;
+    try { await MAG.api('POST', path, body); }
+    catch (x) { button.disabled = false; MAG.toast(x.message, true); }
+  };
   function buildStep(m, index, grouped = false) {
     const step = m.parts[index];
     // A plugin call that changes something waits here for a yes or a no (not one a restart ended).
     const ask = step.state === 'running' ? step.approval : null;
     const node = el('details', { class: 'step ' + step.state + (ask ? ' asking' : ''), dataset: { part: index, message: m.id } });
-    const decide = (decision) => (e) => {
-      e.preventDefault();
-      e.currentTarget.parentNode.querySelectorAll('button').forEach((b) => { b.disabled = true; });
-      MAG.api('POST', '/api/approval/' + ask.id, { decision }).catch((x) => MAG.toast(x.message, true));
-    };
+    const decide = decideApproval(ask);
     // A plugin tool, or an action the bot asked about (consent: send, buy, delete, publish, a routine).
     const euro = (n) => n.toLocaleString('de-DE', { style: 'currency', currency: 'EUR' });
     const asking = !ask ? null : ask.action === 'login' ? loginCard(m, ask) : ask.action === 'pay' ? payCard(m, ask) : ask.action ? el('span', { class: 'ask' },
@@ -287,11 +301,7 @@
   }
   function loginCard(m, ask) {
     const name = MAG.name(m.from), owner = S.you.role === 'owner';
-    const decide = (decision) => (e) => {
-      e.preventDefault();
-      e.currentTarget.parentNode.querySelectorAll('button').forEach((b) => { b.disabled = true; });
-      MAG.api('POST', '/api/approval/' + ask.id, { decision }).catch((x) => MAG.toast(x.message, true));
-    };
+    const decide = decideApproval(ask);
     return el('span', { class: 'ask', onclick: keepOpen },
       el('b', { text: name + ' braucht eine Anmeldung bei ' + (ask.site || 'einer Seite') }),
       ask.what ? el('span', { class: 'what', text: ask.what }) : null,
@@ -308,14 +318,15 @@
   function payCard(m, ask) {
     const name = MAG.name(m.from), owner = S.you.role === 'owner';
     const note = el('small', { class: 'note' });
-    const decide = (decision) => MAG.api('POST', '/api/approval/' + ask.id, { decision }).catch((x) => MAG.toast(x.message, true));
+    const decide = decideApproval(ask);
     const choice = el('select', { 'aria-label': 'Karte' });
     const cvc = el('input', { type: 'password', inputMode: 'numeric', autocomplete: 'cc-csc', placeholder: 'Prüfnummer (CVC)', maxLength: 4 });
-    const go = el('button', { class: 'yes', type: 'submit', text: 'Karte eintragen' });
+    const go = el('button', { class: 'yes', type: 'submit', text: 'Karte eintragen', disabled: true });
     if (owner) MAG.api('GET', '/api/pay/cards').then((out) => {
       if (!out.cards.length) { note.textContent = 'Noch keine Karte gespeichert (Einstellungen › Zahlung). Oder bezahle selbst im Browser.'; go.disabled = true; }
+      go.disabled = !out.cards.length;
       for (const c of out.cards) choice.append(el('option', { value: c.id, text: c.brand + ' •••• ' + c.last4 + ' · ' + c.exp }));
-    }).catch(() => {});
+    }).catch(() => { note.textContent = 'Karten konnten nicht geladen werden.'; });
     const form = el('form', { class: 'login', onsubmit: (e) => {
       e.preventDefault();
       go.disabled = true;
@@ -332,8 +343,8 @@
       owner ? liveIn(m.from, ask.id) : null,
       owner ? el('small', { class: 'fine', text: 'Oder bezahle selbst, direkt im Browser von ' + name + ' oben.' }) : null,
       owner ? el('span', { class: 'btns' },
-        el('button', { text: 'Bezahlt, weiter', onclick: (e) => { e.preventDefault(); decide('done'); } }),
-        el('button', { class: 'no', text: 'Abbrechen', onclick: (e) => { e.preventDefault(); decide('cancel'); } })) : null,
+        el('button', { text: 'Bezahlt, weiter', onclick: decide('done') }),
+        el('button', { class: 'no', text: 'Abbrechen', onclick: decide('cancel') })) : null,
       note);
   }
 
@@ -371,22 +382,35 @@
   function groupInfo(m) {
     const entries = groupEntries(m), members = groupMembers(m), bot = MAG.bot(m.from),
       goal = m.goal_id && bot?.goal?.id === m.goal_id ? bot.goal : null;
-    const unfinished = entries.some(({ p }) => p.state === 'running') || members.some((x) => x.state === 'streaming');
-    const pending = goal?.progress === 'paused' || goal?.progress === 'stalled';
-    const active = unfinished || (goal && (goal.state === 'pending' || goal.state === 'active') && !pending);
-    const ended = goal && ['done', 'blocked', 'ended'].includes(goal.state);
-    const failed = entries.some(({ p }) => ['error', 'timeout', 'cancelled'].includes(p.state)) || members.some((x) => x.state === 'error');
-    const state = pending ? 'paused' : active ? 'running' : ended ? (goal.state === 'done' ? 'done' : 'paused')
-      : failed && members.every((x) => x.state !== 'streaming') ? 'paused' : 'done';
-    const current = entries.findLastIndex(({ p }) => p.state === 'running' && p.approval)
-      >= 0 ? entries.findLastIndex(({ p }) => p.state === 'running' && p.approval)
-      : Math.max(0, entries.findLastIndex(({ p }) => p.state === 'running') >= 0
-          ? entries.findLastIndex(({ p }) => p.state === 'running') : entries.length - 1);
+    const lastMessage = members.at(-1), lastStep = entries.at(-1)?.p;
+    const approval = entries.findLastIndex(({ p }) => p.state === 'running' && p.approval);
+    const running = entries.findLastIndex(({ p }) => p.state === 'running');
+    const current = Math.max(0, approval >= 0 ? approval : running >= 0 ? running : entries.length - 1);
+    const waiting = approval >= 0;
+    const unfinished = running >= 0 || lastMessage?.state === 'streaming';
+    const pending = goal?.state === 'active' && ['paused', 'stalled'].includes(goal.progress);
+    const stopped = lastMessage?.state === 'stopped' || lastStep?.state === 'cancelled';
+    const failed = lastMessage?.state === 'error' || ['error', 'timeout'].includes(lastStep?.state);
+    let status = MAG.goalStatus(goal), state = 'paused';
+    if (waiting) {
+      state = 'running';
+      const action = entries[approval].p.approval.action;
+      status = action === 'login' ? 'Anmeldung nötig' : action === 'pay' ? 'Zahlung offen' : 'Freigabe nötig';
+    } else if (goal?.state === 'done') state = 'done';
+    else if (!goal) {
+      if (unfinished) { state = 'running'; status = 'Läuft'; }
+      else if (stopped) status = 'Gestoppt';
+      else if (failed) status = 'Fehlgeschlagen';
+      else {
+        state = 'done';
+        status = entries.some(({ p }) => p.state !== 'ok') ? 'Mit Fehlern' : 'Ausgeführt';
+      }
+    } else if (!pending && ['active', 'pending'].includes(goal.state)) state = 'running';
     const first = entries[0]?.p.t0 || members[0]?.ts || Date.now();
     const last = entries[entries.length - 1]?.p;
     const finished = (state === 'running' || state === 'paused' && unfinished) ? Date.now()
       : last?.t1 || last?.t0 || first;
-    return { entries, state, current, first, finished, last, hasBrowser: entries.some(({ p }) => isBrowser(p)),
+    return { entries, state, status, current, first, finished, last, hasBrowser: entries.some(({ p }) => isBrowser(p)),
       awaitingApproval: entries.some(({ p }) => p.state === 'running' && p.approval) };
   }
   function goalGroup(m) {
@@ -396,15 +420,14 @@
     const node = el('details', { class: 'goal-group ' + info.state, dataset: { groupkey: key, since: info.first,
       done: info.finished, status: info.state } });
     const duration = el('span', { class: 'goal-duration', text: MAG.stopwatch(info.finished - info.first) });
-    const title = el('span', { class: 'goal-title', text: 'Auftragsschritte' });
     const latest = el('span', { class: 'goal-latest', text: info.last?.title || info.last?.tool || '' });
-    const status = info.state === 'running' ? 'Läuft' : info.state === 'paused' ? 'Pausiert' : 'Abgeschlossen';
+    const status = info.status;
+    node.classList.toggle('attention', info.awaitingApproval || status === 'Mit Fehlern');
     const count = info.entries.length === 1 ? '1 Schritt' : info.entries.length + ' Schritte';
     node.append(el('summary', { 'aria-label': 'Auftragsschritte ' + status + ', ' + count },
       el('span', { class: 'goal-status-dot' }),
-      title,
-      el('span', { class: 'goal-status', text: status }),
       el('span', { class: 'goal-count', text: count }),
+      el('span', { class: 'goal-status', text: status }),
       duration,
       el('span', { class: 'goal-chevron', html: MAG.icons.chev }),
       latest));
@@ -415,7 +438,7 @@
       body.append(step);
     });
     node.append(body);
-    node.open = manual === undefined ? active : manual;
+    node.open = info.awaitingApproval || (manual === undefined ? active : manual);
     node.classList.toggle('history-open', manual === true);
     node.querySelector(':scope > summary').addEventListener('click', () => {
       // A human click, not a synthetic toggle event, is the only override.
@@ -478,7 +501,7 @@
       if (oldBrowser.open !== browser.open) oldBrowser.open = browser.open;
     } else if (oldBrowser) oldBrowser.remove();
     else if (browser) fresh.after(browser);
-    goalPhases.set(groupKey(m), groupInfo(m).state);
+    goalPhases.set(groupKey(m), groupInfo(m).status);
   }
 
   // A picture the answer names on a bot's own site (noah.bot.…/images/…) is
@@ -823,6 +846,7 @@
     return (own && ready(own) ? own : S.bots.find(ready) || S.bots.find(there) || S.bots[0])?.name || '';
   };
   function wish(m, label, hint, words) {
+    const deliver = MAG.messageSender();
     const input = el('input', { type: 'text', value: words || '', placeholder: hint, 'aria-label': label, maxLength: 400, autocomplete: 'off', enterKeyHint: 'send' });
     const clear = el('button', { type: 'button', class: 'clear', 'aria-label': 'Feld leeren', title: 'Feld leeren', html: MAG.icons.x });
     const go = el('button', { class: 'go', 'aria-label': 'An einen Bot senden', title: 'An einen Bot senden', html: MAG.icons.send });
@@ -837,9 +861,11 @@
       form.classList.add('busy');
       paint();
       try {
-        await MAG.api('POST', '/api/message', { text: (bot ? '@' + bot + ' ' : '') + text, about: m.id, client_id: crypto.randomUUID?.() || String(Math.random()) });
-        input.value = words || '';
-        input.blur();
+        await deliver({ text: (bot ? '@' + bot + ' ' : '') + text, about: m.id });
+        if (input.value.trim() === text) {
+          input.value = words || '';
+          input.blur();
+        }
         MAG.scrollToEnd();
       } catch (err) {
         MAG.toast(err.message, true);
@@ -880,7 +906,7 @@
   }
   // A waiting job of the MI50's line, moved where Chris wants it (cancelling is beside it).
   function lineActs(m) {
-    const move = (to) => (e) => { e.currentTarget.disabled = true; MAG.api('POST', '/api/3d/' + m.id + '/move', { to }).catch((x) => MAG.toast(x.message, true)); };
+    const move = (to) => jobAction('/api/3d/' + m.id + '/move', { to });
     return el('div', { class: 'line-acts' },
       el('button', { class: 'pill', title: 'Einen Platz nach vorn in der Warteschlange', disabled: !(m.model3d.ahead > 0), onclick: move('up') }, el('b', { text: '↑ Nach vorn' })),
       el('button', { class: 'pill', title: 'Einen Platz nach hinten in der Warteschlange', onclick: move('down') }, el('b', { text: '↓ Nach hinten' })));
@@ -927,7 +953,7 @@
     card.append(el('div', { class: 'head' }, src,
       el('div', { class: 'txt' }, el('b', { text: m3.prompt || (video ? 'Video' : 'Bild') }), el('small', { text: sub + next })),
       canRetryVideo ? retryVideoPart(m) : running ? el('button', { class: 'pill danger', text: 'Abbrechen', onclick: () => MAG.api('POST', '/api/3d/' + m.id + '/cancel').catch((x) => MAG.toast(x.message, true)) })
-        : m3.state === 'error' || m3.state === 'cancelled' ? el('button', { class: 'pill', text: 'Noch einmal', onclick: (e) => { e.currentTarget.disabled = true; MAG.api('POST', '/api/3d/' + m.id + '/retry').catch((x) => { e.currentTarget.disabled = false; MAG.toast(x.message, true); }); } }) : null));
+        : m3.state === 'error' || m3.state === 'cancelled' ? el('button', { class: 'pill', text: 'Noch einmal', onclick: jobAction('/api/3d/' + m.id + '/retry') }) : null));
     if (running) {
       const part = m3.state === 'running' && m3.steps ? (m3.phase === 2 ? (m3.step || 0) / m3.steps : 0.05) : 0;
       card.append(el('div', { class: 'prog' }, el('div', { class: 'segs' }, el('i', { style: 'width:' + Math.round(100 * part) + '%' }))));
@@ -970,13 +996,13 @@
     const sub = m3.state === 'done' ? label + (m3.took ? ' · ' + MAG.dur(m3.took * 1000) : '')
       : m3.state === 'error' ? (m3.error || 'Fehler') : m3.state === 'cancelled' ? 'Abgebrochen' : label;
     // A job that failed or was cancelled is taken up again where it stopped: what was done is not done twice.
-    const again = (e) => { e.currentTarget.disabled = true; MAG.api('POST', '/api/3d/' + m.id + '/retry').catch((x) => { e.target.disabled = false; MAG.toast(x.message, true); }); };
+    const again = jobAction('/api/3d/' + m.id + '/retry');
     card.append(el('div', { class: 'head' }, thumb, el('div', { class: 'txt' }, el('b', { text: 'Foto zu 3D' }), el('small', { text: sub })),
       running ? el('button', { class: 'pill danger', text: 'Abbrechen', onclick: () => MAG.api('POST', '/api/3d/' + m.id + '/cancel').catch((x) => MAG.toast(x.message, true)) })
         : m3.state === 'error' || m3.state === 'cancelled' ? el('button', { class: 'pill', text: 'Noch einmal', title: 'Geht dort weiter, wo es aufgehört hat', onclick: again })
         // A finished model, made anew from what was sampled: a couple of minutes, nothing is sampled again.
         : m3.state === 'done' && S.you.role === 'owner' ? el('button', { class: 'pill', text: 'Netz neu', title: 'Baut das Modell aus dem vorhandenen Ergebnis neu, ohne neues Sampling',
-          onclick: (e) => { e.currentTarget.disabled = true; MAG.api('POST', '/api/3d/' + m.id + '/retry', { remesh: true }).catch((x) => { e.target.disabled = false; MAG.toast(x.message, true); }); } }) : null));
+          onclick: jobAction('/api/3d/' + m.id + '/retry', { remesh: true }) }) : null));
     if (running) card.append(progress3d(m3));
     if (m3.state === 'queued') card.append(lineActs(m));
     const glb = (m.attachments || []).find((a) => a.name.endsWith('.glb'));
@@ -1747,7 +1773,11 @@
   });
   MAG.on('reset', () => {
     orientationCache.clear(); orientationOpen.clear();
+    mediaGeneration++;
+    mediaRequest = null;
+    mediaLoading = false;
     mediaCursor = ''; mediaMore = false;
+    goalPhases.clear();
     renderAll(); showPushTarget();
     if (mediaOnly) loadMedia(true);
   });
@@ -1839,7 +1869,7 @@
     }
     for (const m of S.messages.values()) {
       if (!m.goal_id || groupAnchor(m).id !== m.id) continue;
-      const phase = groupInfo(m).state, key = groupKey(m);
+      const phase = groupInfo(m).status, key = groupKey(m);
       if (goalPhases.get(key) !== phase) refreshGroup(m);
     }
   });

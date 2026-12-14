@@ -111,6 +111,7 @@
   const siteLink = (b) => (b.site ? el('a', { href: b.site + '/', target: '_blank', rel: 'noopener', text: b.site.replace(/^https?:\/\//, '') }) : null);
   function chipState(b) {
     const st = b.model?.state;
+    if (b.training) return ['wait', 'Training'];
     if (st === 'stopped') return ['off', 'aus'];
     if (st === 'maintenance') return ['wait', modelText(b)];
     if (!b.enabled) return ['off paused', 'pausiert'];
@@ -181,9 +182,34 @@
   const pause = (b, on) => MAG.api('PUT', '/api/bot/' + b.id, { enabled: !on })
     .then(() => MAG.toast(on ? b.name + ' pausiert. Antwortet nicht, bis du fortsetzt.' : b.name + ' ist wieder dabei.'), (err) => MAG.toast(err.message, true));
   function paintTop() {
+    const notice = $('#training');
+    if (notice) notice.hidden = !S.bots.some(b => b.training);
     const box = $('#chips');
     if (!box) return;
-    if (headerHover || headerPress) { headerDirty = true; return; }
+    if (headerHover || headerPress) {
+      // Preserve button geometry under the pointer, but never freeze
+      // activity indicators or leave stale actions enabled.
+      headerDirty = true;
+      for (const chip of box.children) {
+        const b = MAG.bot(chip.dataset.bot);
+        if (!b) continue;
+        const [cls, text] = chipState(b);
+        chip.className = 'chip ' + cls;
+        const open = chip.querySelector('.open'), label = open.querySelector('.state');
+        open.title = b.name + ': ' + text;
+        open.setAttribute('aria-label', open.title);
+        if (label) {
+          if (!label.style.width) label.style.width = label.getBoundingClientRect().width + 'px';
+          label.textContent = text;
+        }
+        const stop = chip.querySelector('.chip-stop');
+        if (stop) {
+          stop.disabled = cls !== 'busy';
+          stop.style.visibility = stop.disabled ? 'hidden' : '';
+        }
+      }
+      return;
+    }
     headerDirty = false;
     box.replaceChildren(...S.bots.map((b) => {
       const [cls, text] = chipState(b);
@@ -198,7 +224,10 @@
         // A long press explains instead of switching.
         onpointerdown: () => { explained = false; held = setTimeout(() => { explained = true; MAG.toast(tip); }, 550); },
         onpointerup: () => clearTimeout(held), onpointerleave: () => clearTimeout(held), oncontextmenu: (e) => e.preventDefault(),
-        onclick: () => { if (explained) return; if (stopped) return botSheet(b.id); pause(b, b.enabled); } }, el('span', { class: 'dot' }));
+        onclick: () => { if (explained) return; const current = MAG.bot(b.id);
+          if (!current) return;
+          if (current.model?.state === 'stopped') return botSheet(b.id);
+          pause(current, current.enabled); } }, el('span', { class: 'dot' }));
       const working = b.enabled && (b.busy || b.phase !== 'idle') && !['paused', 'stopped'].includes(b.model?.state);
       return el('div', { class: 'chip ' + cls + (nudged[b.id] > Date.now() ? ' nudge' : ''), dataset: { bot: b.id } }, dot,
         el('button', { class: 'open', 'aria-label': b.name + ': ' + text, title: b.name + ': ' + text, onclick: () => botSheet(b.id) },
@@ -225,9 +254,21 @@
 
   // ---- building blocks ----------------------------------------------------
   const row = (title, hint, control) => el('div', { class: 'set' }, el('div', { class: 'txt' }, title, hint ? el('small', { text: hint }) : null), control);
-  const toggle = (on, change, disabled) => el('label', { class: 'switch' }, el('input', { type: 'checkbox', checked: !!on, disabled: !!disabled, onchange: (e) => change(e.target.checked) }), el('i'));
+  // Keep the last confirmed value when a save fails. call() reports
+  // the server error. A second edit waits for the outstanding request.
+  function controlChange(initial, property, change) {
+    let saved = initial;
+    return async (e) => {
+      const node = e.target, next = node[property];
+      node.disabled = true;
+      try { await change(next); saved = next; }
+      catch { node[property] = saved; }
+      finally { node.disabled = false; }
+    };
+  }
+  const toggle = (on, change, disabled) => el('label', { class: 'switch' }, el('input', { type: 'checkbox', checked: !!on, disabled: !!disabled, onchange: controlChange(!!on, 'checked', change) }), el('i'));
   const select = (value, options, change, disabled) => {
-    const node = el('select', { disabled: !!disabled, onchange: (e) => change(e.target.value) }, options.map(([v, label]) => el('option', { value: v, text: label })));
+    const node = el('select', { disabled: !!disabled, onchange: controlChange(String(value), 'value', change) }, options.map(([v, label]) => el('option', { value: v, text: label })));
     node.value = String(value);
     return node;
   };
@@ -282,18 +323,18 @@
             add('Aktivität', progress ? phase + ' · ' + progress : phase);
           }
           add('Kontext', b.ctx_tokens ? b.ctx_tokens.toLocaleString('de-DE') + ' Token' : 'leer');
-          add('Verlaufsziel', b.ctx_budget.toLocaleString('de-DE') + ' Token');
+          if (b.ctx_budget) add('Verlaufsziel', b.ctx_budget.toLocaleString('de-DE') + ' Token');
           if (m.ctx > 0) add('Modellfenster', m.ctx.toLocaleString('de-DE') + ' Token');
           if (b.tps) add('Tempo', b.tps.toFixed(1).replace('.', ',') + ' Tokens/s');
           if (b.cache_tokens > 0) add('KV-Cache', b.cache_tokens.toLocaleString('de-DE') + ' wiederverwendete Tokens');
+          if (b.prompt_ms > 0 && b.prefill_tokens > 0)
+            add('Neu gelesen', b.prefill_tokens.toLocaleString('de-DE') + ' Token · ' +
+              Math.round(1000 * b.prefill_tokens / b.prompt_ms).toLocaleString('de-DE') + ' Token/s');
           if (b.prompt_ms > 0) add('Prompt-Lesen', (b.prompt_ms / 1000).toFixed(1).replace('.', ',') + ' s');
         }
         const goal = b.goal;
         if (goal?.state) {
-          const state = { active: 'läuft', pending: 'wartet auf Ausführung',
-                          missing: 'Zustand fehlt', done: 'abgeschlossen',
-                          blocked: 'blockiert', ended: 'beendet' }[goal.state] || goal.state;
-          add('Browser-Auftrag', state + (goal.progress === 'stalled' ? ' · hängt, noch offen' : ''));
+          add('Browser-Auftrag', MAG.goalStatus(goal));
           if (goal.text) add('Ziel', goal.text);
           if (goal.url && goal.state === 'active') add('Letzte Seite', goal.url);
           if (goal.error) add('Auftrags-Hinweis', goal.error);
@@ -528,7 +569,7 @@
             const b = mine[p.id], off = new Set(b?.off || []), always = new Set(b?.always || []);
             const change = (patch) => save({ ...mine, [p.id]: { approval: b.approval, off: [...off], always: [...always], ...patch } });
             const head = row(p.name, p.status === 'ok' ? p.tools.length + ' Werkzeuge' : 'nicht erreichbar: ' + (p.error || ''),
-              toggle(!!b, (on) => { const next = { ...mine }; if (on) next[p.id] = { approval: 'ask' }; else delete next[p.id]; save(next); }));
+              toggle(!!b, (on) => { const next = { ...mine }; if (on) next[p.id] = { approval: 'ask' }; else delete next[p.id]; return save(next); }));
             if (!b) return head;
             // With the owner's own account behind it, nothing is changed unasked, whatever is chosen here.
             const how = p.auth === 'connector' ? el('small', { text: 'Änderungen immer mit Nachfrage' })

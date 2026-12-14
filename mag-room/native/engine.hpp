@@ -40,6 +40,9 @@ public:
   Engine(Room &room, vm::Guests &guests, Scenes &scenes, Plugins &plugins)
       : room_(room), guests_(guests), scenes_(scenes), plugins_(plugins), phone_(!tools::phone_token(room.cfg).empty()) {}
   ~Engine() { shutdown(); }
+  // The root-owned Kern lease spans GPU handover, training and restore.
+  // Never read its private contents or infer a run from an idle daemon.
+  bool training() const { return exists(training_marker_); }
   // Set by main: how a bot's picture from words is ordered (Idol::imagine).
   std::function<std::string(const std::string &, int, int, const std::string &, std::string &, const std::string &)> imagine; // ..., then_video
   // Set by main: how a bot's video is ordered (Idol::film; no picture: words alone).
@@ -850,6 +853,7 @@ public:
     const Val cfg = room_.bots();
     const Val models = models_snapshot();
     const Val capabilities = room_.model_config();
+    const bool reserved = training();
     std::lock_guard<std::mutex> lk(mu_);
     Val out = Val::array();
     for (auto &b : bots_) {
@@ -897,7 +901,9 @@ public:
       }
       if (b->generated_tokens > 0) v["generated_tokens"] = (double)b->generated_tokens;
       v["message"] = b->message;
+      v["training"] = reserved;
       v["ctx_tokens"] = (double)b->ctx_tokens;
+      v["prefill_tokens"] = (double)b->last_prefill;
       const long room_budget = jnum(model, "room_ctx", b->budget);
       v["ctx_budget"] = (double)llm::context_budget(room_budget + plugins_.weight(conf), (long)jnum(model, "ctx", 0));
       v["tps"] = b->tps;
@@ -928,6 +934,7 @@ private:
     double x = 0, y = 0;
     bool found = false, done = false;
   };
+  const std::string training_marker_ = env("MAG_TRAINING_MARKER", "/run/mag-lehrer-exclusive.json");
   struct Bot {
     std::string id;
     llm::Backend backend;
@@ -955,7 +962,7 @@ private:
     std::vector<std::string> forget;
     std::string phase = "idle", detail, kv = "unknown";
     int64_t phase_since = 0;
-    long progress_done = 0, progress_total = 0, progress_cached = 0, ctx_tokens = 0, last_cached = 0, generated_tokens = 0;
+    long last_prefill = 0, progress_done = 0, progress_total = 0, progress_cached = 0, ctx_tokens = 0, last_cached = 0, generated_tokens = 0;
     double last_prompt_ms = 0;
     Val goal_public; // status snapshot, protected by mu_
     double tps = 0;
@@ -1142,6 +1149,10 @@ private:
       {
         std::unique_lock<std::mutex> lk(mu_);
         if (cv_.wait_for(lk, std::chrono::milliseconds(1500), [&] { return stop_; })) return;
+      }
+      if (training()) {
+        publish_bots();
+        continue; // modeld and model servers may be frozen by Kern
       }
       Val bots = Val::object();
       const std::string raw = slurp(room_.cfg.models_status);
@@ -3336,8 +3347,12 @@ private:
     // 1. The history, cut to the target in rounds: the cut falls in front of
     //    a user message, so a round may take less than asked. Cut once well
     //    below the budget, not on every step (the KV cache keeps the prefix).
+    // With verified headroom keep small overruns append-only. A long
+    // immutable tool prefix otherwise causes a re-prefill on every call.
+    const long trigger = ctx > 0 && size.exact
+        ? std::min(llm::context_budget(0, ctx), budget + std::min(4096L, budget / 5)) : budget;
     const long target = llm::compact_target(budget);
-    for (int round = 0; round < 3 && first > budget && size.tokens > target; ++round) {
+    for (int round = 0; round < 3 && first > trigger && size.tokens > target; ++round) {
       const Val *msgs = b.wire.find("messages");
       if (!msgs || !msgs->isArr()) break;
       size_t bytes = 0;
@@ -3508,6 +3523,11 @@ private:
         cv_.wait(lk, [&] { return stop_ || ((b.want || routine_ready()) && !b.resetting) ||
             b.wipe_pending || b.reset_pending || b.warm_pending || b.see_pending || !b.looks.empty() || !b.forget.empty(); });
         if (stop_) return;
+        if (training()) {
+          cv_.wait_for(lk, std::chrono::seconds(1), [&] { return stop_; });
+          if (stop_) return;
+          continue;
+        }
         if (b.peer_review_cancel) b.peer_review_cancel->stop();
         if (b.reset_pending) {
           b.reset_pending = false;
@@ -3875,8 +3895,6 @@ private:
     }
     const std::string name = jstr(me, "name");
     const Val tools = tools_for(me);
-    // What the plugins take at the head of the prompt is not taken from the conversation.
-    const long budget = model_budget(b.id, b.budget) + plugins_.weight(me);
     const Val settings = room_.settings();
     const bool pass_enabled = effective_pass(settings, room_.cfg.bot_rounds);
     ensure_wire(b, me, false);
@@ -4058,7 +4076,9 @@ private:
       // Independent CPU goal high-water mark: previously the 3500-token
       // retention target was applied only AFTER the normal 12-16k context
       // budget was exceeded. Each browser step could re-read a long tail.
-      if (goal_context_over_watermark(b) || b.ctx_tokens > budget)
+      // The previous completion length is not the next prompt. Cutting
+      // here too can invalidate a warm KV prefix twice in one step.
+      if (goal_context_over_watermark(b))
         compact(b, 0.55);
       const bool closing = t.wrap;
       t.wrap = false;
@@ -4336,6 +4356,7 @@ private:
       {
         std::lock_guard<std::mutex> lk(mu_);
         if (res.prompt_tokens) b.ctx_tokens = res.prompt_tokens + res.completion_tokens;
+        b.last_prefill = std::max(0L, res.prompt_tokens - res.cached_tokens);
         b.last_cached = res.cached_tokens;
         b.last_prompt_ms = res.prompt_ms;
         if (res.tps > 0) b.tps = res.tps;
@@ -5380,7 +5401,7 @@ private:
           b.goal["progress"] = "running";
           b.goal["error"] = "";
         }
-        t.last_ok = result.ok || was_cancelled;
+        t.last_ok = result.ok && !was_cancelled;
         // A page that wants a login, a password or a code is Chris's card, not the bot's typing.
         if (c.name == "browser_login") t.login_wall = false;
         else if (starts_with(c.name, "browser_")) {
@@ -5585,7 +5606,7 @@ private:
     }
     if (on_answer && !cancelled) on_answer(name, failed ? error : text, (now_ms() - t.started) / 1000, failed);
     after_turn(b, t, reason, !cancelled && !failed && !trim(text).empty(), false,
-               !autonomous_round && wants_more && t.ok_tool && !cancelled && !failed, t.tool_sig, handoff);
+               !autonomous_round && wants_more && t.ok_tool && t.last_ok && !cancelled && !failed, t.tool_sig, handoff);
     if (!cleared(t)) publish_pages(b, me, t.id, text);
   }
 

@@ -26,10 +26,12 @@
   }
   function refresh() {
     const has3dImage = staged.some((s) => s.att.kind === 'image');
-    sendBtn.disabled = sending || uploading > 0 || (mode3d ? !has3dImage : modeImage ? !input.value.trim()
+    const training = MAG.state.bots.some(b => b.training);
+    sendBtn.disabled = training || sending || uploading > 0 || failed.length > 0 || (mode3d ? !has3dImage : modeImage ? !input.value.trim()
       : modeVideo ? !input.value.trim() : !input.value.trim() && !staged.length);
-    sendBtn.setAttribute('aria-label', mode3d ? '3D-Modell erstellen' : modeImage ? 'Bild erzeugen' : modeVideo ? 'Video erzeugen' : 'Senden');
-    sendBtn.innerHTML = mode3d ? MAG.icons.cube : modeImage ? MAG.icons.image : modeVideo ? MAG.icons.play : MAG.icons.send;
+    sendBtn.setAttribute('aria-busy', String(sending));
+    sendBtn.setAttribute('aria-label', training ? 'Trainingslauf aktiv' : sending ? 'Wird gesendet' : mode3d ? '3D-Modell erstellen' : modeImage ? 'Bild erzeugen' : modeVideo ? 'Video erzeugen' : 'Senden');
+    sendBtn.innerHTML = sending ? '<span class="spin"></span>' : mode3d ? MAG.icons.cube : modeImage ? MAG.icons.image : modeVideo ? MAG.icons.play : MAG.icons.send;
     input.placeholder = mode3d ? 'Foto zu 3D' : modeImage ? 'Was soll auf dem Bild sein?'
       : modeVideo ? (has3dImage ? 'Was passiert, was hört man?' : 'Was ist zu sehen, was passiert, was hört man?') : 'Nachricht';
   }
@@ -111,15 +113,16 @@
       const lost = (why) => { failed.push({ file: file.size ? file : null, why, again: () => (file.size ? addFiles([file], then) : shoot(then)) }); MAG.toast(why, true); paintStaged(); };
       if (file.size > 64 * 1024 * 1024) { lost((file.name || 'Die Datei') + ' ist größer als 64 MB.'); continue; }
       if (!file.size) { lost('Das Foto kam leer an (die Kamera hat es nicht übergeben).'); continue; }
-      file = await asJpeg(file);
       uploading++;
       paintStaged();
+      file = await asJpeg(file);
       // A photo that was just taken may still be written by the phone: the room
       // says when a picture ends in its middle, and the file is read again
       // twice before it is sent as it is.
       for (let again = 0; ; again++) {
         try {
           const att = await MAG.api('POST', '/api/upload?name=' + encodeURIComponent(file.name || 'datei') + (again === 2 ? '&force=1' : ''), file);
+          if (!att?.file) throw new Error('Bestätigung für den Anhang fehlt.');
           if (att.cut) MAG.toast((file.name || 'Das Bild') + ' ist unvollständig: die Datei endet mitten im Bild', true);
           staged.push({ att, url: '/api/file/' + encodeURIComponent(att.file) });
         } catch (err) {
@@ -225,6 +228,7 @@
     const blob = await new Promise((done) => canvas.toBlob(done, 'image/png'));
     if (!blob) throw new Error('Das Objekt ließ sich nicht ausschneiden');
     const att = await MAG.api('POST', '/api/upload?name=' + encodeURIComponent(name), blob);
+    if (!att?.file) throw new Error('Bestätigung für den Anhang fehlt.');
     return { att, url: '/api/file/' + encodeURIComponent(att.file), cut: true };
   }
   // The sheet: tap an object and see what was understood, or have every
@@ -239,15 +243,18 @@
       const bar = el('div', { class: 'row' }), list = el('div', { class: 'objects' });
       // Or its name: a bot that sees finds it in the photo.
       const named = el('input', { type: 'text', placeholder: 'oder nennen: z. B. Waschbecken', enterkeyhint: 'search', autocomplete: 'off' });
-      const byName = el('form', { class: 'name', onsubmit: (e) => { e.preventDefault(); if (named.value.trim() && !busy) { named.blur(); find({ name: named.value.trim() }, '»' + named.value.trim() + '« wird im Foto gesucht …'); } } },
+      const byName = el('form', { class: 'name', onsubmit: (e) => { e.preventDefault(); if (named.value.trim() && !busy && !batch) { named.blur(); find({ name: named.value.trim() }, '»' + named.value.trim() + '« wird im Foto gesucht …'); } } },
         named, el('button', { class: 'pill', type: 'submit' }, el('b', { text: 'Suchen' })));
       view.append(img, over);
       content.append(hint, view, byName, bar, list);
       let busy = false, one = null, many = [], room = null;   // room: the photo's whole room is wanted, as one scene
+      let batch;
       const say = (text) => { hint.textContent = text; };
       const paint = () => {
         bar.replaceChildren();
         if (busy) return bar.append(el('span', { class: 'spin' }));
+        if (batch) return bar.append(el('button', { class: 'pill on', onclick: takeAll,
+          text: 'Ab Objekt ' + (batch.index + 1) + ' fortsetzen' }));
         if (one) bar.append(el('button', { class: 'pill on', onclick: take }, MAG.icon('cube'), el('b', { text: 'Dieses Objekt' })));
         const wanted = many.filter((o) => o.on).length;
         if (wanted) bar.append(el('button', { class: 'pill on', onclick: takeAll }, MAG.icon('cube'),
@@ -273,7 +280,7 @@
         paint();
       }
       img.addEventListener('click', (e) => {
-        if (busy) return;
+        if (busy || batch) return;
         const box = img.getBoundingClientRect();
         find({ x: (e.clientX - box.left) / box.width, y: (e.clientY - box.top) / box.height }, 'Das Objekt wird gesucht …');
       });
@@ -297,7 +304,7 @@
         over.replaceChildren();
         view.classList.remove('picked');
         list.replaceChildren(...many.map((o) => {
-          const b = el('button', { class: 'object on', onclick: () => { o.on = !o.on; b.classList.toggle('on', o.on); paint(); } }, el('img', { src: o.canvas.toDataURL(), alt: '' }));
+          const b = el('button', { class: 'object on', onclick: () => { if (busy || batch) return; o.on = !o.on; b.classList.toggle('on', o.on); paint(); } }, el('img', { src: o.canvas.toDataURL(), alt: '' }));
           return b;
         }));
         say(room && video ? 'Aus jedem markierten Objekt wird ein Modell, und alle zusammen werden die Szene des Videos: jedes dort, wo es am Anfang stand, und wer im Video auf zwei Beinen steht, bewegt sich wie dort. Tippe ab, was nicht dazugehört.'
@@ -315,16 +322,28 @@
         } catch (err) { busy = false; paint(); say(err.message); }
       }
       async function takeAll() {
-        busy = true; paint();
+        if (busy) return;
+        // A retry resumes at the first unacknowledged object. Freeze
+        // membership and group ID so one scene cannot split into two.
+        batch ||= {
+          group: [...crypto.getRandomValues(new Uint8Array(8))].map((b) => b.toString(16).padStart(2, '0')).join(''),
+          wanted: many.filter((o) => o.on), index: 0, quality, send: MAG.messageSender()
+        };
+        busy = true;
+        byName.hidden = true;
+        list.inert = true;
+        paint();
         try {
-          let n = 0;
-          const wanted = many.filter((o) => o.on);
-          const group = [...crypto.getRandomValues(new Uint8Array(8))].map((b) => b.toString(16).padStart(2, '0')).join('');
-          for (const o of wanted) {
-            const cut = await uploadCut(o.canvas, base + '-objekt-' + (++n) + '.png');
-            const order = { text: '', attachments: [cut.att.file], mode: '3d', quality, client_id: crypto.randomUUID?.() || String(Math.random()) };
-            if (room && o.place) order.scene = Object.assign({ group, index: n - 1, count: wanted.length, room }, o.place, video ? { video } : {});
-            await MAG.api('POST', '/api/message', order);
+          const { wanted, group } = batch;
+          while (batch.index < wanted.length) {
+            const index = batch.index, o = wanted[index];
+            say('Objekt ' + (index + 1) + ' von ' + wanted.length + ' wird gesendet …');
+            batch.cut ||= await uploadCut(o.canvas, base + '-objekt-' + (index + 1) + '.png');
+            const order = { text: '', attachments: [batch.cut.att.file], mode: '3d', quality: batch.quality };
+            if (room && o.place) order.scene = Object.assign({ group, index, count: wanted.length, room }, o.place, video ? { video } : {});
+            await batch.send(order);
+            batch.cut = null;
+            batch.index++;
           }
           staged = staged.filter((s) => s !== photo);
           mode3d = false;
@@ -357,32 +376,40 @@
     } catch (err) { MAG.toast(err.message, true); }
   };
 
+  MAG.on('bots', () => { if (sendBtn) refresh(); });
+  const deliver = MAG.messageSender();
   async function send() {
-    if (sendBtn.disabled) return;
-    // A dictation that is still running ends here, with its last words.
-    if (MAG.dictation?.active()) await MAG.dictation.finish();
-    const text = input.value.trim(), body = { text, attachments: staged.map((s) => s.att.file), client_id: crypto.randomUUID?.() || String(Math.random()) };
-    if (mode3d) Object.assign(body, { mode: '3d', quality, text: '' });
-    else if (modeImage) Object.assign(body, { mode: 'image', shape, attachments: [] });
-    else if (modeVideo) Object.assign(body, { mode: 'video', attachments: staged.filter((s) => s.att.kind === 'image').slice(0, 1).map((s) => s.att.file),
-      seconds: videoPick.seconds, use: videoPick.use });
+    if (sending || sendBtn.disabled) return;
     sending = true;
     refresh();
     try {
-      await MAG.api('POST', '/api/message', body);
-      if (!mode3d) { input.value = ''; sessionStorage.removeItem('mag-draft'); }
-      modeImage = false;
-      modeVideo = false;
-      staged = [];
-      mode3d = false;
+      if (MAG.dictation?.active()) await MAG.dictation.finish();
+      if (uploading || failed.length) return;
+      const draft = input.value, text = draft.trim();
+      const body = { text, attachments: staged.map((s) => s.att.file) };
+      if (mode3d) Object.assign(body, { mode: '3d', quality, text: '' });
+      else if (modeImage) Object.assign(body, { mode: 'image', shape, attachments: [] });
+      else if (modeVideo) Object.assign(body, { mode: 'video', attachments: staged.filter((s) => s.att.kind === 'image').slice(0, 1).map((s) => s.att.file),
+        seconds: videoPick.seconds, use: videoPick.use });
+      await deliver(body);
+      // A slow request must never erase the next draft or unrelated uploads.
+      if (body.mode !== '3d' && draft === input.value) {
+        input.value = '';
+        try { sessionStorage.removeItem('mag-draft'); } catch {}
+        if (coarse) input.blur();
+      }
+      if (body.mode === 'image') modeImage = false;
+      if (body.mode === 'video') modeVideo = false;
+      if (body.mode === '3d') mode3d = false;
+      staged = staged.filter((s) => !body.attachments.includes(s.att.file));
       resize();
       MAG.scrollToEnd();
-      if (coarse) input.blur();
     } catch (err) {
       MAG.toast(err.message, true);
+    } finally {
+      sending = false;
+      paintStaged();
     }
-    sending = false;
-    paintStaged();
   }
 
   // Something shared to MAG from the system's share menu (sw.js keeps it in

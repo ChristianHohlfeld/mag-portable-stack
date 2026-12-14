@@ -5713,6 +5713,45 @@ class RoomContract(unittest.TestCase):
                 answered.add(m["tool_call_id"])
         self.assertEqual(called, answered, "a call without its result")
 
+    def test_agent_loop_uses_verified_slot_headroom_for_current_order(self):
+        r = self.room
+        status = {name: dict(state="ready", since=1, ctx=65536, room_ctx=17412)
+                  for name in ("lena", "noah")}
+        pathlib.Path(r.env["MAG_MODELS_STATUS"]).write_text(json.dumps(
+            dict(updated=time.time(), bots=status)))
+        r.wait(lambda: all(b["ctx_budget"] == 17412 for b in r.state()["bots"]), "room budget")
+        r.lena.n_ctx = 65536
+        r.lena.tokens = lambda text: 18694 if "<|tool|>" in text else 16000
+        chats = self._context_loop(r, "Prüfe den aktuellen Messwert", 1)
+        self.assertEqual(len(chats), 2)
+        self.assertIn(18694, r.lena.counted)
+        self.assertIn("active turn within safe slot limit 49152", (r.tmp / "magroom.log").read_text())
+        self.assertNotIn("Kontextgrenze", json.dumps(chats[-1]["messages"]))
+        self._assert_whole_pairs(chats[-1]["messages"])
+        self.assertEqual(r.messages()[-1]["text"], "Fertig.")
+        self.assertEqual(r.lena.overflowed, 0)
+
+    def test_agent_loop_shortens_latest_result_when_slot_unknown(self):
+        r = Room(connect_events=False, MAG_ROOM_CTX_TOKENS="17412")
+        self.addCleanup(r.close)
+        # Fixed overhead and a dense tool result. The old 4096-token
+        # minimum for the latest result would leave this turn stuck.
+        def count(text):
+            return 16000 + len(text.partition("<|tool|>")[2]) // 3
+        r.lena.tokens = count
+        order = "Prüfe die aktuellen Messwerte"
+        chats = self._context_loop(r, order, 1)
+        self.assertEqual(len(chats), 2)
+        self.assertGreater(max(r.lena.counted), 17412)
+        last = chats[-1]
+        self.assertLessEqual(count(r.lena.render(last)), 17412)
+        self._assert_whole_pairs(last["messages"])
+        sent = json.dumps(last["messages"], ensure_ascii=False)
+        self.assertIn(order, sent)
+        self.assertIn("Messwert0", sent)
+        self.assertEqual(sent.count("Kontextgrenze"), 1)
+        self.assertEqual(r.messages()[-1]["text"], "Fertig.")
+
     def test_agent_loop_counts_the_whole_prompt_and_compacts_before_overflow(self):
         """The Ultron failure: the room's byte estimate let a long tool loop grow
         past the server's context ("request (16497 tokens) exceeds the available

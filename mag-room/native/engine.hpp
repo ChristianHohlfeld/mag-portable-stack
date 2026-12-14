@@ -3315,7 +3315,7 @@ private:
   // counted by the server (llm::prompt_size); over the budget the history is
   // cut to llm::compact_target (the order, the goal with its done and open
   // steps, and whole tool pairs stay: see compact), then long tool results
-  // are cut to about 4096 tokens each, then older ones to 1024. `rebuild`
+  // are cut to about 4096 tokens each, then progressively further. `rebuild`
   // renders body["messages"] anew from the log. False when it still does not
   // fit: `error` says so in words for Chris.
   bool fit_context(Bot &b, const Val &me, Val &body, const std::function<void()> &rebuild, std::string &error) {
@@ -3350,34 +3350,43 @@ private:
       recount();
       note("after compaction");
     }
-    // 2. Long tool results: each to about 4096 tokens, then all but the
-    //    newest to 1024. The call and its result both stay.
-    for (const long cap : {llm::kToolResultTokens, 1024L}) {
-      if (size.tokens <= budget) break;
-      Val *msgs = b.wire.find("messages");
-      if (!msgs || !msgs->isArr()) break;
-      size_t newest = 0;
-      for (size_t i = 0; i < msgs->arr->size(); ++i)
-        if (jstr((*msgs->arr)[i], "role") == "tool") newest = i;
-      int clipped = 0;
-      for (size_t i = 1; i < msgs->arr->size(); ++i) {
-        Val &m = (*msgs->arr)[i];
-        if (jstr(m, "role") != "tool" || (cap < llm::kToolResultTokens && i == newest)) continue;
-        if (llm::clip_tool_result(m, (size_t)((double)cap * size.bytes_per_token))) ++clipped;
+    auto limit = [&] { return llm::active_prompt_limit(budget, ctx, size.exact); };
+    if (size.tokens > limit()) {
+      // Work on this request only. Start each pass from the same source:
+      // no nested omission markers, no damage to subsequent turns.
+      const Val original = body["messages"];
+      const auto &messages = original.asArr();
+      size_t newest = messages.size();
+      for (size_t i = 0; i < messages.size(); ++i)
+        if (jstr(messages[i], "role") == "tool") newest = i;
+      const double scale = size.bytes_per_token;
+      const long full = llm::kToolResultTokens;
+      for (const auto &[older, latest] : std::vector<std::pair<long, long>>{
+               {full, full}, {1024, full}, {512, 1536}, {128, 384}}) {
+        if (newest == messages.size() || size.tokens <= limit()) break;
+        Val candidate = original;
+        int clipped = 0;
+        for (size_t i = 0; i < messages.size(); ++i) {
+          if (jstr(messages[i], "role") != "tool") continue;
+          const size_t bytes = (size_t)((i == newest ? latest : older) * scale);
+          if (llm::clip_tool_result((*candidate.arr)[i], bytes)) ++clipped;
+        }
+        if (!clipped || mj::dump(candidate) == mj::dump(body["messages"])) continue;
+        body["messages"] = std::move(candidate);
+        size = llm::prompt_size(b.backend, body);
+        note("after cutting " + std::to_string(clipped) + " tool results to " +
+             std::to_string(older) + " tokens (latest " + std::to_string(latest) + ")");
       }
-      if (!clipped) continue;
-      save_wire(b);
-      recount();
-      note("after cutting " + std::to_string(clipped) + " tool results to " + std::to_string(cap) + " tokens");
     }
-    if (size.tokens <= budget) {
+    if (size.tokens <= limit()) {
+      if (size.tokens > budget) note("active turn within safe slot limit " + std::to_string(limit()));
       body["max_tokens"] = (double)llm::answer_tokens((long)jnum(body, "max_tokens", llm::kOutputTokens), ctx, size.tokens);
       return true;
     }
     error = "Der Gesprächsverlauf ist zu lang für das Modell (" + std::to_string(size.tokens) + " von " +
-            std::to_string(budget) + " Token, anfangs " + std::to_string(first) +
+            std::to_string(limit()) + " Token, anfangs " + std::to_string(first) +
             "), auch nachdem ältere Nachrichten und lange Werkzeugergebnisse gekürzt wurden. "
-            "Der Auftrag bleibt offen; bitte den Verlauf leeren oder den Auftrag kleiner fassen.";
+            "Der Auftrag bleibt offen. Bitte den Auftrag aufteilen oder das Modellfenster vergrößern.";
     note("still over the budget");
     return false;
   }
@@ -4267,17 +4276,20 @@ private:
       llm::ChatResult res;
       // Count the whole prompt before it is sent; cut what does not fit.
       std::string context_error;
+      // Rebase the request-local suffix after EVERY cut. The original
+      // log length no longer indexes the rebuilt request after the first.
+      const size_t local_from = from_log + (orientation_at == std::string::npos ? 0 : 1);
+      const size_t local_count = body["messages"].asArr().size() - local_from;
       const bool fits = fit_context(b, me, body, [&] {
         const Val fresh = request_with_goal(b, wrapping);
         const auto &now = body["messages"].asArr();
-        const size_t local_from = from_log + (orientation_at == std::string::npos ? 0 : 1);
         Val out = Val::array();
         for (size_t i = 0; i < fresh.asArr().size(); ++i) {
           if (i == orientation_at) out.push(now[orientation_at]);
           out.push(fresh.asArr()[i]);
         }
         if (orientation_at != std::string::npos && orientation_at >= fresh.asArr().size()) out.push(now[orientation_at]);
-        for (size_t i = local_from; i < now.size(); ++i) out.push(now[i]);
+        for (size_t i = now.size() - local_count; i < now.size(); ++i) out.push(now[i]);
         body["messages"] = out;
       }, context_error);
       if (!fits) {

@@ -707,13 +707,17 @@ shrink the log to the system line plus a nudge.
 
 Before every model call the whole prompt is counted by the bot's server
 (`/apply-template` renders the chat template with the tool schemas,
-`/tokenize` counts it; images count by their size). The budget is
-`min(room_ctx, ctx - 8192 - 8192)`: the answer (at most 8192 tokens) and a
-reserve stay free. Over it the history is cut to 40960 tokens (the same
-share of a smaller budget), always in front of a user message, so the order
-and every tool call with its result stay; then long tool results are cut in
-the middle to about 4096 tokens, older ones to 1024. What still does not fit
-ends the turn with a clear message instead of a server error. A server that
+`/tokenize` counts it; images count by their size). The room target
+(`room_ctx` plus plugin allowance) triggers history compaction when exceeded. The retention goal
+is 5/6 of that target, capped at 40960 retained tokens. The safe prompt limit
+is `max(ctx / 2, ctx - 8192 - 8192)`. The room target is capped there.
+After compaction the current turn may use that safe limit if counted.
+For estimates the target may grow only to half the safe limit. An unknown
+slot never allows expansion. Tool text is shortened only in the outgoing
+request, from the original each time, keeping both ends and all call IDs.
+Older/newest caps in approximate tokens are 4096/4096, 1024/4096,
+512/1536 and 128/384. Each changed request is measured again. If it still
+does not fit, the room reports the limit and keeps the task open. A server that
 refuses a prompt as too long names its context; the room keeps that number
 until the model process changes. Without the two endpoints the room falls
 back to the byte estimate with a margin. Every call logs

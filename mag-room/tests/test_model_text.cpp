@@ -254,6 +254,10 @@ int main() {
 
   // The context budget of a prompt (llm.hpp, prompt size).
   {
+    CHECK(active_prompt_limit(17412, 65536, true) == 49152);
+    CHECK(active_prompt_limit(17412, 65536, false) == 24576);
+    CHECK(active_prompt_limit(17412, 0, true) == 17412);
+    CHECK(active_prompt_limit(17412, 16384, false) == 8192);
     CHECK(context_budget(49152, 65536) == 49152);           // Ultron: room_ctx 49152, ctx 65536
     CHECK(context_budget(60000, 65536) == 65536 - 16384);   // never into the answer and the reserve
     CHECK(context_budget(16000, 16384) == 8192);             // a small server keeps half for the prompt
@@ -306,9 +310,13 @@ int main() {
     tool["content"] = out;
     CHECK(clip_tool_result(tool, 3000));
     const std::string cut = jstr(tool, "content");
-    CHECK(cut.size() < 3200 && cut.rfind("ANFANG", 0) == 0 && cut.find("ENDE") != std::string::npos);
+    CHECK(cut.size() <= 3000 && cut.rfind("ANFANG", 0) == 0 && cut.find("ENDE") != std::string::npos);
     CHECK(cut.find("Zeichen dieses Werkzeugergebnisses ausgelassen") != std::string::npos);
     CHECK(mj::utf8_valid(cut) && jstr(tool, "tool_call_id") == "call_1");
+    CHECK(!clip_tool_result(tool, 3000));
+    std::string edge(1025, 'x');
+    CHECK(clip_middle(edge, 1024) && edge.size() <= 1024);
+    CHECK(!clip_middle(edge, 1024));
     CHECK(!clip_tool_result(tool, 4000));  // already fits
   }
 

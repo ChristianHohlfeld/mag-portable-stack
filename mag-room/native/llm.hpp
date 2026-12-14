@@ -717,6 +717,14 @@ inline long context_budget(long room_ctx, long ctx) {
   const long hard = std::max(ctx / 2, ctx - kOutputTokens - kReserveTokens);
   return room_ctx > 0 ? std::min(room_ctx, hard) : hard;
 }
+// A room target governs retention. An active turn may use the safe
+// slot capacity. For byte estimates allow expansion only up to half
+// that capacity to absorb tokenizer variance. Never infer a slot size.
+inline long active_prompt_limit(long budget, long ctx, bool counted) {
+  if (ctx <= 0) return budget;
+  const long safe = context_budget(0, ctx);
+  return counted ? safe : std::min(safe, std::max(budget, safe / 2));
+}
 // Where an overfull history is cut to: 40960 tokens at Ultron's 49152, the
 // same share of a smaller budget.
 inline long compact_target(long budget) {
@@ -826,10 +834,15 @@ inline long estimate_prompt_tokens(const Val &body) {
 // One long text cut to max_bytes: its head and its end stay, the middle is
 // named. False when it already fits.
 inline bool clip_middle(std::string &text, size_t max_bytes) {
-  if (text.size() <= max_bytes || max_bytes < 64) return false;
-  const size_t head_n = max_bytes * 2 / 3;
+  if (text.size() <= max_bytes || max_bytes < 128) return false;
+  // Include the marker and up to 20 decimal digits in the cap. A second
+  // pass at the same cap must be a no-op, even one byte over the limit.
+  constexpr size_t marker = sizeof("\n\n[…  Zeichen dieses Werkzeugergebnisses ausgelassen (Kontextgrenze) …]\n\n") - 1 + 20;
+  static_assert(marker < 128);
+  const size_t payload = max_bytes - marker;
+  const size_t head_n = payload * 2 / 3;
   std::string head = mj::utf8_cut(text, head_n);
-  size_t from = text.size() - (max_bytes - head_n);
+  size_t from = text.size() - (payload - head_n);
   while (from < text.size() && ((unsigned char)text[from] & 0xC0) == 0x80) ++from;
   const size_t omitted = from - head.size();
   text = head + "\n\n[… " + std::to_string(omitted) +

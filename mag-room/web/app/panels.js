@@ -281,7 +281,9 @@
               : b.generated_tokens > 0 ? `${b.generated_tokens} erzeugte Token` : '';
             add('Aktivität', progress ? phase + ' · ' + progress : phase);
           }
-          add('Kontext', b.ctx_tokens ? b.ctx_tokens.toLocaleString('de-DE') + ' von ' + b.ctx_budget.toLocaleString('de-DE') + ' Tokens' : 'leer');
+          add('Kontext', b.ctx_tokens ? b.ctx_tokens.toLocaleString('de-DE') + ' Token' : 'leer');
+          add('Verlaufsziel', b.ctx_budget.toLocaleString('de-DE') + ' Token');
+          if (m.ctx > 0) add('Modellfenster', m.ctx.toLocaleString('de-DE') + ' Token');
           if (b.tps) add('Tempo', b.tps.toFixed(1).replace('.', ',') + ' Tokens/s');
           if (b.cache_tokens > 0) add('KV-Cache', b.cache_tokens.toLocaleString('de-DE') + ' wiederverwendete Tokens');
           if (b.prompt_ms > 0) add('Prompt-Lesen', (b.prompt_ms / 1000).toFixed(1).replace('.', ',') + ' s');

@@ -42,3 +42,22 @@ Rollback: remove the experimental fields, retain the original pinned runtime, an
 
 ## Status
 Ported shutdown logic against the pinned fork source; no host compile, HIP benchmark, API or preemption test has been performed here. This is a draft for on-host validation, not a production release.
+
+## Idle Qwen prefill comparison on MAG
+
+Run `python3 -I ops/models/bench-qwen.py` from the checkout as the MAG owner.
+Use an idle maintenance window. The script takes the global GPU lock for
+the entire run, including the first build. A GPU bot started during this
+time may have to wait. It leaves services and configuration unchanged.
+Exit 75 means deferred. It checks the Kern marker, the priority lock and
+VRAM on the NUMA 0 pair (05/08, at most 1 GiB used on each before start).
+It terminates its own process group on Kern/Idol demand. External jobs
+that ignore MAG locks can still race the checks.
+
+This single-GPU test assumes HIP 0 is on the verified NUMA 0 pair. It
+compares the installed upstream and pinned candidate using the same
+verified local model, 16K context, Q8 KV, flash attention, no vision or
+draft, and synthetic token IDs. It reports medians of three trials,
+including a repeat with a two-token suffix. Follow-up time includes
+32 generated tokens. These results isolate runtime performance and
+cannot qualify the full production profile or trigger activation.

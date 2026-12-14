@@ -13,6 +13,7 @@ bash ops/ci/test-health.sh
 bash ops/ci/test-numa.sh
 python3 ops/gitea-ci/tests/test_cleanup.py
 python3 -B ops/models/tests/test_mi50_topology.py
+python3 -B ops/models/tests/test_bench_qwen.py
 python3 -B ops/models/tests/test_maya_glm53.py
 python3 -B ops/models/tests/test_maya_recovery.py
 python3 -m py_compile ops/models/bench-maya-glm53.py ops/models/make-maya-coding-prompt.py

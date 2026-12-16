@@ -53,6 +53,8 @@ TAILNET = {
     "8443": "http://127.0.0.1:18767",
     "8445": "http://127.0.0.1:3000",
     "8446": "http://127.0.0.1:8766",
+    # The models for browser apps (Promptgraph), ops/tailscale/mag-llm.nginx.in.
+    "8447": "http://127.0.0.1:18790",
 }
 
 
@@ -332,6 +334,19 @@ def assert_public_gitea_only(cfg):
             raise SystemExit("a non-Gitea endpoint is funneled")
 
 
+LOGIN_RE = re.compile(r"^[A-Za-z0-9._@+-]{1,160}$")
+
+
+def owner_map(access):
+    """nginx map lines: the owner logins of access.json, nobody else."""
+    owners = access.get("owners") if isinstance(access, dict) else None
+    lines = []
+    for login in owners if isinstance(owners, list) else []:
+        if isinstance(login, str) and LOGIN_RE.match(login.strip()):
+            lines.append(f'"~*^{re.escape(login.strip())}$" 1;')
+    return "".join(line + "\n" for line in sorted(set(lines)))
+
+
 def main(argv):
     mode = argv[1] if len(argv) > 1 else "merge"
     if mode == "needs-transition":
@@ -345,6 +360,9 @@ def main(argv):
             return 0
         return 1
     raw = sys.stdin.read()
+    if mode == "owners":
+        sys.stdout.write(owner_map(json.loads(raw) if raw.strip() else {}))
+        return 0
     if mode == "retarget":
         sys.stdout.write(retarget_nginx(raw))
         return 0
@@ -381,7 +399,7 @@ def main(argv):
         sys.stdout.write(FUNNEL_ORIGIN + "\n")
         return 0
     raise SystemExit(
-        "usage: merge-gitea-funnel.py merge|check|origin|retarget|candidates|scan|transition|needs-transition"
+        "usage: merge-gitea-funnel.py merge|check|origin|owners|retarget|candidates|scan|transition|needs-transition"
     )
 
 

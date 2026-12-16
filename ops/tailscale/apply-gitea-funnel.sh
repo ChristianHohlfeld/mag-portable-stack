@@ -54,7 +54,7 @@ run_cmd() {
 
 if [[ ${1:-} == --dry-run ]]; then
   python3 "$here/merge-gitea-funnel.py" merge </dev/null
-  echo "funnel ${origin}/ -> tcp://127.0.0.1:4443 PROXY; tailnet-only :8443 :8445 :8446"
+  echo "funnel ${origin}/ -> tcp://127.0.0.1:4443 PROXY; tailnet-only :8443 :8445 :8446 :8447 (models, owners)"
   exit 0
 fi
 if [[ $test_mode == 1 ]]; then
@@ -339,6 +339,14 @@ for file in "${to_retarget[@]}"; do
 done
 save_nginx "$site"
 save_nginx "$proxy"
+# The models for browser apps on :8447 (mag-llm.nginx.in), owners only.
+llm_site=$nginx_root/conf.d/mag-llm.conf
+llm_proxy=$nginx_root/snippets/mag-llm-proxy.inc
+llm_owners=$nginx_root/snippets/mag-llm-owners.inc
+access=${MAG_GITEA_FUNNEL_ACCESS:-/var/lib/magbot/room/access.json}
+save_nginx "$llm_site"
+save_nginx "$llm_proxy"
+save_nginx "$llm_owners"
 publish_snapshot
 if [[ $test_mode == 1 && ${MAG_GITEA_FUNNEL_FAIL:-} == after-snapshot ]]; then
   false
@@ -371,6 +379,19 @@ run_cmd install -m 0644 "$tmp/gitea-proxy.inc" "$proxy" ||
   die 1 "install gitea-proxy.inc"
 run_cmd install -m 0644 "$tmp/mag-git.conf" "$site" ||
   die 1 "install mag-git.conf"
+# A missing or unreadable access.json leaves the owner map empty: nobody.
+if [[ -r $access ]]; then
+  python3 "$here/merge-gitea-funnel.py" owners <"$access" >"$tmp/mag-llm-owners.inc" ||
+    die 1 "owners from $access"
+else
+  : >"$tmp/mag-llm-owners.inc"
+fi
+[[ -s $tmp/mag-llm-owners.inc ]] || echo "gitea funnel: no owner in $access, models on :8447 refuse everyone" >&2
+mag_render "$here/mag-llm.nginx.in" > "$tmp/mag-llm.conf"
+run_cmd install -d -m 0755 "$nginx_root/snippets" || die 1 "install -d snippets"
+run_cmd install -m 0644 "$tmp/mag-llm-owners.inc" "$llm_owners" || die 1 'install mag-llm-owners.inc'
+run_cmd install -m 0644 "$here/mag-llm-proxy.inc" "$llm_proxy" || die 1 'install mag-llm-proxy.inc'
+run_cmd install -m 0644 "$tmp/mag-llm.conf" "$llm_site" || die 1 'install mag-llm.conf'
 if ! run_cmd nginx -t || ! run_cmd systemctl reload nginx.service; then
   die 1 'nginx -t || systemctl reload nginx.service'
 fi

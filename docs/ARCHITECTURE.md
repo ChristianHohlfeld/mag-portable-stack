@@ -127,6 +127,18 @@ phone tools only while its token file exists.
 App shell, service worker, manifest and API responses are `no-store`; the
 event stream is not buffered.
 
+Browser apps on the tailnet (Promptgraph on https://promptgraph.de) reach
+the models at `https://mag.tail3e02ae.ts.net:8447/v1`: a tailnet-only
+`tailscale serve` port (never funneled; `:443` on that name is the public
+Gitea) to nginx `127.0.0.1:18790` (`ops/tailscale/mag-llm.nginx.in`), which
+answers the CORS preflight for the allowed origins, admits only the owner
+logins of `access.json` (the `Tailscale-User-Login` that tailscaled sets) and
+passes `/v1/models` and `/v1/chat/completions` to `mag-audit-gateway`, so
+they are audited like the room's. The model is named in the body (`lena`,
+`noah`, `qwen`). Such a request uses that model's only slot: the bot's next
+turn reads its prompt again from the start. `apply-gitea-funnel.sh` installs
+it with the Gitea Funnel.
+
 ## CPU, memory and the MI50
 
 The host has two NUMA nodes. Physical cores 0-27 belong to the models;

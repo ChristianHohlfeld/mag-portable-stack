@@ -1,0 +1,12 @@
+# Promptgraph's MCP server for Grok and other cloud AIs: the files ops/promptgraph/install.sh
+# fetches from https://promptgraph.de (GitHub Pages of promptgraph.de main) and checks.
+# commit 778d1ce9ac11832603d490dc58953ca5e7471408
+1447feb738e36e52ffccb0349d11eeedf845358a40254d1bd7f6b8e4123b2bab  cli.js
+8799b3402b6788d637d4f1fb91769d45096c2c8bd446996257f912b53c42295c  mcp.js
+c6018945959263c6236a16d75a11b228a1f22f76ba42f507c46bcb99bf6bae9d  src/apps.js
+5ca12dcc3d5d1d059bac5551f074fc4843c4a36791bca3b655e7a26bd5bcb17a  src/files.js
+a213889f48d53b889607258693b76771ed1fbcac2d38128415d3bd8b30b38864  src/flow.js
+7a304100112a3be6e91ed5b108e81265f413ad74e38bfc7b8c437a5ebd631d54  src/format.js
+d32cadaa3d90088b699453424d47477074c0ed079fd77b916b41452f36938de6  src/headless.js
+347ebc2d8e3cb8d94d4d030d8bf681e983ce95aeedf80469cb26854cdec52a35  src/llm.js
+f792ee8f777d878a970c6f00b9004bc82421e8c5f873b93d3548674544f2e221  src/run.js

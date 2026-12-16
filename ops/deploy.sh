@@ -275,6 +275,10 @@ soft bash "$SOURCE/ops/scene/install.sh"
 # plugins on 127.0.0.1:8797. Off until ops/forma/bootstrap.sh has built it.
 check_training
 soft bash "$SOURCE/ops/forma/install.sh"
+# Promptgraph for Grok (mag-promptgraph-mcp): the pinned Promptgraph files and
+# its MCP server on 127.0.0.1:18791, public as /promptgraph/mcp on the Funnel.
+check_training
+soft bash "$SOURCE/ops/promptgraph/install.sh"
 # Optional Idol worker (photo to 3D on the MI50).
 if [[ -x $MAG_IDOL_BASE/venv/bin/python && -d $MAG_IDOL_BASE/weights/idol ]]; then
   check_training

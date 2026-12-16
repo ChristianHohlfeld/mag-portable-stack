@@ -9,6 +9,7 @@
 map $http_upgrade $mag_git_upgrade { default upgrade; '' close; }
 limit_req_zone $binary_remote_addr zone=mag_git_login:10m rate=5r/m;
 limit_req_zone $binary_remote_addr zone=mag_git_api:10m rate=10r/s;
+limit_req_zone $binary_remote_addr zone=mag_promptgraph:10m rate=5r/s;
 server {
     listen 127.0.0.1:4443 ssl http2 proxy_protocol default_server;
     server_name _;
@@ -33,6 +34,23 @@ server {
         proxy_set_header X-Forwarded-For "";
         proxy_connect_timeout 2s;
         proxy_read_timeout 10s;
+        access_log off;
+    }
+    # Promptgraph's MCP server for Grok (ops/promptgraph): Grok needs a public
+    # HTTPS address. The server checks its key (Bearer or the last path part,
+    # which is why this location logs nothing) and refuses browser Origins.
+    location ^~ /promptgraph/mcp {
+        client_max_body_size 2m;
+        limit_req zone=mag_promptgraph burst=20 nodelay;
+        rewrite ^/promptgraph(/mcp.*)$ $1 break;
+        proxy_pass http://127.0.0.1:18791;
+        proxy_http_version 1.1;
+        proxy_set_header Host 127.0.0.1;
+        proxy_set_header X-Forwarded-For "";
+        proxy_set_header Connection "";
+        proxy_buffering off;
+        proxy_connect_timeout 2s;
+        proxy_read_timeout 120s;
         access_log off;
     }
     location = /user/login {

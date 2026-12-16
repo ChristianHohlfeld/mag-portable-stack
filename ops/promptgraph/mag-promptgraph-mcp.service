@@ -1,0 +1,41 @@
+[Unit]
+Description=MAG Promptgraph: MCP server over HTTP for Grok and other cloud AIs, 127.0.0.1:18791 (public as /promptgraph/mcp)
+After=network.target
+ConditionPathExists=/opt/mag-promptgraph/current/cli.js
+ConditionPathExists=/etc/mag-stack/promptgraph-mcp.env
+
+[Service]
+Type=simple
+# A user of its own that owns nothing else. Over HTTP Promptgraph refuses
+# files, out and llm: it reads and writes nothing on this host, holds the
+# runs in memory and returns the files in the answer.
+DynamicUser=yes
+WorkingDirectory=/opt/mag-promptgraph/current
+# PROMPTGRAPH_MCP_KEY (root 0600, made by ops/promptgraph/install.sh)
+EnvironmentFile=/etc/mag-stack/promptgraph-mcp.env
+ExecStart=/usr/bin/node /opt/mag-promptgraph/current/cli.js mcp --http 18791
+# Never the models' cores.
+CPUAccounting=yes
+AllowedCPUs=28-55
+Nice=10
+MemoryMax=512M
+TasksMax=64
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+# It answers on loopback and reaches nothing.
+IPAddressDeny=any
+IPAddressAllow=localhost
+UMask=0077
+TimeoutStopSec=10
+
+[Install]
+WantedBy=multi-user.target

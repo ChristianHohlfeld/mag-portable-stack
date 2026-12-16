@@ -139,6 +139,15 @@ they are audited like the room's. The model is named in the body (`lena`,
 turn reads its prompt again from the start. `apply-gitea-funnel.sh` installs
 it with the Gitea Funnel.
 
+Grok (Grokbot, grok.com Connectors) only reaches public HTTPS, so
+Promptgraph's MCP server is public on the Funnel name as `/promptgraph/mcp`
+(`ops/gitea-ci/public.nginx.in`, no access log because the key may be the
+last path part) and runs as `mag-promptgraph-mcp` on 127.0.0.1:18791
+(`ops/promptgraph`): a dynamic user, loopback only, no outbound network. It
+refuses requests without its key and requests from browsers (Origin), and
+over HTTP it reads and writes no files: runs live in memory, the files come
+back in the answer. It does not use the models.
+
 ## CPU, memory and the MI50
 
 The host has two NUMA nodes. Physical cores 0-27 belong to the models;

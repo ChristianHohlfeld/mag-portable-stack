@@ -8,6 +8,16 @@ hand, a minor version for new features, a patch for fixes.
 
 ## Unreleased
 
+- Promptgraph for Grok: `mag-promptgraph-mcp` runs Promptgraph's MCP server
+  over HTTP on 127.0.0.1:18791 (sandboxed, loopback only, CPUs 28-55), public
+  through the Gitea Funnel as `https://mag.tail3e02ae.ts.net/promptgraph/mcp`
+  so Grokbot and grok.com Connectors can use it. Its key is
+  `/etc/mag-stack/promptgraph-mcp.env` (made on first install, root 0600);
+  without it the server answers 401. Over HTTP Promptgraph touches no files on
+  the host and returns the files in the answer. The files come from
+  https://promptgraph.de and must match `ops/promptgraph/promptgraph.lock`
+  (`update-lock.sh` renews it). Installed by `ops/deploy.sh`; the location
+  goes live with `apply-gitea-funnel.sh`.
 - Ultron (Qwen 3.8 27B Q6 on the MI50): context 16384 -> 65536, room budget
   12000 -> 49152, so long room turns no longer exceed the context.
 - Agent loop: before every model call the room counts the whole prompt

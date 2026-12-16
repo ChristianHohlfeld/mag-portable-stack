@@ -1,0 +1,38 @@
+# The models for browser apps on the tailnet (Promptgraph):
+#   https://mag.tail3e02ae.ts.net:8447/v1
+# tailscaled serves :8447 as tailnet-only HTTPS (never funneled, see
+# merge-gitea-funnel.py TAILNET) and proxies to this loopback vhost. Port 443
+# is the public Gitea Funnel: the models must never appear there.
+# Only the OpenAI routes go on, to mag-audit-gateway, so every request lands in
+# the audit log like the room's. Other gateway routes (/slots, /audit, /props)
+# stay closed. A web page may call it only from the origins below (CORS).
+# Like the room: only the owner logins of access.json. tailscaled's serve
+# drops client-supplied Tailscale-User-* headers and names the tailnet user
+# itself; a tagged device has none. apply-gitea-funnel.sh renders the owners
+# into /etc/nginx/snippets/mag-llm-owners.inc (empty: nobody).
+# A request takes each model's only slot: a bot's next turn then reads its
+# prompt again from the start.
+map $http_origin $mag_llm_origin {
+    default "";
+    https://promptgraph.de https://promptgraph.de;
+    https://www.promptgraph.de https://www.promptgraph.de;
+    "~^http://(localhost|127\.0\.0\.1)(:[0-9]+)?$" $http_origin;
+}
+map $http_tailscale_user_login $mag_llm_owner {
+    default 0;
+    include /etc/nginx/snippets/mag-llm-owners.inc;
+}
+server {
+    listen 127.0.0.1:18790;
+    server_name _;
+    client_max_body_size 64m;
+    access_log /var/log/nginx/mag-llm.access.log;
+
+    # Origin is not a cache key here; still say that the answer depends on it.
+    add_header Vary Origin always;
+    add_header Access-Control-Allow-Origin $mag_llm_origin always;
+
+    location = /v1/models { include /etc/nginx/snippets/mag-llm-proxy.inc; }
+    location = /v1/chat/completions { include /etc/nginx/snippets/mag-llm-proxy.inc; }
+    location / { return 404; }
+}

@@ -571,7 +571,44 @@ esac
                 sys.stderr.write(err)
 
 
+def test_catalog():
+    """A catalog model is selectable for its slots: the slot stays the bot's,
+    the other bots and an install without a pick stay exactly as they were."""
+    repo_path = ROOT / "ops/models/models.json"
+    repo = json.loads(repo_path.read_text())
+    entry = repo["catalog"]["qwen4-35b-a3b"]
+    spec = entry["spec"]
+    assert entry["slots"] == ["qwen"]
+    for art in [spec["model"], spec["mmproj"], *entry["files"]]:
+        assert len(art["sha256"]) == 64 and art["size"] > 0 and art["url"].startswith("https://huggingface.co/")
+    # Placement belongs to the launchers, and the default stays the default.
+    assert not {"--device", "-ngl", "--n-gpu-layers", "--gpu-layers"} & set(spec["args"])
+    assert spec["model"]["path"] != repo["bots"]["qwen"]["model"].get("path")
+    installed = json.loads(json.dumps(repo))
+    del installed["catalog"]
+    installed["bots"]["qwen"]["threads"] = 6  # a host's own slot value
+
+    def run(pick):
+        p = subprocess.run(["jq", "-f", str(ROOT / "ops/models/catalog.jq"), "--slurpfile", "repo", str(repo_path),
+                            "--arg", "pick", pick], input=json.dumps(installed), capture_output=True, text=True)
+        return p.returncode, (json.loads(p.stdout) if p.returncode == 0 else p.stderr)
+
+    rc, out = run("")
+    assert rc == 0 and out["bots"] == installed["bots"] and out["catalog"] == repo["catalog"]
+    rc, out = run("qwen:qwen4-35b-a3b")
+    assert rc == 0
+    q = out["bots"]["qwen"]
+    for key in ("room_name", "gpu", "cpus", "port"):
+        assert q[key] == installed["bots"]["qwen"][key]
+    assert q["threads"] == 6 and q["model"] == spec["model"] and q["label"] == spec["label"]
+    assert "local_dir" not in q["model"] and "gpu_runtime_variant" not in q
+    assert out["bots"]["lena"] == installed["bots"]["lena"] and out["bots"]["noah"] == installed["bots"]["noah"]
+    for bad in ("noah:qwen4-35b-a3b", "qwen:nothing", "ghost:qwen4-35b-a3b", "qwen"):
+        assert run(bad)[0] != 0, bad
+
+
 if __name__ == "__main__":
+    test_catalog()
     test_unit_refresh()
     test_hip_build()
     test_mi50_mtp()

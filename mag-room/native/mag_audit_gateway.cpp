@@ -1,7 +1,7 @@
 // Native MAG audit gateway. One public loopback listener :8080.
 // Requests name a model; MAG_ROOM_MODEL_ID/PORTS select the single-slot
-// NUMA servers (Lena :8191, Noah :8192). Without that configuration it does
-// not start. Neither server is started, stopped, or restarted here.
+// model server (one: Gemma, id lena, :8191). Without that configuration it does
+// not start. The model server is never started, stopped or restarted here.
 #include "json.hpp"
 #include <arpa/inet.h>
 #include <fcntl.h>

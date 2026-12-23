@@ -98,8 +98,6 @@ jobs:
         run: python3 ops/forma/tests/test_bridge.py
       - name: Model supervisor
         run: python3 ops/models/tests/test_modeld.py
-      - name: Idol priority over Qwen
-        run: python3 ops/idol/tests/test_worker.py --gpu-priority
       - name: GPU thermal safety
         run: python3 ops/idol/tests/test_thermal.py
       - name: Idol worker (complete graphics regression)

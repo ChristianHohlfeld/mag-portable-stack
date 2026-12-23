@@ -47,7 +47,7 @@ const fixture = async (messages, mode = null, legacy = false) => {
       more: false
     };
     if (url.startsWith('/api/state')) return {
-      messages, bots: [{ id: 'lena', name: 'Lena' }, { id: 'noah', name: 'Noah' }],
+      messages, bots: [{ id: 'lena', name: 'Gemma' }],
       you: { role: 'owner', name: 'Chris' }, settings: {}, features: {}, more: false, seq: 1
     };
     throw Error('unexpected request ' + method + ' ' + url);
@@ -67,8 +67,8 @@ const row = (d,id) => d.querySelector('#list > .msg[data-id="' + id + '"]');
 const visible = (w,node) => !!node && !node.hidden && w.getComputedStyle(node).display !== 'none';
 (async () => {
   const human = message('000001', 'user', 'chris', { text: 'Bild bitte' });
-  const lena = message('000002', 'bot', 'lena', { text: 'Ich plane', parts: [{ k: 'text', text: 'Ich plane' }] });
-  const noah = message('000003', 'bot', 'noah', { text: 'Arbeitsschritt',
+  const plan = message('000002', 'bot', 'lena', { text: 'Ich plane', parts: [{ k: 'text', text: 'Ich plane' }] });
+  const work = message('000003', 'bot', 'lena', { text: 'Arbeitsschritt',
     parts: [{ k: 'text', text: 'Arbeitsschritt' }] });
   const queued = image('000004', 'queued');
   const running = image('000005', 'running');
@@ -85,20 +85,20 @@ const visible = (w,node) => !!node && !node.hidden && w.getComputedStyle(node).d
   });
   const uploaded = message('000010', 'user', 'chris', { attachments: [file('image','upload.png')] });
   const service = message('000011', 'service', 'idol', { text: 'Hinweis' });
-  const f = await fixture([human, lena, noah, queued, running, failed, video, scene, model, uploaded, service]);
+  const f = await fixture([human, plan, work, queued, running, failed, video, scene, model, uploaded, service]);
   const { d, w, S } = f; await wait();
   const button = d.querySelector('#media-filter');
   assert.equal(button.getAttribute('aria-label'), 'Nur Medien');
   assert.equal(button.getAttribute('aria-pressed'), 'false');
   assert.equal(d.querySelector('#viewbar'), null, 'no extra tab/navigation row');
-  assert(visible(w,row(d,lena.id)), 'bot text visible by default');
+  assert(visible(w,row(d,plan.id)), 'bot text visible by default');
   const player = row(d,video.id).querySelector('video');
   assert(player, 'generated video player mounted');
   button.click();
   assert.equal(d.querySelector('#app').classList.contains('media'), true);
   assert.equal(button.getAttribute('aria-pressed'), 'true');
   assert.equal(w.localStorage.getItem('mag-media-only'), '1');
-  for(const m of [human,lena,noah,uploaded,service])
+  for(const m of [human,plan,work,uploaded,service])
     assert(!visible(w,row(d,m.id)), 'non-generation hidden ' + m.id);
   for(const m of [queued,running,failed,video,scene,model])
     assert(visible(w,row(d,m.id)), 'all generation states visible ' + m.id);
@@ -118,12 +118,12 @@ const visible = (w,node) => !!node && !node.hidden && w.getComputedStyle(node).d
   assert(visible(w,row(d,'000013')), 'new running generation visible');
   assert.strictEqual(row(d,video.id).querySelector('video'), player);
   button.click();
-  assert(visible(w,row(d,lena.id)), 'bot texts return without refetch');
+  assert(visible(w,row(d,plan.id)), 'bot texts return without refetch');
   assert(visible(w,row(d,human.id)), 'human text returns without refetch');
   assert.strictEqual(row(d,video.id).querySelector('video'),player);
   f.dom.window.close();
 
-  const g = await fixture([human,lena], '1'); await wait();
+  const g = await fixture([human, plan], '1'); await wait();
   assert(g.d.querySelector('#app').classList.contains('media'),
     'filter restored after reload');
   assert.equal(g.d.querySelector('#empty').textContent,'Noch keine Medien vorhanden.');
@@ -138,7 +138,7 @@ const visible = (w,node) => !!node && !node.hidden && w.getComputedStyle(node).d
 
   // Reset while a previous media page is in flight: the latest first page
   // must win, and the previous response must not mutate cursor or messages.
-  const raced = await fixture([human, lena]); await wait();
+  const raced = await fixture([human, plan]); await wait();
   // The snapshot sync is asynchronous; don't click before the room is ready.
   assert(raced.S.ready, 'snapshot loaded before racing media requests');
   const pendingPages = [];
@@ -161,8 +161,8 @@ const visible = (w,node) => !!node && !node.hidden && w.getComputedStyle(node).d
   assert(visible(raced.w, row(raced.d,'000030')));
   raced.dom.window.close();
 
-  const legacy = await fixture([human,lena], '1', true); await wait();
-  assert(visible(legacy.w,row(legacy.d,lena.id)),
+  const legacy = await fixture([human, plan], '1', true); await wait();
+  assert(visible(legacy.w,row(legacy.d,plan.id)),
     'older DOM fixtures without the new button still render normally');
   legacy.dom.window.close();
   console.log('media filter: header toggle, queued/running/error/done jobs, SSE, persistence, player identity and legacy DOM OK');

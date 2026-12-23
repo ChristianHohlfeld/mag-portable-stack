@@ -15,8 +15,7 @@ w.eval(read('app/core.js'));
 const S=w.MAG.state;
 S.you={role:'owner',name:'Chris'};
 S.bots=[
-  {id:'lena',name:'Lena',enabled:true,busy:true,phase:'writing',model:{state:'ready'}},
-  {id:'noah',name:'Noah',enabled:true,busy:true,phase:'thinking',model:{state:'ready'}}
+  {id:'lena',name:'Gemma',enabled:true,busy:true,phase:'writing',model:{state:'ready'}}
 ];
 const calls=[];
 w.MAG.api=async (method,url,body)=>{calls.push({method,url,body});return {}};
@@ -36,26 +35,24 @@ const ptr=(node,type,pointerType='touch')=>{
   node.dispatchEvent(event);
 };
 (async()=>{
-  const lena=chip('lena'),noah=chip('noah');
-  assert(lena&&noah,'both chips should be mounted');
-  const dot=lena.querySelector('.tog');
+  const bot=chip('lena');
+  assert(bot,'the chip should be mounted');
+  assert.equal(chips.children.length,1,'one bot, one chip');
+  const dot=bot.querySelector('.tog');
   ptr(dot,'pointerdown');
-  S.bots[0].phase='idle';S.bots[0].busy=false;
-  S.bots[1].phase='tool';
+  S.bots[0].phase='tool';
   handlers.bots(); handlers.settings();
-  assert.strictEqual(chip('lena'),lena,'status must not replace Lena chip between down and click');
-  assert.strictEqual(chip('noah'),noah,'status must not replace Noah chip between down and click');
+  assert.strictEqual(chip('lena'),bot,'status must not replace the chip between down and click');
   dot.click();
   await Promise.resolve();
   assert.equal(calls.length,1);
   assert.equal(calls[0].url,'/api/bot/lena');
   assert.equal(calls[0].body.enabled,false);
-  assert.equal(calls.some(c=>c.url.includes('/noah')),false);
 
-  // Mismatched click target cannot turn the initial Lena press into a Noah Stop.
-  const currentLena=chip('lena'), currentNoah=chip('noah');
-  ptr(currentLena.querySelector('.tog'),'pointerdown');
-  currentNoah.querySelector('.chip-stop').click();
+  // A click that lands on another button cannot turn the press on the pause dot into a Stop.
+  const current=chip('lena');
+  ptr(current.querySelector('.tog'),'pointerdown');
+  current.querySelector('.chip-stop').click();
   assert.equal(calls.length,1,'switched target must not run an action');
   ptr(top,'pointerleave','mouse');
 
@@ -69,17 +66,18 @@ const ptr=(node,type,pointerType='touch')=>{
   ptr(top,'pointerleave','mouse');
   assert.notStrictEqual(chip('lena'),stable,'deferred repaint happens after hover');
   assert(chip('lena').classList.contains('paused'));
-  // Keyboard clicks (no pointerdown) continue to target their own bot.
-  chip('noah').querySelector('.tog').click();
+  // Keyboard clicks (no pointerdown) run their own action: the paused bot is brought back.
+  chip('lena').querySelector('.tog').click();
   await Promise.resolve();
-  assert.equal(calls[1].url,'/api/bot/noah');
-  assert.equal(calls[1].body.enabled,false);
-  // Stop remains scoped by bot id too.
+  assert.equal(calls[1].url,'/api/bot/lena');
+  assert.equal(calls[1].body.enabled,true);
+  // Stop names the bot.
+  S.bots[0].enabled=true;
   handlers.bots();
-  chip('noah').querySelector('.chip-stop').click();
+  chip('lena').querySelector('.chip-stop').click();
   await Promise.resolve();
   assert.equal(calls[2].url,'/api/stop');
-  assert.equal(calls[2].body.bot,'noah');
+  assert.equal(calls[2].body.bot,'lena');
   dom.window.close();
-  console.log('bot chips: frozen during pointer, exact bot identities, safe wrong target, hover and keyboard OK');
+  console.log('bot chip: frozen during pointer, safe wrong target, hover and keyboard OK');
 })().catch(e=>{console.error(e);process.exitCode=1});

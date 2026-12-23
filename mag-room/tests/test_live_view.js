@@ -114,7 +114,7 @@ async function boot(opts = {}) {
   window.fetches = fetches;
   window.MAG = {
     el: (tag, props, ...kids) => el(window, tag, props, ...kids),
-    bot: () => ({ name: 'Lena', vm: 'agent3' }),
+    bot: () => ({ name: 'Gemma', vm: 'agent3' }),
     api: async () => window.__state,
     fetch: async () => ({ ok: true, json: async () => ({ type: 'answer', sdp: 'v=0' }) }),
     icons: { full: '<svg></svg>', x: '<svg></svg>', dots: '', folder: '', file: '' },
@@ -391,8 +391,7 @@ async function chromePass() {
   const card = path.join(dir, 'card.html');
   fs.writeFileSync(header, `<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><style>${css}</style>
 <div id="app"><header id="top"><div id="chips" style="display:contents">
-<div class="chip busy" data-bot="lena"><button class="tog" type="button"><span class="dot"></span></button><button class="open" type="button"><span class="name">Lena</span><span class="state">denkt nach</span></button></div>
-<div class="chip busy" data-bot="noah"><button class="tog" type="button"><span class="dot"></span></button><button class="open" type="button"><span class="name">Noah</span><span class="state">arbeitet gerade</span></button></div>
+<div class="chip busy" data-bot="lena"><button class="tog" type="button"><span class="dot"></span></button><button class="open" type="button"><span class="name">Gemma</span><span class="state">denkt nach</span></button></div>
 </div><span class="spacer"></span>
 <button class="icon-btn" type="button"></button><button class="icon-btn" type="button"></button><button class="icon-btn" type="button"></button>
 </header></div>`);
@@ -428,7 +427,7 @@ window.MAG = {
     for (const kid of kids.flat()) if (kid != null && kid !== false) node.append(kid);
     return node;
   },
-  bot: () => ({ name: 'Lena', vm: 'agent3' }),
+  bot: () => ({ name: 'Gemma', vm: 'agent3' }),
   api: async () => state,
   fetch: async () => ({ ok: true, json: async () => ({ type: 'answer', sdp: 'v=0' }) }),
   icons: { full: '<svg></svg>', x: '<svg></svg>' }, assets: 't', bytes: String, menu() {}, toast() {},

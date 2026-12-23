@@ -18,7 +18,6 @@
   --accent-ink: #0c1230;
   --user: #2b2d34;
   --lena: #f49ac4;
-  --noah: #63d4bd;
   --idol: #f0c36b;
   --ok: #5fd0a0;
   --warn: #f0c36b;
@@ -36,7 +35,7 @@
 :root[data-theme="light"] {
   color-scheme: light;
   --bg: #ffffff; --surface: #f5f5f7; --surface-2: #ebebef; --line: #e2e2e8; --text: #1b1c1f; --muted: #666872;
-  --faint: #9a9ca6; --accent: #3554d1; --accent-ink: #ffffff; --user: #eff0f4; --lena: #c0347f; --noah: #0e7a67;
+  --faint: #9a9ca6; --accent: #3554d1; --accent-ink: #ffffff; --user: #eff0f4; --lena: #c0347f;
   --idol: #996300; --ok: #14875a; --warn: #996300; --bad: #c8302f; --code: #f6f6f8;
   --hl-comment: #6e7781; --hl-keyword: #cf222e; --hl-string: #0a6b3d; --hl-number: #0550ae;
   --hl-title: #7a3fd6; --hl-var: #953800; --hl-tag: #116329;
@@ -46,7 +45,7 @@
   :root:not([data-theme]) {
     color-scheme: light;
     --bg: #ffffff; --surface: #f5f5f7; --surface-2: #ebebef; --line: #e2e2e8; --text: #1b1c1f; --muted: #666872;
-    --faint: #9a9ca6; --accent: #3554d1; --accent-ink: #ffffff; --user: #eff0f4; --lena: #c0347f; --noah: #0e7a67;
+    --faint: #9a9ca6; --accent: #3554d1; --accent-ink: #ffffff; --user: #eff0f4; --lena: #c0347f;
     --idol: #996300; --ok: #14875a; --warn: #996300; --bad: #c8302f; --code: #f6f6f8;
     --hl-comment: #6e7781; --hl-keyword: #cf222e; --hl-string: #0a6b3d; --hl-number: #0550ae;
     --hl-title: #7a3fd6; --hl-var: #953800; --hl-tag: #116329;
@@ -129,7 +128,6 @@ svg { width: 20px; height: 20px; flex: none; fill: none; stroke: currentColor; s
 .chip .name { white-space: nowrap; font-weight: 650; }
 .chip .state { min-width: 0; color: var(--muted); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .chip[data-bot="lena"] .name { color: var(--lena); }
-.chip[data-bot="noah"] .name { color: var(--noah); }
 .chip.ready .dot { background: var(--ok); }
 .chip.busy .dot { background: var(--accent); animation: pulse 1.2s ease-in-out infinite; }
 .chip.wait .dot { background: var(--warn); }
@@ -221,7 +219,6 @@ svg { width: 20px; height: 20px; flex: none; fill: none; stroke: currentColor; s
 .msg .who { font-size: 13.5px; font-weight: 650; color: var(--text); }
 .msg .meta .time { font-size: 12px; color: var(--faint); font-variant-numeric: tabular-nums; }
 .msg[data-from="lena"] .who { color: var(--lena); }
-.msg[data-from="noah"] .who { color: var(--noah); }
 .msg[data-from="idol"] .who { color: var(--idol); }
 .msg.user .line { display: flex; flex-direction: column; align-items: flex-end; }
 .msg.user .col { display: flex; flex-direction: column; align-items: flex-end; min-width: 0; max-width: min(86%, 620px); }
@@ -603,30 +600,11 @@ audio, video { max-width: 100%; border-radius: 12px; }
 .seg button.on { background: var(--text); color: var(--bg); font-weight: 600; }
 .field .row { display: flex; align-items: flex-end; gap: 2px; }
 .field .icon-btn { border-radius: 50%; }
-/* The field and, behind it, a layer that repeats its text to paint the chips of mentions. */
-.inwrap { position: relative; flex: 1; min-width: 0; display: flex; }
-#input, #mirror { padding: 9px 4px; line-height: 1.4; font-size: 16px; /* no zoom on iOS */ }
 #input {
-  flex: 1; min-width: 0; resize: none; border: 0; background: transparent; outline: none; position: relative;
+  flex: 1; min-width: 0; resize: none; border: 0; background: transparent; outline: none;
+  padding: 9px 4px; line-height: 1.4; font-size: 16px; /* no zoom on iOS */
   overflow-y: auto; scrollbar-width: none; /* grows to seven lines, then scrolls without a bar */
 }
-#mirror { position: absolute; inset: 0; white-space: pre-wrap; overflow-wrap: break-word; color: transparent; overflow: hidden; pointer-events: none; user-select: none; }
-/* @mentions: a chip in the bot's colour, in the field and in the timeline */
-.at { --tone: var(--accent); border-radius: 6px; background: color-mix(in srgb, var(--tone) 20%, transparent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--tone) 20%, transparent); }
-.at[data-bot="lena"] { --tone: var(--lena); }
-.at[data-bot="noah"] { --tone: var(--noah); }
-.msg .at { margin-inline-end: 3px; color: var(--tone); font-weight: 600; white-space: nowrap; }
-.msg .at.all { color: inherit; }
-.field { position: relative; }
-.mention-list { position: absolute; left: 6px; bottom: calc(100% + 6px); z-index: 30; min-width: 220px; max-width: calc(100% - 12px); padding: 5px; border-radius: 14px; border: 1px solid var(--line); background: var(--surface); box-shadow: var(--shadow); }
-.mention-list button { display: flex; align-items: center; gap: 9px; width: 100%; padding: 9px 11px; border-radius: 10px; text-align: left; font-size: 15px; }
-.mention-list button.on, .mention-list button:hover { background: var(--surface-2); }
-.mention-list .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--faint); flex: none; }
-.mention-list button[data-bot="lena"] { --tone: var(--lena); }
-.mention-list button[data-bot="noah"] { --tone: var(--noah); }
-.mention-list button[data-bot] .dot { background: var(--tone, var(--accent)); }
-.mention-list button[data-bot] b { color: var(--tone, var(--text)); }
-.mention-list span:last-child { color: var(--muted); font-size: 13px; margin-left: auto; }
 #input::-webkit-scrollbar { display: none; }
 #input::placeholder { color: var(--faint); }
 #send { width: 36px; height: 36px; margin: 2px; border-radius: 50%; background: var(--text); color: var(--bg); display: grid; place-items: center; flex: none; transition: background .12s, transform .08s; }

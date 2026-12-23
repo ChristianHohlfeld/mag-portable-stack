@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // The owner's will line is part of the real timeline (messages.js), not a
-// copy of the markup. Two bot messages, mock orientation, then a headless
+// copy of the markup. Two messages of the bot, mock orientation, then a headless
 // screenshot of the opened paragraphs.
 'use strict';
 const assert = require('node:assert/strict');
@@ -15,31 +15,31 @@ const msgSrc = fs.readFileSync(path.join(root, 'web/app/messages.js'), 'utf8');
 const css = fs.readFileSync(path.join(root, 'web/app/app.css'), 'utf8');
 
 const narrators = {
-  'm-lena': {
-    narrator: 'Du bist Blake. Du bist nicht Chris und nicht Noah. Über dich gilt: „Blake-Erzähler sichtbar.“ Gerade verfolgst du: „Eine lokale Datei prüfen“.',
+  'm-file': {
+    narrator: 'Du bist Gemma. Du bist nicht Chris. Über dich gilt: „Datei-Erzähler sichtbar.“ Gerade verfolgst du: „Eine lokale Datei prüfen“.',
     objective: 'Eine lokale Datei prüfen',
   },
-  'm-noah': {
-    narrator: 'Du bist Noah. Du bist nicht Chris und nicht Blake. Über dich gilt: „Noah-Erzähler sichtbar.“ Gerade verfolgst du: „Eine Notiz schreiben“.',
+  'm-note': {
+    narrator: 'Du bist Gemma. Du bist nicht Chris. Über dich gilt: „Notiz-Erzähler sichtbar.“ Gerade verfolgst du: „Eine Notiz schreiben“.',
     objective: 'Eine Notiz schreiben',
   },
 };
 
-function message(id, from, step) {
+function message(id, step) {
   return {
-    id, role: 'bot', from, state: 'done', ts: 1,
+    id, role: 'bot', from: 'lena', state: 'done', ts: 1,
     parts: [
-      { k: 'text', text: from === 'lena' ? 'Ich prüfe die Datei.' : 'Ich schreibe die Notiz.' },
+      { k: 'text', text: id === 'm-file' ? 'Ich prüfe die Datei.' : 'Ich schreibe die Notiz.' },
       step,
     ],
   };
 }
 
-const lenaStep = {
+const fileStep = {
   k: 'step', tool: 'shell', state: 'ok', title: 'shell',
-  input: { command: 'echo blake-datei' }, output: 'blake-datei\n', t0: 1, t1: 2,
+  input: { command: 'echo gemma-datei' }, output: 'gemma-datei\n', t0: 1, t1: 2,
 };
-const noahStep = {
+const noteStep = {
   k: 'step', tool: 'write_file', state: 'error', title: 'Datei',
   input: { path: '/home/bot/notiz.txt' }, output: 'fehlgeschlagen', t0: 1, t1: 2,
 };
@@ -70,10 +70,10 @@ function boot(role) {
   window.document.dispatchEvent(new window.Event('DOMContentLoaded'));
   const snap = {
     messages: [
-      message('m-lena', 'lena', lenaStep),
-      message('m-noah', 'noah', noahStep),
+      message('m-file', fileStep),
+      message('m-note', noteStep),
     ],
-    bots: [{ id: 'lena', name: 'Blake' }, { id: 'noah', name: 'Noah' }],
+    bots: [{ id: 'lena', name: 'Gemma' }],
     settings: { show_self_orientation: false },
     you: { role, name: 'Chris' },
     features: {}, zone: 'bot.stardenburg.de', seq: 1, more: false, token: '', version: 'test', ui: '',
@@ -113,18 +113,18 @@ function lines(window) {
   const owner = boot('owner');
   await settle();
   const shown = lines(owner);
-  assert.equal(shown.length, 2, 'owner sees one will line per bot');
+  assert.equal(shown.length, 2, 'owner sees one will line per answer');
   const text = shown.map((d) => d.querySelector('summary').textContent);
-  assert.ok(text.some((t) => t.includes('Wille · Blake') && t.includes('Eine lokale Datei prüfen') && t.includes('shell') && t.includes('ok')), text.join(' | '));
-  assert.ok(text.some((t) => t.includes('Wille · Noah') && t.includes('Eine Notiz schreiben') && t.includes('Datei') && t.includes('fehlgeschlagen')), text.join(' | '));
+  assert.ok(text.some((t) => t.includes('Wille · Gemma') && t.includes('Eine lokale Datei prüfen') && t.includes('shell') && t.includes('ok')), text.join(' | '));
+  assert.ok(text.some((t) => t.includes('Wille · Gemma') && t.includes('Eine Notiz schreiben') && t.includes('Datei') && t.includes('fehlgeschlagen')), text.join(' | '));
   for (const d of shown) {
     assert.equal(d.hidden, false, 'the line is not hidden');
     assert.equal(d.open, false, 'the narrator starts folded');
     d.open = true;
   }
   const bodies = shown.map((d) => d.querySelector('.self-orientation-body').textContent);
-  assert.ok(bodies.some((t) => t.includes('Blake-Erzähler sichtbar.')), bodies.join('\n'));
-  assert.ok(bodies.some((t) => t.includes('Noah-Erzähler sichtbar.')), bodies.join('\n'));
+  assert.ok(bodies.some((t) => t.includes('Datei-Erzähler sichtbar.')), bodies.join('\n'));
+  assert.ok(bodies.some((t) => t.includes('Notiz-Erzähler sichtbar.')), bodies.join('\n'));
 
   const guest = boot('local');
   await settle();
@@ -134,8 +134,8 @@ function lines(window) {
   assert.equal(lines(owner).length, 0, 'the settings switch hides the will line');
   const hidden = owner.document.querySelector('#list').textContent;
   assert.ok(hidden.includes('Ich prüfe die Datei.'), 'the answer stays');
-  assert.ok(hidden.includes('echo blake-datei'), 'the step stays in the message');
-  assert.ok(!hidden.includes('Blake-Erzähler sichtbar.'), 'the narrator line is display only');
+  assert.ok(hidden.includes('echo gemma-datei'), 'the step stays in the message');
+  assert.ok(!hidden.includes('Datei-Erzähler sichtbar.'), 'the narrator line is display only');
   const offList = owner.document.querySelector('#list').outerHTML;
 
   await show(owner, true);
@@ -143,13 +143,13 @@ function lines(window) {
   assert.equal(again.length, 2, 'turning the switch on brings both lines back');
   for (const d of again) d.open = true;
   const back = again.map((d) => d.querySelector('.self-orientation-body').textContent);
-  assert.ok(back.some((t) => t.includes('Blake-Erzähler sichtbar.')), back.join('\n'));
-  assert.ok(back.some((t) => t.includes('Noah-Erzähler sichtbar.')), back.join('\n'));
+  assert.ok(back.some((t) => t.includes('Datei-Erzähler sichtbar.')), back.join('\n'));
+  assert.ok(back.some((t) => t.includes('Notiz-Erzähler sichtbar.')), back.join('\n'));
 
   if (process.env.MAG_SKIP_CHROME === '1') {
     owner.close();
     guest.close();
-    console.log('will line visible for Blake and Noah; chrome screenshot skipped');
+    console.log('will line visible for both answers; chrome screenshot skipped');
     process.exit(0);
   }
   const chrome = ['google-chrome', 'chromium', 'chromium-browser'].find((bin) => {
@@ -157,7 +157,7 @@ function lines(window) {
     return found.status === 0 && found.stdout.trim();
   });
   if (!chrome) {
-    console.log('will line visible for Blake and Noah; no chrome for a screenshot');
+    console.log('will line visible for both answers; no chrome for a screenshot');
     return;
   }
   for (const d of shown) d.open = true;
@@ -175,7 +175,7 @@ function lines(window) {
       throw new Error(name + ' screenshot failed: ' + (shot.stderr || shot.stdout));
     return png;
   };
-  const onPng = shoot('will-line-blake-noah', owner.document.querySelector('#list').outerHTML, 1100);
+  const onPng = shoot('will-line-on', owner.document.querySelector('#list').outerHTML, 1100);
   const offPng = shoot('will-line-off', offList, 700);
   owner.close();
   guest.close();

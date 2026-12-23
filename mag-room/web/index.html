@@ -21,8 +21,7 @@
 <script defer src="/app/viewer3d.js?v={{V}}"></script>
 <script defer src="/app/code_editor.js?v={{V}}"></script>
 <script defer src="/app/voiceover.js?v={{V}}"></script>
-  <script defer src="/app/messages.js?v={{V}}"></script>
-<script defer src="/app/mention.js?v={{V}}"></script>
+<script defer src="/app/messages.js?v={{V}}"></script>
 <script defer src="/app/composer.js?v={{V}}"></script>
 <script defer src="/app/dictate.js?v={{V}}"></script>
 <script defer src="/app/live.js?v={{V}}"></script>
@@ -38,7 +37,7 @@
     <span class="spacer"></span>
     <button id="media-filter" class="icon-btn" type="button" aria-label="Nur Medien" title="Nur Bilder, Videos und 3D-Generierungen anzeigen" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9" r="1.5"/><path d="m3.5 17 5.5-5 4 4 3-3 4.5 4"/></svg></button>
     <button id="files" class="icon-btn" aria-label="Dateien" title="Alle Dateien des Chats"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7.5A1.5 1.5 0 0 1 4.5 6h4.2l2 2.2h8.8A1.5 1.5 0 0 1 21 9.7v7.8a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z"/></svg></button>
-    <button id="clear" class="icon-btn" aria-label="Raum leeren" title="Raum und Bot-Kontext leeren" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/></svg></button>
+    <button id="clear" class="icon-btn" aria-label="Raum leeren" title="Raum und Kontext leeren" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/></svg></button>
     <button id="settings" class="icon-btn" aria-label="Einstellungen" title="Einstellungen"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg></button>
   </header>
   <div id="training" role="status" hidden><b>Trainingslauf aktiv</b> · KernEngine hat Vorrang. Dein Entwurf bleibt erhalten.</div>
@@ -54,7 +53,7 @@
         <div id="staged"></div>
         <div class="row">
           <button id="attach" class="icon-btn" aria-label="Anhängen"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
-          <div class="inwrap"><div id="mirror" aria-hidden="true"></div><textarea id="input" rows="1" placeholder="Nachricht" autocomplete="off" enterkeyhint="enter" aria-label="Nachricht"></textarea></div>
+          <textarea id="input" rows="1" placeholder="Nachricht" autocomplete="off" enterkeyhint="enter" aria-label="Nachricht"></textarea>
           <button id="mic" class="icon-btn" aria-label="Diktieren" title="Diktieren" aria-pressed="false" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button>
           <button id="send" aria-label="Senden" disabled></button>
         </div>

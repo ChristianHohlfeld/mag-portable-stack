@@ -28,7 +28,7 @@ if (document.readyState !== 'complete') document.dispatchEvent(new window.Event(
 const S = MAG.state, test = window.__testGoalTimeline;
 assert(test && typeof test.renderAll === 'function', 'timeline test hook not installed');
 S.you = { role: 'owner', name: 'Chris' };
-S.bots = [{ id: 'lena', name: 'Lena', goal: {id: 'g1', state: 'active', progress: 'running'} }];
+S.bots = [{ id: 'lena', name: 'Gemma', goal: {id: 'g1', state: 'active', progress: 'running'} }];
 MAG.liveView = (bot) => {
   const node = document.createElement('div');
   node.className = 'live'; node.dataset.bot = bot;

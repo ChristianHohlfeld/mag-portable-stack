@@ -10,7 +10,7 @@ assert(engine.includes('strip_self(t.held, name, names())'));
 assert(ui.includes('const botNames = (S.bots || [])'));
 assert(ui.includes('for (;;)'), 'all leading labels stripped in UI');
 assert(!ui.includes("lone PASS');"), 'no injected comment in regex replacement');
-assert(!tts.includes('(?:Lena|Noah)'), 'TTS must not hardcode roster');
+assert(!/Gemma|Lena/.test(tts), 'TTS must not hardcode the bot\'s name');
 const {spoken} = require('../web/app/tts-worker.js');
 for (const input of [
   '[Ada]: **Mira:** Zora: Hallo!',

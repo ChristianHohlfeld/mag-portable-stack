@@ -9,7 +9,7 @@ const root = path.join(__dirname, '..', 'web');
 const read = file => fs.readFileSync(path.join(root, file), 'utf8');
 const font = fs.readFileSync(path.join(root, 'static/InterVariable.woff2')).toString('base64');
 const css = read('app/app.css').replace('/static/InterVariable.woff2', 'data:font/woff2;base64,' + font);
-const bots = ['Blake', 'Noah', 'Qwen'];
+const bots = ['Gemma'];
 const fixture = read('index.html')
   .replace(/<link\b[^>]*>|<script\b[^>]*><\/script>/g, '')
   .replace('</head>', '<style>' + css + '</style></head>')
@@ -24,11 +24,11 @@ const fixture = read('index.html')
     };
     MAG.connect = () => {};
     MAG.state.you = { role: 'owner', name: 'Chris' };
-    MAG.state.bots = ${JSON.stringify(bots)}.map((name, index) => ({
-      id: ['lena', 'noah', 'qwen'][index], name, enabled: true,
-      busy: true, phase: ['preparing_tool', 'reading', 'writing'][index], model: { state: 'ready' }
+    MAG.state.bots = ${JSON.stringify(bots)}.map((name) => ({
+      id: 'lena', name, enabled: true,
+      busy: true, phase: 'preparing_tool', model: { state: 'ready' }
     }));
-    if (location.search) MAG.state.bots[2].name = 'Qwen'.repeat(20);
+    if (location.search) MAG.state.bots[0].name = 'Gemma'.repeat(20);
   </script><script>` + read('app/panels.js') + '</script><script>' + read('app/messages.js') + '</script></body>');
 
 function checkLayout({ width, longName, bots }) {
@@ -41,7 +41,7 @@ function checkLayout({ width, longName, bots }) {
   const row = doc.querySelector('#chips');
   const chips = [...row.querySelectorAll('.chip')];
   const actions = ['media-filter', 'files', 'clear', 'settings'].map(id => doc.getElementById(id));
-  check(chips.length === 3, 'all bot chips render');
+  check(chips.length === 1, 'the one bot chip renders');
   const reachable = node => {
     const rect = box(node);
     return rect.width > 0 && rect.left >= header.left && rect.right <= header.right &&
@@ -52,11 +52,10 @@ function checkLayout({ width, longName, bots }) {
     const open = chip.querySelector('.open');
     const stop = chip.querySelector('.chip-stop');
     const toggle = chip.querySelector('.tog');
-    check(name.textContent === (longName && index === 2 ? 'Qwen'.repeat(20) : bots[index]),
+    check(name.textContent === (longName ? 'Gemma'.repeat(20) : bots[index]),
       'full bot name is rendered');
     check(box(name).left >= box(open).left && box(name).right <= box(stop).left,
       name.textContent + ' fits between the status toggle and stop button');
-    if (index) check(box(chips[index - 1]).right <= box(chip).left, 'chips do not overlap');
     if (!longName) check([toggle, open, stop].every(reachable), 'all chip controls are in view');
   }
   check(actions.every(reachable), 'all four header actions are in view');
@@ -70,26 +69,26 @@ function checkLayout({ width, longName, bots }) {
     const dockHeight = box(dock).height;
     check(!chat.querySelector('#activity') && !dock.querySelector('#activity'), 'no progress block in the chat or dock');
     check(chips.every(chip => getComputedStyle(chip.querySelector('.dot')).animationName === 'pulse'),
-      'each working bot has a visible activity signal');
-    check(chips[0].querySelector('.open').getAttribute('aria-label') === 'Blake: bereitet Werkzeug vor',
+      'the working bot has a visible activity signal');
+    check(chips[0].querySelector('.open').getAttribute('aria-label') === (longName ? 'Gemma'.repeat(20) : 'Gemma') + ': bereitet Werkzeug vor',
       'the chip exposes the current phase to assistive technology');
     check(box(row).bottom <= box(actions[0]).top, 'actions have a separate row');
     if (longName) {
-      check(row.scrollWidth > row.clientWidth, 'long bot names can scroll');
+      check(row.scrollWidth > row.clientWidth, 'a long bot name can scroll');
       row.scrollLeft = row.scrollWidth;
-      check(reachable(chips[2].querySelector('.chip-stop')), 'last chip control is reachable after scrolling');
+      check(reachable(chips[0].querySelector('.chip-stop')), 'the chip\'s stop is reachable after scrolling');
       check(actions.every(reachable), 'scrolling chips keeps actions in view');
     } else {
-      check(row.scrollWidth === row.clientWidth, 'all three busy chips fit without scrolling');
+      check(row.scrollWidth === row.clientWidth, 'the busy chip fits without scrolling');
     }
     for (const bot of MAG.state.bots) {
       bot.phase = 'idle';
       bot.busy = false;
     }
     doc.dispatchEvent(new Event('fixture-bots'));
-    check(row.querySelectorAll('.chip.ready').length === 3, 'working chips return to ready');
+    check(row.querySelectorAll('.chip.ready').length === 1, 'the working chip returns to ready');
     check(box(chat).height === chatHeight && box(dock).height === dockHeight,
-      'active bots take no space from the conversation');
+      'the active bot takes no space from the conversation');
   } else {
     check(box(chips[0]).right <= box(actions[0]).left &&
       box(chips[0]).top < box(actions[0]).bottom && box(chips[0]).bottom > box(actions[0]).top,

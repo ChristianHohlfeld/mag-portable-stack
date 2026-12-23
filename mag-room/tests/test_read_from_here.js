@@ -19,12 +19,12 @@ function SpeechSynthesisUtterance(text) { this.text = text; }
 const fence = String.fromCharCode(96).repeat(3);
 const messages = [
   { id: '0001', role: 'user', from: 'chris', text: 'Chris beginnt.' },
-  { id: '0002', role: 'bot', from: 'lena', text: 'Lena antwortet.' },
-  { id: '0003', role: 'bot', from: 'noah', text: 'Noah übernimmt.' },
+  { id: '0002', role: 'bot', from: 'lena', text: 'Gemma antwortet.' },
+  { id: '0003', role: 'bot', from: 'lena', text: 'Gemma fährt fort.' },
   { id: '0004', role: 'bot', from: 'lena', text: fence + 'js\nconsole.log(1)\n' + fence },
   { id: '0005', role: 'service', from: 'idol', text: 'Ein Dienst.' },
   { id: '0006', role: 'user', from: 'chris', text: 'Chris beendet die Folge.' },
-  { id: '0007', role: 'bot', from: 'noah', state: 'streaming', text: 'Unfertig.' }
+  { id: '0007', role: 'bot', from: 'lena', state: 'streaming', text: 'Unfertig.' }
 ];
 const state = { messages: new Map(messages.slice().reverse().map(m => [m.id, m])), bots: [] };
 const listeners = {};
@@ -65,10 +65,10 @@ assert(speak.startFrom && speak.readingFrom, 'read-from-here controller exposed'
 assert.equal(speak.startFrom('0002', 1.5), true);
 assert.equal(speak.readingFrom(), true);
 assert.equal(read.length, 1);
-assert.equal(read[0].text, 'Lena antwortet.');
+assert.equal(read[0].text, 'Gemma antwortet.');
 assert.equal(read[0].rate, 1.5);
 read[0].onend();
-assert.equal(read[1].text, 'Noah übernimmt.', 'correct order despite reversed Map insertion');
+assert.equal(read[1].text, 'Gemma fährt fort.', 'correct order despite reversed Map insertion');
 assert.equal(read[1].rate, 1.5);
 read[1].onend();
 assert.equal(read[2].text, 'Chris beendet die Folge.', 'code-only and service are skipped');
@@ -83,16 +83,16 @@ assert.equal(read[3].text, 'Unfertig.', 'the finished stream is then spoken');
 read[3].onend();
 assert.equal(speak.readingFrom(), true, 'the chain waits for whatever arrives next');
 assert.equal(speak.busy(), true);
-const later = { id: '0008', role: 'bot', from: 'lena', text: 'Lena macht weiter.' };
+const later = { id: '0008', role: 'bot', from: 'lena', text: 'Gemma macht weiter.' };
 state.messages.set(later.id, later);
 listeners.message.forEach((fn) => fn(later));
-assert.equal(read[4].text, 'Lena macht weiter.', 'a message that arrives later is spoken');
+assert.equal(read[4].text, 'Gemma macht weiter.', 'a message that arrives later is spoken');
 assert.equal(read[4].rate, 1.5);
 speak.stop();
 assert.equal(speak.readingFrom(), false);
 
 assert.equal(speak.startFrom('0003', 1.25), true);
-assert.equal(read[5].text, 'Noah übernimmt.');
+assert.equal(read[5].text, 'Gemma fährt fort.');
 assert.equal(read[5].rate, 1.25);
 read[5].onend();
 assert.equal(read[6].text, 'Chris beendet die Folge.');
@@ -115,14 +115,14 @@ assert.equal(speak.startFrom('0002', 1.75), true);
 assert.equal(read[9].rate, 1.75);
 window.MAG.speak(messages[2]);
 assert.equal(speak.readingFrom(), true, 'a normal Vorlesen is the same open chain');
-assert.equal(read[10].text, 'Noah übernimmt.');
+assert.equal(read[10].text, 'Gemma fährt fort.');
 read[10].onend();
 assert.equal(read[11].text, 'Chris beendet die Folge.', 'Vorlesen continues into the following messages');
 speak.stop();
 
 assert.equal(speak.startFrom('0002', 1), true);
 read[12].onerror();
-assert.equal(read[13].text, 'Noah übernimmt.', 'voice error skips a message without stranding queue');
+assert.equal(read[13].text, 'Gemma fährt fort.', 'voice error skips a message without stranding queue');
 read[13].onend();
 assert.equal(read[14].text, 'Chris beendet die Folge.');
 speak.stop();

@@ -101,12 +101,6 @@ install -o root -g root -m 0755 /opt/mag-stack/current/ops/idol/gpu-clock.sh /us
 install -o root -g root -m 0644 /opt/mag-stack/current/ops/idol/99-mag-mi50-clock.rules /etc/udev/rules.d/99-mag-mi50-clock.rules
 udevadm control --reload-rules || true
 /usr/local/lib/mag-idol/gpu-clock.sh prepare || true
-# Retire the old Lena GPU lease and the MIOpen cache drop-in.
-rm -f /usr/local/lib/mag-idol/gpu-lease.sh /etc/sudoers.d/mag-idol
-if grep -q '^Environment=MIOPEN_USER_DB_PATH=' /opt/mag-stack/current/ops/idol/mag-idol.service; then
-  rm -f /etc/systemd/system/mag-idol.service.d/miopen.conf
-  rmdir /etc/systemd/system/mag-idol.service.d 2>/dev/null || :
-fi
 mag_render /opt/mag-stack/current/ops/idol/mag-idol.service > /etc/systemd/system/mag-idol.service.next
 chmod 0644 /etc/systemd/system/mag-idol.service.next
 mv -f /etc/systemd/system/mag-idol.service.next /etc/systemd/system/mag-idol.service

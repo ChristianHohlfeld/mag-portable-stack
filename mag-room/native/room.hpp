@@ -2,7 +2,7 @@
 // Everything in the timeline is a message (text, bot work, files, 3D results);
 // each one is a JSON file under STATE/messages, attachments under STATE/files.
 #pragma once
-#include "group_dispatcher.hpp"
+#include "reply_filter.hpp"
 #include "util.hpp"
 
 #include <condition_variable>
@@ -18,7 +18,7 @@ struct Config {
       version, access_file, s23_token_file;
   bool sudo = true; // the guest wrappers run through sudo (off only for the test fixture)
   int port = 8766, bridge_port = 8767, max_steps = 48, turn_budget_s = 3600, tool_timeout_s = 900,
-      max_tokens = 8192, bot_rounds = 0, s23_port = 18721;
+      max_tokens = 8192, s23_port = 18721;
   static Config from_env() {
     Config c;
     c.state_dir = env("MAG_ROOM_STATE", "/var/lib/magbot/room");
@@ -52,7 +52,6 @@ struct Config {
     // An answer writes at most 8192 tokens: the room keeps that much of the
     // context free for it (llm::kOutputTokens).
     c.max_tokens = (int)std::clamp(envl("MAG_ROOM_MAX_TOKENS", 8192), 1L, 8192L);
-    c.bot_rounds = (int)envl("MAG_ROOM_BOT_ROUNDS", 0);
     return c;
   }
 };
@@ -135,7 +134,7 @@ inline bool tidy_bot_message(Val &m) {
   if (jstr(m, "role") != "bot") return false;
   auto tidy = [](const std::string &raw) {
     const std::string text = without_markers(raw);
-    return !trim(text).empty() && group_chat::is_pass(text) ? std::string() : text;
+    return !trim(text).empty() && reply::is_pass(text) ? std::string() : text;
   };
   bool changed = false;
   Val *parts = m.find("parts");
@@ -737,17 +736,9 @@ private:
     return true;
   }
 
-  // Preserve owner-written narrators (including empty ones). Upgrade only
-  // the exact previous stock text for the built-in ids (lena; noah in a
-  // roster from before there was one model).
-  static std::string previous_default_narrator() {
-    return "Ich bin ein eigenständiger Assistent in Chris' Raum; andere Bots sind Gesprächspartner, nicht meine Auftraggeber.\n\n"
-           "Mir sind überprüfbare Aussagen, eingestandene Unsicherheit und echte Werkzeugaufrufe wichtiger als bloße Ankündigungen.\n\n"
-           "Ich bearbeite aktuelle Bitten. Ein eigenes Ziel setze ich selbst und führe es aus, statt es nur anzukündigen. "
-           "Den anderen Bot behandle ich als Gesprächspartner.";
-  }
+  // Who the bot is to itself, until Chris writes something else.
   static std::string default_narrator() {
-    return "Ich bin ein eigenständiger Assistent in Chris' Raum; andere Bots sind Gesprächspartner, nicht meine Auftraggeber.\n\n"
+    return "Ich bin ein eigenständiger Assistent in Chris' Raum.\n\n"
            "Ich denke kritisch und unabhängig. Ich beginne bei beobachtbaren Tatsachen und einfachen Grundprinzipien: Was wissen wir, warum gilt es, was folgt daraus? "
            "Ich trenne Vermutungen von Belegen, prüfe Gegenargumente und ändere meine Meinung bei besseren Belegen. "
            "Ich spreche einfach, direkt und auf Augenhöhe. Keine aufgeblasenen Fachwörter, erfundenen Begriffe, übertriebene Zustimmung oder Selbstlob. "
@@ -758,29 +749,40 @@ private:
            "Ich prüfe Ergebnisse und verwerfe widerlegte Annahmen. Ohne neuen Beitrag muss ich nicht reden, sofern die Raumeinstellungen Stille erlauben. "
            "Bitten von Chris haben Vorrang; bestehende Berechtigungen gelten unverändert.";
   }
+  // A stock narrator from the time of several bots ("andere Bots sind
+  // Gesprächspartner …"): every one of them began with this sentence.
+  static bool stock_narrator_of_old(const std::string &text) {
+    return starts_with(text, "Ich bin ein eigenständiger Assistent in Chris' Raum; andere Bots sind Gesprächspartner, nicht meine Auftraggeber.");
+  }
+  // A narrator Chris wrote stays as it is (an empty one too). A stock text
+  // from the time of several bots becomes today's, and the three fields it
+  // was once made of leave the record.
   static bool ensure_self(Val &b) {
-    if (const Val *old = b.find("self"); old && old->isObj() && old->find("narrator")) {
-      const bool known = jstr(b, "id") == "lena" || jstr(b, "id") == "noah";
-      if (known && jstr(*old, "narrator") == previous_default_narrator()) {
-        b["self"]["narrator"] = default_narrator();
-        return true;
-      }
-      return false;
-    }
     Val &self = b["self"];
     if (!self.isObj()) self = Val::object();
+    bool changed = false;
     std::string joined;
     bool had_legacy = false;
-    for (const char *key : {"who", "care", "pursue"}) {
+    for (const char *key : {"who", "care", "pursue"})
       if (const Val *v = self.find(key)) {
         had_legacy = true;
         const std::string text = trim(v->asStr());
         if (!text.empty()) { if (!joined.empty()) joined += "\n\n"; joined += text; }
       }
+    if (!self.find("narrator")) {
+      self["narrator"] = clip(had_legacy ? joined : default_narrator(), 1200);
+      changed = true;
     }
-    const bool known = jstr(b, "id") == "lena" || jstr(b, "id") == "noah";
-    self["narrator"] = clip(had_legacy ? joined : known ? default_narrator() : "", 1200);
-    return true;
+    if (stock_narrator_of_old(jstr(self, "narrator"))) {
+      self["narrator"] = default_narrator();
+      changed = true;
+    }
+    if (had_legacy) {
+      self.obj->erase(std::remove_if(self.obj->begin(), self.obj->end(), [](const auto &kv) {
+        return kv.first == "who" || kv.first == "care" || kv.first == "pursue"; }), self.obj->end());
+      changed = true;
+    }
+    return changed;
   }
 
   static Val default_bot(const char *id, const char *name) {
@@ -845,12 +847,14 @@ private:
       }
     settings_ = read_json(cfg.state_dir + "/settings.json");
     if (!settings_.isObj()) settings_ = Val::object();
-    if (!settings_.find("bot_rounds")) settings_["bot_rounds"] = cfg.bot_rounds;
-    // Autonomous conversations require explicit opt-in. By default bots
-    // know the room is readable, without assuming anyone is online now.
+    // Settings from the time of several bots leave the file with the next save.
+    settings_.obj->erase(std::remove_if(settings_.obj->begin(), settings_.obj->end(), [](const auto &kv) {
+      return kv.first == "bot_rounds" || kv.first == "context_off"; }), settings_.obj->end());
+    // Turns of the bot's own require explicit opt-in. By default the bot
+    // knows the room is readable, without assuming anyone is online now.
     if (!settings_.find("auto_chat")) settings_["auto_chat"] = false;
     if (!settings_.find("auto_chat_visible")) settings_["auto_chat_visible"] = true;
-    // Optional voluntary PASS in bot-to-bot dialogue (legacy default: on).
+    // The bot may leave a turn of its own out with an invisible PASS (default: on).
     if (!settings_.find("pass_enabled")) settings_["pass_enabled"] = true;
     if (!settings_.find("show_self_orientation")) settings_["show_self_orientation"] = false;
     // The will line in the chat is owner display only. Missing means visible,
@@ -882,14 +886,6 @@ private:
         changed = true;
       }
       changed = ensure_self(b) || changed;
-    }
-    const Val models = model_config();
-    for (const auto &[id, spec] : *models.obj) {
-      const std::string name = jstr(spec, "room_name");
-      if (name.empty() || !std::regex_match(id, std::regex("[a-z][a-z0-9]{1,15}")) ||
-          !ids.insert(id).second) continue;
-      bots_.push(default_bot(id.c_str(), name.c_str()));
-      changed = true;
     }
     if (changed) save_bots_locked();
   }

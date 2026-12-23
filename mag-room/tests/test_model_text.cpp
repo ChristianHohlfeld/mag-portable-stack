@@ -163,13 +163,11 @@ int main() {
   }
   // Status questions are not a new task; a shop request and a correction are.
   {
-    std::vector<std::pair<std::string, std::string>> bots = {{"lena", "Lena"}, {"noah", "Noah"}};
-    CHECK(goal::classify("Done?", bots).kind == goal::Kind::Status);
-    CHECK(goal::classify("Und?", bots).kind == goal::Kind::Status);
-    CHECK(goal::classify("Hallo", bots).kind == goal::Kind::Status);
-    CHECK(goal::classify("@Lena Nenne fuer mich zwei Schrumpfschlauch transparent auf Amazon.de 18650", bots).kind == goal::Kind::Task);
-    CHECK(goal::classify("Nicht 2 Stueck sondern 2s", bots).kind == goal::Kind::Correction);
-    CHECK(goal::classify("Noah du nicht", bots).hush.size() == 1 && goal::classify("Noah du nicht", bots).hush[0] == "noah");
+    CHECK(goal::classify("Done?") == goal::Kind::Status);
+    CHECK(goal::classify("Und?") == goal::Kind::Status);
+    CHECK(goal::classify("Hallo") == goal::Kind::Status);
+    CHECK(goal::classify("Nenne fuer mich zwei Schrumpfschlauch transparent auf Amazon.de 18650") == goal::Kind::Task);
+    CHECK(goal::classify("Nicht 2 Stueck sondern 2s") == goal::Kind::Correction);
     CHECK(goal::needs_items("Schrumpfschlauch auf Amazon.de"));
   }
   // Compact keeps the goal, the correction and the latest page, and drops an older page dump.
@@ -258,7 +256,7 @@ int main() {
     CHECK(active_prompt_limit(17412, 65536, false) == 24576);
     CHECK(active_prompt_limit(17412, 0, true) == 17412);
     CHECK(active_prompt_limit(17412, 16384, false) == 8192);
-    CHECK(context_budget(49152, 65536) == 49152);           // Ultron: room_ctx 49152, ctx 65536
+    CHECK(context_budget(49152, 65536) == 49152);           // room_ctx 49152, ctx 65536
     CHECK(context_budget(60000, 65536) == 65536 - 16384);   // never into the answer and the reserve
     CHECK(context_budget(16000, 16384) == 8192);             // a small server keeps half for the prompt
     CHECK(context_budget(16000, 0) == 16000);                // ctx unknown: the room's limit

@@ -42,10 +42,10 @@ jobs:
         run: |
           source ops/build-targets.sh
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
-          cmake --build build -j "$(nproc)" --target "${MAG_BUILD_TARGETS[@]}" mag-stt test-group-dispatcher test-model-text s23ctl
+          cmake --build build -j "$(nproc)" --target "${MAG_BUILD_TARGETS[@]}" mag-stt test-reply-filter test-model-text s23ctl
       - name: Native unit tests
         run: |
-          ./build/test-group-dispatcher
+          ./build/test-reply-filter
           ./build/test-model-text
       # The default gate exercises real room requests, not just source assertions.
       # Full regression remains available on demand; no test results are cached.

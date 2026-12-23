@@ -1,32 +1,16 @@
 #pragma once
-// Group-chat dispatcher for the MAG room (replaces proactive rounds).
-// Pure, CPU-free helpers shared with tests/test_group_dispatcher.cpp.
-//
-// Turn-taking follows the usual multi-agent group-chat pattern:
-//  - explicit addressing wins (AutoGen GroupChat "speaker selection": a
-//    mentioned agent is the next speaker; "auto"/"round_robin" otherwise),
-//  - with no addressee every active bot answers the human message for real,
-//  - bot replies trigger further replies, particularly direct @mentions;
-//    conversations run server-side without browser/SSE;
-//  - optional PASS lets bots decline a round; with PASS disabled engine.hpp
-//    validates a substantive reply or retries once, never executing an
-//    unattended tool;
-//  - when all bots voluntarily PASS with the option on, the current exchange
-//    rests; the room may start a new autonomous exchange after its interval;
-//  - optional bot follow-up budget MAG_ROOM_BOT_ROUNDS (0 = unlimited,
-//    no hidden fuse; autonomous opener does not use up a follow-up),
-//  - a new human message or Stop pre-empts every pending follow-up.
+// What must not reach the chat from a model's answer: the bare token PASS
+// (the bot's invisible way to leave a turn of its own out), meta lines a
+// model writes instead of it, an answer that is only a name, and the
+// speaker head of the prompt copied into the answer.
+// Pure, CPU-free helpers shared with tests/test_reply_filter.cpp.
 #include <algorithm>
 #include <cctype>
 #include <string>
 #include <utility>
 #include <vector>
 
-namespace group_chat {
-
-struct Bot {
-  std::string id, name;
-};
+namespace reply {
 
 inline std::string lower(std::string s) {
   for (char &c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
@@ -34,130 +18,7 @@ inline std::string lower(std::string s) {
 }
 inline bool word_char(unsigned char c) { return std::isalnum(c) || c == '_' || c >= 0x80; }
 
-// Whole-word (or whole-name) occurrence of `needle` in lower-cased `hay`.
-inline bool has_word(const std::string &hay, const std::string &needle) {
-  if (needle.empty()) return false;
-  for (size_t p = hay.find(needle); p != std::string::npos; p = hay.find(needle, p + 1)) {
-    const size_t e = p + needle.size();
-    const bool left = p == 0 || !word_char((unsigned char)hay[p - 1]) ||
-                      (hay[p - 1] == '@');
-    const bool right = e >= hay.size() || !word_char((unsigned char)hay[e]);
-    if (left && right) return true;
-  }
-  return false;
-}
-
-// "beide", "ihr", "euch" and "@alle" address everybody anywhere; a bare
-// "alle"/"allen" only at the start or after a greeting ("Hi alle"), so
-// "lösch alle Dateien" stays an ordinary sentence.
-inline bool addresses_all(const std::string &text) {
-  const std::string t = lower(text);
-  for (const char *w : {"beide", "beiden", "ihr", "euch", "@alle", "@all", "@beide"})
-    if (has_word(t, w)) return true;
-  const auto a = t.find_first_not_of(" \r\n\t");
-  if (a == std::string::npos) return false;
-  std::string rest = t.substr(a);
-  for (const char *g : {"hi ", "hallo ", "hey ", "moin ", "servus ", "guten morgen "})
-    if (rest.rfind(g, 0) == 0) { rest = rest.substr(std::string(g).size()); break; }
-  const auto b = rest.find_first_not_of(" ,");
-  if (b == std::string::npos) return false;
-  rest = rest.substr(b);
-  for (const char *w : {"alle", "allen", "zusammen", "leute"})
-    if (rest.rfind(w, 0) == 0 &&
-        (rest.size() == std::string(w).size() || !word_char((unsigned char)rest[std::string(w).size()])))
-      return true;
-  return false;
-}
-
-// Names a bot can be called by: full name and its first token
-// ("Lena-Mini" -> "lena-mini", "lena"). Tokens < 3 chars
-// are ignored so "Q" or "ai" never match ordinary prose.
-inline std::vector<std::string> aliases(const Bot &b) {
-  std::vector<std::string> out;
-  const std::string n = lower(b.name);
-  if (!n.empty()) out.push_back(n);
-  size_t e = 0;
-  while (e < n.size() && word_char((unsigned char)n[e])) ++e;
-  if (e >= 3 && e < n.size()) out.push_back(n.substr(0, e));
-  return out;
-}
-
-// `needle` occurs as a word in `t` outside every longer bot name that
-// contains it ("lena" inside "lena-mini" does not count).
-inline bool occurs_outside(std::string t, const std::string &needle,
-                           const std::vector<Bot> &roster) {
-  for (const auto &o : roster) {
-    const std::string on = lower(o.name);
-    if (on.size() <= needle.size() || on.find(needle) == std::string::npos) continue;
-    for (size_t p = t.find(on); p != std::string::npos; p = t.find(on, p + 1))
-      t.replace(p, on.size(), std::string(on.size(), ' '));
-  }
-  return has_word(t, needle);
-}
-
-// Bots addressed in the text, roster order. All bots on "beide"/"ihr".
-// Full names always count; a short alias only when no other bot shares it.
-inline std::vector<std::string> addressed(const std::string &text,
-                                          const std::vector<Bot> &roster) {
-  std::vector<std::string> out;
-  if (roster.empty()) return out;
-  if (addresses_all(text)) {
-    for (const auto &b : roster) out.push_back(b.id);
-    return out;
-  }
-  const std::string t = lower(text);
-  for (const auto &b : roster) {
-    const auto al = aliases(b);
-    bool hit = !al.empty() && occurs_outside(t, al[0], roster);
-    for (size_t i = 1; !hit && i < al.size(); ++i) {
-      bool shared = false;
-      for (const auto &o : roster)
-        if (o.id != b.id)
-          for (const auto &x : aliases(o))
-            if (x == al[i]) shared = true;
-      if (!shared && occurs_outside(t, al[i], roster)) hit = true;
-    }
-    if (hit) out.push_back(b.id);
-  }
-  return out;
-}
-
-// Explicit mentions: "@Lena", "@noah", an earlier name or the id of a bot,
-// and "@alle"/"@beide" for everybody. Unlike a name in a sentence, a mention
-// decides who is asked: only the mentioned bots answer. `names` are all names
-// a bot answers to, lower-case. `everyone` reports an "@alle".
-struct Named {
-  std::string id;
-  std::vector<std::string> names;
-};
-inline std::vector<std::string> mentioned(const std::string &text, const std::vector<Named> &roster, bool *everyone = nullptr) {
-  const std::string t = lower(text);
-  std::vector<bool> hit(roster.size(), false);
-  bool all = false;
-  for (size_t at = t.find('@'); at != std::string::npos; at = t.find('@', at + 1)) {
-    if (at > 0 && word_char((unsigned char)t[at - 1])) continue; // part of an address, not a mention
-    const auto is = [&](const std::string &name) {
-      const size_t end = at + 1 + name.size();
-      if (name.empty() || t.compare(at + 1, name.size(), name) != 0) return false;
-      if (end >= t.size()) return true;
-      const unsigned char next = (unsigned char)t[end];
-      // "@max" is not "@max-2" and not "@maxi".
-      return !word_char(next) && !(next == '-' && end + 1 < t.size() && std::isalnum((unsigned char)t[end + 1]));
-    };
-    for (const char *word : {"alle", "all", "beide", "everyone"})
-      if (is(word)) all = true;
-    for (size_t i = 0; i < roster.size(); ++i)
-      for (const auto &name : roster[i].names)
-        if (is(name)) hit[i] = true;
-  }
-  if (everyone) *everyone = all;
-  std::vector<std::string> out;
-  for (size_t i = 0; i < roster.size(); ++i)
-    if (all || hit[i]) out.push_back(roster[i].id);
-  return out;
-}
-
-// Should-I-respond gate: the follow-up answer is the bare token PASS.
+// The bot leaves a turn of its own out: the answer is the bare token PASS.
 // Strip wrapping brackets/markup/punctuation: "[PASS]", "(pass)", "<PASS>".
 inline std::string bare_token(const std::string &s) {
   static const char *junk = " \r\n\t*_`\"'.!?:;,@[](){}<>-";
@@ -177,8 +38,8 @@ inline std::string norm_reply(const std::string &text) {
   return out;
 }
 // Meta lines a model writes instead of PASS. Never chat content: live
-// 2026-11-06/07 Lena chipped in with "Kein Content" (posted), and the
-// three copies in her own wire made her repeat it; Noah answered with a bare
+// 2026-11-06/07 a bot chipped in with "Kein Content" (posted), and the three
+// copies in its own wire made it repeat that; another answered with a bare
 // room control marker "[[MAG:ENDE]]" (words "mag ende").
 inline const std::vector<std::string> &silent_markers() {
   // Only phrases no human answer consists of ("Keine Antwort." can be one).
@@ -205,7 +66,7 @@ inline bool is_pass(const std::string &text) {
   return core == "pass" || core == "(pass)" || core == "[pass]";
 }
 
-// A reply that is only a participant name ("Noah", "[Noah]", "**Lena:**"):
+// A reply that is only a participant name ("Gemma", "[Gemma]", "**Chris:**"):
 // the model echoed a transcript label and stopped. Never real content.
 inline bool name_only(const std::string &text, const std::vector<std::string> &names) {
   std::string core;
@@ -286,8 +147,8 @@ inline bool maybe_speaker_tag(const std::string &partial) {
   return false;
 }
 
-// While streaming: could this still end up as a bare name ("No", "[Noah",
-// "Noah (gpt-o")? Then hold the bubble; it may turn out to be silent.
+// While streaming: could this still end up as a bare name ("Ge", "[Gemma",
+// "Gemma (gpt-o")? Then hold the bubble; it may turn out to be silent.
 inline bool maybe_name_only(const std::string &partial, const std::vector<std::string> &names) {
   const std::string c = lower(bare_token(partial));
   if (c.empty()) return true;
@@ -315,10 +176,6 @@ inline bool leading_pass(const std::string &text) {
   if (nl == std::string::npos) return false;
   return is_pass(text.substr(a, nl - a));
 }
-// Consecutive PASSes: rest once every bot passed in a row.
-inline bool conversation_rests(int passes_in_row, size_t roster_size) {
-  return roster_size < 2 || passes_in_row >= (int)roster_size;
-}
 // While streaming: could this still turn into PASS? Then do not reveal yet.
 inline bool maybe_pass(const std::string &partial) {
   if (leading_pass(partial)) return true; // "PASS\n..." is never shown
@@ -342,4 +199,4 @@ inline bool maybe_pass(const std::string &partial) {
          (t.size() == 4 || !word_char((unsigned char)t[4]));
 }
 
-} // namespace group_chat
+} // namespace reply

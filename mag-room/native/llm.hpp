@@ -391,116 +391,11 @@ inline std::string error_text(const http::ClientResult &r) {
   return "HTTP " + std::to_string(r.status);
 }
 
-inline Val model_status(const Backend &be) {
-  const Val status = read_json(env("MAG_MODELS_STATUS", "/run/mag-models/status.json"));
-  const Val *bots = status.find("bots");
-  const Val *entry = bots && bots->isObj() ? bots->find(be.bot) : nullptr;
-  return entry && entry->isObj() ? *entry : Val();
-}
-
-// Mistral Small 4's Jinja chat template requires alternating user/assistant
-// messages (tool calls/results are the exception). The MAG room deliberately
-// has an append-only wire log with extra local user cues, so adapt the outgoing
-// request only. Never rewrite persisted chat history or change other models.
-inline bool is_mistral_small4(const Val &entry) {
-  const std::string file = lower(jstr(entry, "file"));
-  const std::string label = lower(jstr(entry, "label"));
-  return file.find("mistral-small-4") != std::string::npos ||
-         label.find("mistral small 4") != std::string::npos ||
-         label.find("mistral-small-4") != std::string::npos;
-}
-
-inline Val mistral_content_parts(const Val &content) {
-  if (content.isArr()) return content;
-  Val parts = Val::array(), item = Val::object();
-  item["type"] = "text";
-  item["text"] = content.type == Val::STR ? content.asStr() : mj::dump(content);
-  parts.push(item);
-  return parts;
-}
-
-inline void mistral_append_user_content(Val &first, const Val &next) {
-  Val &dst = first["content"];
-  const Val *src = next.find("content");
-  if (!src) return;
-  if (dst.type == Val::STR && src->type == Val::STR) {
-    dst = dst.asStr() + "\n\n" + src->asStr();
-  } else {
-    Val combined = mistral_content_parts(dst);
-    if (!combined.asArr().empty()) {
-      Val sep = Val::object();
-      sep["type"] = "text";
-      sep["text"] = "\n\n";
-      combined.push(sep);
-    }
-    const Val parts = mistral_content_parts(*src);
-    for (const Val &part : parts.asArr()) combined.push(part);
-    dst = combined;
-  }
-}
-
-inline void prepare_mistral_request(Val &body) {
-  Val &kw = body["chat_template_kwargs"];
-  kw["reasoning_effort"] = jbool(kw, "enable_thinking", false) ? "high" : "none";
-  const Val *original = body.find("messages");
-  if (!original || !original->isArr()) return;
-  Val normalized = Val::array();
-  // Mistral's *filtered* role check skips assistant tool-call messages
-  // and tool results. Merely joining physically adjacent user messages
-  // misses user -> assistant(tool_calls) -> tool -> user, which occurs on
-  // every autonomous follow-up cue after a tool result.
-  std::string expected = "user";
-  const auto conversational = [](const Val &msg) {
-    const std::string role = jstr(msg, "role");
-    const Val *calls = msg.find("tool_calls");
-    return role == "user" ||
-           (role == "assistant" && (!calls || !calls->isArr() || calls->asArr().empty()));
-  };
-  for (const Val &msg : original->asArr()) {
-    if (!conversational(msg)) {
-      normalized.push(msg); // preserve actual tool calls and results in order
-      continue;
-    }
-    const std::string role = jstr(msg, "role");
-    if (role != expected) {
-      if (!normalized.asArr().empty() && conversational(normalized.asArr().back()) &&
-          jstr(normalized.asArr().back(), "role") == role) {
-        // No intervening observation: coalesce adjacent same-role content.
-        mistral_append_user_content(normalized.arr->back(), msg);
-        continue;
-      }
-      // Across tool calls/results, keep chronology. This is a clearly
-      // marked transport-only separator, not a new task or model result.
-      Val bridge = Val::object();
-      bridge["role"] = expected;
-      bridge["content"] = expected == "assistant"
-          ? "(Technischer Nachrichtenübergang des Raums; keine zusätzliche Modellantwort.)"
-          : "(Technischer Nachrichtenübergang des Raums; kein neuer Auftrag.)";
-      normalized.push(bridge);
-    }
-    normalized.push(msg);
-    expected = role == "user" ? "assistant" : "user";
-  }
-  body["messages"] = normalized;
-}
-
-// The model-specific shape of a request. The chat and the prompt count
-// (prompt_size) render the same template input.
-inline void prepare(const Backend &be, Val &body) {
-  const Val model = model_status(be);
-  if (is_mistral_small4(model)) {
-    prepare_mistral_request(body);
-  } else if (lower(jstr(model, "file")) == "daisyrose-27b-q6_k") {
-    body["chat_template_kwargs"]["reasoning_effort"] = "medium";
-  }
-}
-
 // Streams one chat completion. `body` is the complete request (messages,
 // tools, sampling); stream, cache and slot fields are set here.
 inline ChatResult chat(const Backend &be, Val body, const Cancel *cancel, const ChatCallbacks &cb,
                        int budget_s = 3600) {
   ChatResult out;
-  prepare(be, body);
   body["model"] = be.bot;
   body["stream"] = true;
   Val so = Val::object();
@@ -877,7 +772,6 @@ inline http::ClientResult post_json(const Backend &be, const std::string &path, 
 // estimate with its margin stands and `error` says why.
 inline PromptSize prompt_size(const Backend &be, Val body, int timeout_s = 30) {
   PromptSize size;
-  prepare(be, body);
   const Val req = template_request(body, size);
   const size_t bytes = mj::dump(req).size();
   auto fallback = [&](const std::string &why) {

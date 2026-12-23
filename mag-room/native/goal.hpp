@@ -24,11 +24,6 @@ namespace mag::goal {
 
 enum class Kind { Chat, Status, Correction, Task, Stop };
 
-struct Read {
-  Kind kind = Kind::Chat;
-  std::vector<std::string> hush; // bots told to stay out ("Noah du nicht")
-};
-
 inline bool word_at(const std::string &low, size_t p) {
   return p == 0 || !std::isalnum((unsigned char)low[p - 1]);
 }
@@ -103,24 +98,13 @@ inline bool stop_word(const std::string &text) {
   return false;
 }
 
-// `bots` is (id, name). A hush does not by itself change the kind.
-inline Read classify(const std::string &text, const std::vector<std::pair<std::string, std::string>> &bots) {
-  Read r;
-  const std::string low = lower(text);
-  for (auto &b : bots) {
-    const std::string name = lower(b.second), id = lower(b.first);
-    const bool named = (!name.empty() && stem(low, name)) || (!id.empty() && stem(low, id));
-    if (!named) continue;
-    if (low.find("du nicht") != std::string::npos || low.find("nicht du") != std::string::npos || low.find("halt dich") != std::string::npos ||
-        low.find("misch dich") != std::string::npos || low.find("sei still") != std::string::npos || low.find("bleib still") != std::string::npos)
-      r.hush.push_back(b.first);
-  }
-  if (stop_word(text)) r.kind = Kind::Stop;
-  else if (status_question(text)) r.kind = Kind::Status;
-  else if (correction(text)) r.kind = Kind::Correction;
-  else if (browser_task(text)) r.kind = Kind::Task;
-  else r.kind = Kind::Chat;
-  return r;
+// What a message of Chris is to the bot's browser goal.
+inline Kind classify(const std::string &text) {
+  if (stop_word(text)) return Kind::Stop;
+  if (status_question(text)) return Kind::Status;
+  if (correction(text)) return Kind::Correction;
+  if (browser_task(text)) return Kind::Task;
+  return Kind::Chat;
 }
 
 inline bool active(const Val &g) { return g.isObj() && jstr(g, "state") == "active"; }

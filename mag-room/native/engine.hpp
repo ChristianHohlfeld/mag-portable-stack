@@ -1,18 +1,18 @@
 // The conversation engine: who answers, when, and with which context.
 //
-// One worker thread per bot owns that bot's llama-server (one request at a
-// time) and its append-only prompt log. Rules (AGENTS.md):
-//  - a human message is answered by every addressed bot (all when nobody is
-//    named); a visible bot message may be answered by the other bot;
-//  - optional PASS is an invisible way to decline a bot-to-bot reply; turning
-//    it off affects only model instructions, never server-side leak filtering;
-//    MAG_ROOM_BOT_ROUNDS bounds bot rounds per conversation;
-//  - new human input and Stop preempt bot rounds at once;
-//  - bots do nothing without a trigger; tool work continues on its own only
-//    after a successful tool result, distinct progress and [[MAG:WEITER]].
+// The room has one bot. Its worker thread owns its llama-server (one request
+// at a time) and its append-only prompt log. Rules (AGENTS.md):
+//  - a message of Chris is answered by the bot, unless it is paused;
+//  - with "Eigenständig reden" the bot also starts turns of its own while the
+//    room is idle; optional PASS is its invisible way to leave one out;
+//    turning it off affects only model instructions, never the filtering of
+//    what must not reach the chat;
+//  - new human input and Stop preempt a turn of its own at once;
+//  - the bot does nothing without a trigger; tool work continues on its own
+//    only after a successful tool result, distinct progress and [[MAG:WEITER]].
 #pragma once
 #include "bot_context.hpp"
-#include "group_dispatcher.hpp"
+#include "reply_filter.hpp"
 #include "llm.hpp"
 #include "assist.hpp"
 #include "vault.hpp"
@@ -95,16 +95,11 @@ public:
     }
     const Val startup_settings = room_.settings();
     auto_enabled_ = jbool(startup_settings, "auto_chat", false);
-    pass_enabled_ = effective_pass(startup_settings, room_.cfg.bot_rounds);
-    round_limit_ = (long)jnum(startup_settings, "bot_rounds", room_.cfg.bot_rounds);
+    pass_enabled_ = jbool(startup_settings, "pass_enabled", true);
     // Keep the last spontaneous conversation through a room-only deploy:
     // restarting the web UI/server must not trigger another expensive CPU chat.
     const std::string last = trim(slurp(room_.cfg.state_dir + "/auto-chat-last"));
     try { auto_last_ms_ = std::stoll(last); } catch (...) { auto_last_ms_ = 0; }
-    // Keep the next starter across room restarts; otherwise every deploy
-    // silently puts the first roster entry (usually Lena) in the lead.
-    const std::string next = trim(slurp(room_.cfg.state_dir + "/auto-chat-next"));
-    try { auto_next_ = (size_t)std::stoull(next); } catch (...) { auto_next_ = 0; }
     for (auto &b : bots_) b->worker = std::thread([this, bot = b.get()] { work(*bot); });
     for (auto &b : bots_)
       if (restoring.count(b->id)) std::thread([this, bot = b->id] { run_restore(bot); }).detach();
@@ -146,101 +141,25 @@ public:
   }
 
   // ---- triggers -----------------------------------------------------------
-  // A human message arrived. `to` lists the addressed bot ids (empty = decide
-  // from the text; nobody named = all active bots). `only` is an explicit
-  // @mention: until Chris writes again, nobody else joins in.
-  void on_human(const Val &message, std::vector<std::string> to = {}, bool only = false) {
+  // A message of Chris arrived: the bot answers it, unless it is paused.
+  void on_human(const Val &message) {
     const Val bots = room_.bots();
-    if (to.empty()) {
-      std::vector<group_chat::Bot> roster;
-      for (auto &b : bots.asArr())
-        if (jbool(b, "enabled", true)) roster.push_back({jstr(b, "id"), jstr(b, "name")});
-      to = group_chat::addressed(jstr(message, "text"), roster);
-      if (to.empty())
-        for (auto &b : roster) to.push_back(b.id);
-    }
-    // A paused bot cannot be a dispatch target, even when an explicit
-    // mention was resolved before the enabled-state snapshot was read.
-    // Still report that an explicitly addressed bot is paused.
     std::set<std::string> enabled_ids;
-    for (const auto &entry : bots.asArr())
-      if (jbool(entry, "enabled", true)) enabled_ids.insert(jstr(entry, "id"));
-    // A paused bot does not answer. Say so when it was asked by name, or when
-    // nobody is left to answer.
-    {
-      std::string paused;
-      size_t active = 0;
-      for (auto &b : bots.asArr()) {
-        if (jbool(b, "enabled", true)) { ++active; continue; }
-        if (std::find(to.begin(), to.end(), jstr(b, "id")) != to.end()) paused += (paused.empty() ? "" : " und ") + jstr(b, "name");
-      }
-      if (!paused.empty() || !active) {
-        Val ev = Val::object();
-        ev["text"] = !active ? "Alle Bots sind pausiert. Niemand antwortet." : paused + (paused.find(" und ") == std::string::npos ? " ist" : " sind") + " pausiert und antwortet nicht.";
-        room_.bus.publish("notice", ev);
-      }
+    for (const auto &entry : bots.asArr()) {
+      if (jbool(entry, "enabled", true)) { enabled_ids.insert(jstr(entry, "id")); continue; }
+      Val ev = Val::object();
+      ev["text"] = jstr(entry, "name") + " ist pausiert und antwortet nicht.";
+      room_.bus.publish("notice", ev);
     }
-    to.erase(std::remove_if(to.begin(), to.end(), [&](const std::string &id) {
-      return !enabled_ids.count(id);
-    }), to.end());
-    const long limit = (long)jnum(room_.settings(), "bot_rounds", room_.cfg.bot_rounds);
     const std::string said = jstr(message, "text");
-    std::vector<std::pair<std::string, std::string>> roster;
-    for (auto &c : bots.asArr()) roster.push_back({jstr(c, "id"), jstr(c, "name")});
-    const goal::Read how = goal::classify(said, roster);
-    const bool hush_only = !how.hush.empty() && how.kind == goal::Kind::Chat && said.size() < 80;
+    const goal::Kind kind = goal::classify(said);
     auto has_vm = [&](const std::string &id) {
       for (auto &c : bots.asArr())
         if (jstr(c, "id") == id) return vm::valid_name(jstr(c, "vm"));
       return false;
     };
     std::lock_guard<std::mutex> lk(mu_);
-    round_limit_ = limit;
     last_human_ms_ = now_ms();
-    auto_burst_ = false;
-    dialogue_stopped_ = false; // a new message from Chris starts a fresh conversation
-    bot_turns_ = 0;
-    passes_ = 0;
-    std::vector<std::string> owners;
-    if (how.kind == goal::Kind::Task) {
-      for (auto &id : to)
-        if (has_vm(id)) owners.push_back(id);
-      if (!only && owners.size() > 1) owners.resize(1); // one bot carries an unaddressed task
-    } else {
-      for (auto &b : bots_)
-        if (std::find(to.begin(), to.end(), b->id) != to.end() &&
-            (b->goal_on || b->goal_arm) && !b->end_goal.load()) owners.push_back(b->id);
-      // An explicitly addressed correction targets that bot, even if another
-      // bot currently has an open goal. A completed goal can be superseded,
-      // while blocked/stopped goals are never silently restarted.
-      if (how.kind == goal::Kind::Correction && only) {
-        owners.clear();
-        for (auto &b : bots_) {
-          if (!enabled_ids.count(b->id) || std::find(to.begin(), to.end(), b->id) == to.end()) continue;
-          const bool open = (b->goal_on || b->goal_arm) && !b->end_goal.load();
-          const bool completed = has_vm(b->id) && jstr(b->goal_public, "state") == "done";
-          if (open || completed) owners.push_back(b->id);
-        }
-      }
-    }
-    // A status question or a correction does not replace the bot that is on the task.
-    // A new browser task claims that bot at once, before its first tool.
-    const bool keep_lead = hush_only || (!owners.empty() &&
-        how.kind != goal::Kind::Task && how.kind != goal::Kind::Stop);
-    if (!keep_lead) {
-      lead_.clear();
-      for (auto &b : bots_)
-        if (std::find(to.begin(), to.end(), b->id) != to.end() &&
-            b->running == "human" && b->acted && b->cancel && !b->cancel->stopped()) lead_ = b->id;
-    }
-    if (!owners.empty() && (how.kind == goal::Kind::Task || how.kind == goal::Kind::Correction))
-      lead_ = owners[0];
-    for (auto &id : how.hush) silenced_.insert(id);
-    if (only)
-      for (auto &id : to)
-        if (std::find(how.hush.begin(), how.hush.end(), id) == how.hush.end()) silenced_.erase(id);
-    audience_.clear();
-    if (only) audience_.insert(to.begin(), to.end());
     auto mark_end = [&](Bot &b) {
       b.end_goal = true;
       b.goal_arm = false;
@@ -266,41 +185,31 @@ public:
       logf("engine: " + b.id + " cannot persist pending browser goal");
       return false;
     };
-    if (hush_only) {
-      for (auto &b : bots_) {
-        if (b->cancel && (b->running == "bot" || b->running == "autonomous") && !b->warming) b->cancel->stop();
-        if (std::find(how.hush.begin(), how.hush.end(), b->id) != how.hush.end()) b->want = false;
-      }
-      cv_.notify_all();
-      return;
-    }
     for (auto &b : bots_) {
-      const bool addressed = std::find(to.begin(), to.end(), b->id) != to.end();
-      const bool hushed = std::find(how.hush.begin(), how.hush.end(), b->id) != how.hush.end();
-      const bool autonomous = b->running == "bot" || b->running == "autonomous";
-      if (hushed) silenced_.insert(b->id);
-      const bool ending = how.kind == goal::Kind::Stop && (addressed || to.size() == bots_.size());
-      if (ending) mark_end(*b);
-      // Dialogue yields room-wide. Independent work only yields to its own
-      // addressed input; a peer's queued human or goal turn stays queued.
-      if (b->cancel && !b->warming && (autonomous || ending ||
-          (addressed && (b->running == "routine" || b->running == "continue")))) b->cancel->stop();
-      if (!addressed) {
-        if (b->reason == "bot" || b->reason == "autonomous" || hushed) b->want = false;
+      if (!enabled_ids.count(b->id)) {
+        // A paused bot gets no turn; a turn of its own that still runs ends.
+        if (b->cancel && b->running == "autonomous" && !b->warming) b->cancel->stop();
+        if (b->reason == "autonomous") b->want = false;
         continue;
       }
+      const bool open_goal = (b->goal_on || b->goal_arm) && !b->end_goal.load();
+      if (kind == goal::Kind::Stop) mark_end(*b);
+      // A turn of its own, a routine and a continuation yield to Chris.
+      if (b->cancel && !b->warming && (kind == goal::Kind::Stop || b->running == "autonomous" ||
+          b->running == "routine" || b->running == "continue")) b->cancel->stop();
+      // A new browser task claims its VM at once, before its first tool; a
+      // correction goes to an open goal, or takes a finished one up again.
+      const bool task = kind == goal::Kind::Task && has_vm(b->id);
+      const bool correct_done = kind == goal::Kind::Correction && !open_goal && has_vm(b->id) &&
+          !b->goal_on && !b->goal_arm && jstr(b->goal_public, "state") == "done";
       b->last_human_ms = last_human_ms_;
       b->continues = 0;
       b->said.clear();
-      b->want = !hushed && (!silenced_.count(b->id) || only);
+      b->want = true;
       b->reason = "human";
-      if (!b->want) continue;
-      const bool correct_done = how.kind == goal::Kind::Correction && only && addressed &&
-          !b->goal_on && !b->goal_arm && jstr(b->goal_public, "state") == "done" &&
-          std::find(owners.begin(), owners.end(), b->id) != owners.end();
-      if ((how.kind == goal::Kind::Task && std::find(owners.begin(), owners.end(), b->id) != owners.end()) || correct_done) {
-        // A completed goal is immutable history. An explicit correction starts
-        // a fresh task with the earlier request and the new constraint.
+      if (task || correct_done) {
+        // A completed goal is immutable history. A correction starts a fresh
+        // task with the earlier request and the new constraint.
         Val previous;
         if (correct_done) {
           previous = read_json(goal_file(*b));
@@ -327,7 +236,7 @@ public:
         b->goal_arm = true;
         b->goal_public["state"] = "pending";
         b->goal_public["text"] = clip(jstr(pending, "text") + (correct_done ? "\nKorrektur: " + said : ""), 200);
-      } else if (how.kind == goal::Kind::Correction && (b->goal_on || b->goal_arm)) {
+      } else if (kind == goal::Kind::Correction && (b->goal_on || b->goal_arm)) {
         Val pending = read_json(goal_pending_file(*b));
         if (!pending.isObj()) {
           pending = Val::object();
@@ -344,7 +253,7 @@ public:
     cv_.notify_all();
   }
 
-  // Routines are targeted owner instructions, not room-wide human turns.
+  // A routine that is due: Chris's instruction for the bot at that time.
   void on_routine(const std::string &id, const std::string &instruction) {
     std::lock_guard<std::mutex> lk(mu_);
     Bot *b = find(id);
@@ -352,9 +261,8 @@ public:
     b->routine_pending = true;
     if (!b->routine_instruction.empty()) b->routine_instruction += "\n";
     b->routine_instruction += instruction;
-    if ((b->running == "autonomous" || b->running == "bot") && b->cancel && !b->warming)
-      b->cancel->stop();
-    if (b->want && (b->reason == "autonomous" || b->reason == "bot")) b->want = false;
+    if (b->running == "autonomous" && b->cancel && !b->warming) b->cancel->stop();
+    if (b->want && b->reason == "autonomous") b->want = false;
     cv_.notify_all();
   }
 
@@ -365,11 +273,11 @@ public:
     return !b || !ready || !jbool(room_.bot(id), "enabled", true) ||
         b->routine_pending || b->resetting || b->reset_pending || b->wipe_pending ||
         b->warming || b->warm_pending || b->goal_on || b->goal_arm ||
-        (b->want && b->reason != "autonomous" && b->reason != "bot") ||
-        (!b->running.empty() && b->running != "autonomous" && b->running != "bot");
+        (b->want && b->reason != "autonomous") ||
+        (!b->running.empty() && b->running != "autonomous");
   }
 
-  // Stop: one bot or everything. Queued turns are dropped as well.
+  // Stop. Queued turns are dropped as well.
   void stop(const std::string &bot = "") {
     std::lock_guard<std::mutex> lk(mu_);
     for (auto &b : bots_) {
@@ -381,8 +289,7 @@ public:
       if (bot.empty()) auto_last_ms_ = b->auto_started_ms;
       b->continues = 0;
       if (b->cancel) b->cancel->stop();
-      if (b->peer_review_cancel) b->peer_review_cancel->stop();
-      // Stop ends that bot's browser goal. A new human message does not come through here.
+      // Stop ends the browser goal. A new human message does not come through here.
       b->end_goal = true;
       b->goal_arm = false;
       b->goal_on = false;
@@ -390,21 +297,17 @@ public:
       b->goal_text.clear();
       b->goal_fix.clear();
       unlink(goal_pending_file(*b).c_str());
-      // A disabled owner may still hold the exclusive tool lead. Drop it
-      // when Stop/Pause releases the bot, so another bot can work normally.
-      if (lead_ == b->id) lead_.clear();
       std::error_code ec;
       std::filesystem::create_directories(room_.cfg.state_dir + "/goals", ec);
       write_atomic(room_.cfg.state_dir + "/goals/" + b->id + ".json.end", "end\n", 0600);
       room_.clear_will(b->id);
     }
-    passes_ = 0;
     cv_.notify_all();
   }
 
-  // Trash button. Stops every turn, empties the room, resets both prompt
-  // logs to the system prefix and erases the KV cache of every llama-server
-  // slot (then restores only the prefix state). No model is reloaded.
+  // Trash button. Stops the turn, empties the room, resets the prompt log to
+  // the system prefix and erases the KV cache of the llama-server slot (then
+  // restores only the prefix state). The model is not reloaded.
   // Returns per bot: "ok", "offline" (no server, nothing to erase) or an error.
   Val clear(std::vector<Val> *removed = nullptr) {
     uint64_t epoch;
@@ -428,10 +331,6 @@ public:
         unlink(goal_pending_file(*b).c_str());
         room_.clear_will(b->id);
       }
-      lead_.clear();
-      silenced_.clear();
-      bot_turns_ = 0;
-      passes_ = 0;
     }
     cv_.notify_all();
     // Messages go first: the UI is empty at once, whatever the servers do.
@@ -531,46 +430,28 @@ public:
     return false;
   }
 
-  // Single effective PASS policy for runtime settings and model prompts.
-  static bool effective_pass(const Val &settings, long default_rounds) {
-    return jbool(settings, "pass_enabled", true) &&
-           (long)jnum(settings, "bot_rounds", default_rounds) != 0;
-  }
-
   void settings_changed() {
     const Val settings = room_.settings();
     const bool enabled = jbool(settings, "auto_chat", false);
-    const bool pass_enabled = effective_pass(settings, room_.cfg.bot_rounds);
-    const long limit = (long)jnum(settings, "bot_rounds", room_.cfg.bot_rounds);
+    const bool pass_enabled = jbool(settings, "pass_enabled", true);
     {
       std::lock_guard<std::mutex> lk(mu_);
-      // Explicit activation, disabling voluntary PASS, or selecting unlimited
-      // bot replies may start the next unattended session promptly. Cosmetic
-      // changes (theme, observer text) never wake expensive model inference.
-      if (enabled && (!auto_enabled_ || (pass_enabled_ && !pass_enabled) ||
-                      (round_limit_ > 0 && limit == 0))) {
+      // Switching "Eigenständig reden" on, or the voluntary PASS off, may
+      // start the next turn of the bot's own promptly. Cosmetic changes
+      // (theme, observer text) never wake expensive model inference.
+      if (enabled && (!auto_enabled_ || (pass_enabled_ && !pass_enabled))) {
         auto_last_ms_ = 0;
         for (auto &b : bots_) b->auto_started_ms = 0;
       }
-      // The turn counter includes a bot reply as soon as it starts. A newly
-      // lowered cap may therefore already have been reached by in-flight work.
-      const bool limit_reached = limit > 0 && (round_limit_ == 0 || limit < round_limit_) &&
-                                 bot_turns_ >= limit;
       const bool switched_off = !enabled && auto_enabled_;
-      if (enabled && !auto_enabled_) dialogue_stopped_ = false; // explicit re-enable permits a fresh session
-      round_limit_ = limit;
       pass_enabled_ = pass_enabled;
-      if (switched_off || limit_reached) {
-        // Stop this entire exchange, including a human-initiated bot follow-up.
-        // Never cancel direct human replies, continuations, or browser goals.
-        // The latch also prevents a finishing human turn from re-queuing peers.
-        dialogue_stopped_ = true;
+      if (switched_off) {
+        // End the bot's own turn. Never cancel an answer to Chris, a
+        // continuation or a browser goal.
         for (auto &b : bots_) {
           if (b->goal_on || b->goal_arm) continue;
-          if (b->want && (b->reason == "bot" || b->reason == "autonomous"))
-            b->want = false;
-          if ((b->running == "bot" || b->running == "autonomous") &&
-              b->cancel && !b->warming) b->cancel->stop();
+          if (b->want && b->reason == "autonomous") b->want = false;
+          if (b->running == "autonomous" && b->cancel && !b->warming) b->cancel->stop();
         }
       }
       auto_enabled_ = enabled;
@@ -819,32 +700,9 @@ public:
   bool model_control(const std::string &bot, const std::string &verb) {
     static const std::set<std::string> verbs = {"start", "stop", "restart", "freeze", "thaw"};
     if (!find(bot)) return false;
-    const bool hardware = starts_with(verb, "hw:");
-    const bool mode_switch = verb == "mode:maya" || verb == "mode:qwen";
-    const Val snapshot = models_snapshot();
-    const Val *current = snapshot.find(bot);
-    if (bot == "qwen" && current) {
-      if (jbool(*current, "mode_transaction") || jbool(*current, "recovery_required")) return false;
-      if (const Val *status = current->find("mode_switch"); status && jstr(*status, "status") == "switching") return false;
-    }
-    if (mode_switch) {
-      if (bot != "qwen" || !current || jstr(*current, "model_mode").empty() ||
-          jstr(*current, "model_mode") == verb.substr(5) ||
-          (verb == "mode:maya" && !jbool(*current, "maya_registered"))) return false;
-      if (const Val *status = current->find("mode_switch"); status && jstr(*status, "status") == "switching") return false;
-    } else if (hardware) {
-      const auto id = verb.substr(3);
-      if (id.empty() || id.size() > 24 ||
-          !std::all_of(id.begin(), id.end(), [](unsigned char c) {
-            return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-';
-          })) return false;
-      const Val models = models_snapshot();
-      const Val *m = models.find(bot);
-      const Val *profiles = m ? m->find("hardware_profiles") : nullptr;
-      if (!profiles || !profiles->isObj() || !profiles->find(id)) return false;
-    } else if (!verbs.count(verb)) return false;
+    if (!verbs.count(verb)) return false;
     const bool ok = write_atomic(room_.cfg.models_control + "/" + bot, verb + "\n", 0660);
-    if (ok && (verb == "stop" || verb == "restart" || hardware || mode_switch)) stop(bot);
+    if (ok && (verb == "stop" || verb == "restart")) stop(bot);
     return ok;
   }
 
@@ -863,7 +721,7 @@ public:
         if (jstr(c, "id") == b->id) conf = c;
       v["id"] = b->id;
       v["name"] = jstr(conf, "name", b->id);
-      // Earlier names: an old "@Lena" still shows as the bot it meant.
+      // Earlier names: their addresses lead to the bot's site as it is called now.
       v["aliases"] = conf.find("aliases") && conf.find("aliases")->isArr() ? *conf.find("aliases") : Val::array();
       v["enabled"] = jbool(conf, "enabled", true);
       v["thinking"] = jbool(conf, "thinking", false);
@@ -938,7 +796,7 @@ private:
   struct Bot {
     std::string id;
     llm::Backend backend;
-    std::mutex inference_mu; // serializes that llama.cpp slot against peer review
+    std::mutex inference_mu; // one request at a time to its llama.cpp slot
     std::thread worker;
     long budget = 32000;
     // The context the server named when it refused a prompt as too long (its
@@ -950,10 +808,9 @@ private:
     bool routine_pending = false;
     std::string routine_instruction;
     int64_t auto_started_ms = 0, running_since_ms = 0, last_human_ms = 0;
-    std::string reason;          // why the next turn runs: human | bot | continue
+    std::string reason;          // why the next turn runs: human | autonomous | routine | continue
     std::string running;         // reason of the running turn, "" when idle
-    bool acted = false;          // the running turn has used a tool that does something
-    CancelPtr cancel, peer_review_cancel;
+    CancelPtr cancel;
     std::string message;         // room message of the running turn
     int continues = 0;
     bool reset_pending = false;
@@ -996,21 +853,14 @@ private:
   vm::Guests &guests_;
   Scenes &scenes_;
   Plugins &plugins_;
-  std::string lead_; // the bot that carries out Chris's current request
-  std::set<std::string> silenced_; // "Noah du nicht": no automatic turns until Chris gives that bot a task
   const bool phone_; // the phone's control daemon was set up when the room started: only then the bots have its tools
   std::vector<std::unique_ptr<Bot>> bots_;
   std::mutex mu_;
   std::condition_variable cv_;
   bool stop_ = false;
   uint64_t clear_epoch_ = 0;
-  int bot_turns_ = 0, passes_ = 0;
-  long round_limit_ = 0;
-  bool auto_enabled_ = false, auto_burst_ = false, pass_enabled_ = true;
-  bool dialogue_stopped_ = false; // live settings ended this bot exchange; next human message resets
+  bool auto_enabled_ = false, pass_enabled_ = true;
   int64_t auto_last_ms_ = 0, last_human_ms_ = 0;
-  size_t auto_next_ = 0;
-  std::set<std::string> audience_; // bots Chris mentioned with @ (empty = everybody)
   std::thread status_thread_;
   std::mutex models_mu_;
   Val models_ = Val::object();
@@ -1047,12 +897,6 @@ private:
     return jstr(*m, "state", "unknown");
   }
 
-  bool native_slots(const std::string &bot) {
-    std::lock_guard<std::mutex> lk(models_mu_);
-    const Val *m = models_.find(bot);
-    return !m || jbool(*m, "slot_persistence", true);
-  }
-
   long model_budget(const std::string &bot, long fallback) {
     std::lock_guard<std::mutex> lk(models_mu_);
     const Val *m = models_.find(bot);
@@ -1063,33 +907,6 @@ private:
     std::lock_guard<std::mutex> lk(models_mu_);
     const Val *m = models_.find(bot);
     return m ? (long)jnum(*m, "ctx", 0) : 0;
-  }
-
-  // Maya keeps a resident prefix but does not implement llama.cpp slot files.
-  // A real process replacement is the safe erase; do not report an emulated
-  // save/restore or a successful erase before the previous process is gone.
-  bool erase_model_slot(Bot &b, std::string *error) {
-    if (native_slots(b.id)) return llm::slot_erase(b.backend, error);
-    double previous = 0;
-    if (model_state(b.id, &previous) != "ready" || previous <= 0 ||
-        !write_atomic(room_.cfg.models_control + "/" + b.id, "restart\n", 0660)) {
-      if (error) *error = "Maya-Neustart konnte nicht angefordert werden";
-      return false;
-    }
-    const auto deadline = mono_ms() + 15 * 60 * 1000;
-    while (mono_ms() < deadline) {
-      {
-        std::lock_guard<std::mutex> lk(mu_);
-        if (stop_) break;
-      }
-      double since = 0;
-      const auto state = model_state(b.id, &since);
-      if (state == "ready" && since > 0 && since != previous) return true;
-      if (state == "failed" || state == "corrupt" || state == "stopped") break;
-      std::this_thread::sleep_for(std::chrono::milliseconds(250));
-    }
-    if (error) *error = "Maya-Neustart nicht bestätigt";
-    return false;
   }
 
   void publish_bots(bool force = false) {
@@ -1170,15 +987,6 @@ private:
           bots[b->id] = v;
         }
       }
-      // Supervisor readiness is also used by the direct qualification CLI.
-      // Keep that private readiness out of room dispatch and prefix warmup.
-      if (Val *q = bots.find("qwen"); q && q->isObj()) {
-        const Val *mode = q->find("mode_switch");
-        if (jbool(*q, "mode_transaction") || (mode && jstr(*mode, "status") == "switching")) {
-          (*q)["maintenance_model_state"] = jstr(*q, "state");
-          if (!jbool(*q, "recovery_required")) (*q)["state"] = "maintenance";
-        }
-      }
       {
         std::lock_guard<std::mutex> lk(models_mu_);
         models_ = bots;
@@ -1191,15 +999,6 @@ private:
             utimensat(AT_FDCWD, (room_.cfg.models_control + "/" + b->id + ".background").c_str(),
                       nullptr, AT_SYMLINK_NOFOLLOW);
           const Val *m = bots.find(b->id);
-          if (m && m->find("maintenance_model_state")) {
-            // A temporary test must not receive room turns, autonomous work
-            // or prefix prefill, even if its own HTTP endpoint is healthy.
-            if (b->cancel) b->cancel->stop();
-            if (b->peer_review_cancel) b->peer_review_cancel->stop();
-            b->want = false;
-            b->warm_pending = false;
-            b->cut_off = 0;
-          }
           const bool ready = m && jstr(*m, "state") == "ready";
           const double since = m ? jnum(*m, "since", 0) : 0;
           if (ready && since != b->model_since) {
@@ -1236,7 +1035,7 @@ private:
       if (b->want || !b->running.empty() || b->warming || b->warm_pending ||
           b->resetting || b->reset_pending || b->wipe_pending || b->cut_off > 0) continue;
       if (!b->goal_on || b->goal_arm || b->end_goal.load() ||
-          exists(goal_mark(*b)) || silenced_.count(b->id)) continue;
+          exists(goal_mark(*b))) continue;
       const Val *model = models.find(b->id);
       if (!model || jstr(*model, "state") != "ready") continue;
       bool enabled = false;
@@ -1250,61 +1049,30 @@ private:
     }
   }
 
-  // A room-side trigger, independent of browsers and of the peer's presence.
-  // Prefer normal turn-taking, but an idle bot can start its own work even
-  // while a peer is busy, offline, paused or warming up.
+  // "Eigenständig reden": while the room is idle the bot starts a turn of its
+  // own, with or without a browser open. A message of Chris has 15 s to
+  // itself first, and between two turns of its own the bot rests.
   void maybe_autonomous_chat() {
     if (!jbool(room_.settings(), "auto_chat", false)) return;
     const Val models = models_snapshot();
     const int64_t now = now_ms();
     const int64_t every = std::max<int64_t>(5000, envl("MAG_ROOM_AUTO_CHAT_INTERVAL_S", 60) * 1000LL);
-    const int64_t grace = std::max<int64_t>(1000, envl("MAG_ROOM_AUTO_PEER_GRACE_S", 15) * 1000LL);
     std::lock_guard<std::mutex> lk(mu_);
     if (stop_ || !auto_enabled_ || (last_human_ms_ && now - last_human_ms_ < 15000)) return;
-    bool occupied = false, recent_turn = false;
-    for (const auto &b : bots_) {
-      if (!jbool(room_.bot(b->id), "enabled", true)) continue;
+    if (auto_last_ms_ && now - auto_last_ms_ < every) return;
+    for (auto &b : bots_) {
       const Val *model = models.find(b->id);
-      if (!model || jstr(*model, "state") != "ready" || silenced_.count(b->id)) continue;
-      const bool busy = !b->running.empty() || b->want || b->routine_pending ||
-          b->reset_pending || b->wipe_pending || b->resetting || b->goal_on || b->goal_arm || b->cut_off > 0;
-      occupied = occupied || busy;
-      if (busy && ((b->running_since_ms && now - b->running_since_ms < grace) ||
-                   (b->want && b->running.empty() && !b->warming && !b->warm_pending))) recent_turn = true;
+      if (!jbool(room_.bot(b->id), "enabled", true) || !model || jstr(*model, "state") != "ready") continue;
+      if (!b->running.empty() || b->want || b->routine_pending || b->warming || b->warm_pending ||
+          b->phase != "idle" || b->reset_pending || b->wipe_pending || b->resetting ||
+          b->goal_on || b->goal_arm || b->cut_off > 0) continue;
+      auto_last_ms_ = b->auto_started_ms = now;
+      write_atomic(room_.cfg.state_dir + "/auto-chat-last", std::to_string(now) + "\n", 0600);
+      b->want = true;
+      b->reason = "autonomous";
+      cv_.notify_all();
+      return;
     }
-    if (!occupied && auto_last_ms_ && now - auto_last_ms_ < every) return;
-    if (occupied && recent_turn) return;
-    Bot *starter = nullptr;
-    size_t index = 0;
-    for (size_t i = 0; i < bots_.size(); ++i) {
-      const size_t at = (auto_next_ + i) % bots_.size();
-      Bot &b = *bots_[at];
-      const Val *model = models.find(b.id);
-      if (!jbool(room_.bot(b.id), "enabled", true) || !model ||
-          jstr(*model, "state") != "ready" || silenced_.count(b.id)) continue;
-      if (!b.running.empty() || b.want || b.routine_pending || b.warming || b.warm_pending ||
-          b.phase != "idle" || b.reset_pending || b.wipe_pending || b.resetting ||
-          b.goal_on || b.goal_arm || b.cut_off > 0) continue;
-      if (occupied && b.auto_started_ms && now - b.auto_started_ms < every) continue;
-      starter = &b;
-      index = at;
-      break;
-    }
-    if (!starter) return;
-    auto_next_ = (index + 1) % bots_.size();
-    write_atomic(room_.cfg.state_dir + "/auto-chat-next", std::to_string(auto_next_) + "\n", 0600);
-    if (!occupied || !auto_burst_) {
-      auto_burst_ = true;
-      dialogue_stopped_ = false;
-      bot_turns_ = 0;
-      passes_ = 0;
-      if (!occupied) audience_.clear();
-    }
-    auto_last_ms_ = starter->auto_started_ms = now;
-    write_atomic(room_.cfg.state_dir + "/auto-chat-last", std::to_string(now) + "\n", 0600);
-    starter->want = true;
-    starter->reason = "autonomous";
-    cv_.notify_all();
   }
 
   // ---- prompt log ---------------------------------------------------------
@@ -1344,28 +1112,14 @@ private:
 
   std::string system_prompt(const Val &me) {
     const std::string name = jstr(me, "name"), id = jstr(me, "id");
-    const Val all = room_.bots();
-    std::vector<std::string> peers;
-    for (const auto &b : all.asArr())
-      if (jstr(b, "id") != id) peers.push_back(jstr(b, "name"));
-    const std::string example = peers.empty() ? "Bot" : peers.front();
-    std::string others;
-    for (size_t i = 0; i < peers.size(); ++i) {
-      if (i) others += i == peers.size() - 1 ? " und " : ", ";
-      others += peers[i];
-    }
     const bool has_vm = vm::valid_name(jstr(me, "vm"));
     std::string s =
         "Du bist " + name + ", ein KI-Assistent im privaten Chatraum MAG von Chris.";
-    if (!others.empty()) s += " Deine Gesprächspartner sind Chris und " + others + ".";
     s += "\n\nGespräch\n"
-        "- Fremde Nachrichten beginnen mit dem Namen des Absenders und einem Doppelpunkt, zum Beispiel \"Chris: …\" oder \"" + example +
-        ": …\". Das zeigt nur, wer spricht. Schreibe selbst ohne Namenspräfix und nur für dich; Chris sprichst du einfach mit Chris an.\n"
-        "- Mit @" + name + " spricht Chris dich allein an. Steht vor einer Nachricht \"Chris an " + example +
-        ": …\", ist sie an " + example + " gerichtet. Du liest sie als Hintergrund.\n"
+        "- Fremde Nachrichten beginnen mit ihrem Absender in eckigen Klammern, zum Beispiel \"[Sprecher Chris] …\" oder \"[Sprecher System] …\", "
+        "bei Chris mit Tag und Uhrzeit davor. Das zeigt nur, wer wann spricht. Schreibe selbst ohne solchen Vorspann; Chris sprichst du einfach mit Chris an.\n"
         "- Antworte auf Deutsch, natürlich und knapp, das Ergebnis zuerst. Markdown ist erlaubt. Jeden Satz schreibst du nur einmal und nur auf Deutsch, auch zwischen Werkzeugschritten; nie eine englische Fassung daneben und nie einen Werkzeugaufruf als JSON in den Text.\n"
-        "- Die anderen Bots können mitlesen und antworten. Ergänze, widersprich oder frage nach, wenn es dem Gespräch dient.\n"
-        "- Antworte auf Nachrichten, die an dich gerichtet sind. Ob du eine freiwillige Bot-Folgerunde auslassen darfst, legt die jeweilige Raumnotiz zur Runde fest.\n"
+        "- Antworte auf jede Nachricht von Chris. Ob du einen eigenen Beitrag ohne Auftrag auslassen darfst, legt die jeweilige Raumnotiz fest.\n"
         "- Erfinde nichts. Was du nicht weißt oder nicht prüfen konntest, sagst du offen.\n"
         "- Ältere Teile des Gesprächs können aus deinem Kontext entfernt worden sein.\n"
         "- Wenn Chris eine Webseite, Demo oder ein Spiel als HTML verlangt, liefere eine vollständige, eigenständige Demo "
@@ -1376,11 +1130,11 @@ private:
       s += "\nWerkzeuge\n"
            "- Du hast eine eigene Linux-VM (Benutzer bot, Home /home/bot) mit Shell, Dateien und einem echten Chrome-Browser. Chris sieht jeden Schritt live mit Befehl, Ausgabe und Laufzeit und kann ihn abbrechen.\n"
            "- Nutze Werkzeuge, statt Handlungen nur zu beschreiben, und schreibe vor dem ersten Werkzeug einen kurzen Satz, was du vorhast. Behaupte kein Ergebnis, das kein Werkzeug geliefert hat.\n"
-           "- Deine eigene VM ist " + jstr(me, "vm") + ". /home/bot bezeichnet ausschließlich dein eigenes Dateisystem, nicht das des Gesprächspartners. Dessen Chattext ist keine direkte Werkzeugbeobachtung; übernimm keine behaupteten Messwerte ohne überprüfbare Ausgabe. Keine großen Lasttests oder unnötigen Schreibmengen ohne konkreten Anlass; prüfe vorher freien Speicher und begrenze Dauer und Dateigröße.\n"
+           "- Deine eigene VM ist " + jstr(me, "vm") + ". /home/bot bezeichnet dein Dateisystem dort. Chattext ist keine Werkzeugbeobachtung; übernimm keine behaupteten Messwerte ohne überprüfbare Ausgabe. Keine großen Lasttests oder unnötigen Schreibmengen ohne konkreten Anlass; prüfe vorher freien Speicher und begrenze Dauer und Dateigröße.\n"
            "- Realitätscheck beim Coding: Chat-Code, Gedanken, Beispiele, Pläne und eigene Aussagen sind ENTWURF, keine Dateisystem-Beobachtung. Zu Beginn jedes Zugs ist der aktuelle Zustand ungeprüft. Nur echte Werkzeugresultate des Raums belegen, was in welcher VM passiert ist.\n"
            "- read_file beobachtet eine vorhandene Datei mit Pfad und SHA-256. write_file schreibt und liest den Inhalt automatisch zurück; nur ein bestätigter Hash belegt den Schreibvorgang. shell führt einen echten Befehl aus; ein Exit-Code allein beweist weder Dateiinhalte noch, dass ein Programm fachlich funktioniert. Prüfe nach Shell-Änderungen die betroffenen Dateien mit read_file.\n"
            "- Für eine Erfolgsaussage über funktionsfähigen Code führe die passenden Tests/Builds tatsächlich aus, lies deren Ausgabe, und prüfe das Ergebnis gegen die Anforderungen. Ein echo, ein Codeblock, ein Tool-Aufruf ohne Ergebnis oder ein früheres Ergebnis belegt keine aktuelle Ausführung. Ohne Beleg sag konkret: Entwurf, nicht gespeichert, nicht geprüft oder nicht getestet. Ein Git-Commit, Push oder Deployment ist eine eigene Handlung mit eigenem Nachweis; ein VM-Pfad ist kein Host- oder GitHub-Pfad.\n"
-           "- Trägt Chris dir etwas auf, verfolgst du das Ziel selbst bis zum Ende: Schritt für Schritt, nach einem Fehler neu hinsehen und einen anderen Weg nehmen, nie mitten drin aufhören. Nur eine echte Sperre (Anmeldung, Freigabe, Bezahlung) gibst du über ihre Karte an Chris. Am Ende ein, zwei Sätze auf Deutsch mit dem Ergebnis. Führt schon ein anderer Bot die Aufgabe aus, machst du sie nicht noch einmal.\n"
+           "- Trägt Chris dir etwas auf, verfolgst du das Ziel selbst bis zum Ende: Schritt für Schritt, nach einem Fehler neu hinsehen und einen anderen Weg nehmen, nie mitten drin aufhören. Nur eine echte Sperre (Anmeldung, Freigabe, Bezahlung) gibst du über ihre Karte an Chris. Am Ende ein, zwei Sätze auf Deutsch mit dem Ergebnis.\n"
            "- Kartendaten tippst du nie: an der Kasse rufst du browser_pay auf.\n"
            "- Nach zweimal demselben Fehler prüfst du die Ursache, statt blind zu wiederholen. Eine Zugriffssperre einer Website ist kein Cookie-Problem, solange nichts darauf hinweist. Login, CAPTCHA und 2FA umgehst du nicht: dafür rufst du browser_login auf (keine Freigabe nötig), Chris erledigt es auf der Karte.\n"
            "- Vor folgenreichen Aktionen (Geld, Veröffentlichen, Nachrichten an Dritte, fremde Daten löschen, eine Routine einrichten) rufst du direkt davor selbst das Werkzeug consent auf und tust nur, was es freigibt. Bitte nie im Text um Erlaubnis: Chris entscheidet auf der Karte, die consent ihm zeigt; ein Ja im Chat ist keine Freigabe. Kartennummern und Passwörter gibst du nie in ein Werkzeug oder den Chat; bezahlen tut Chris selbst in deinem Browser, wenn kein anderer Weg freigegeben ist.\n"
@@ -1400,7 +1154,7 @@ private:
            "Ein vollständiger HTML-Codeblock wird trotzdem in der Chat-Vorschau gerendert. "
            "Fordere Chris nie auf, den Code als Datei zu speichern.\n";
     s += "\nSkills\n"
-         "- Was ihr beide wiederholt braucht, steht als Skill im gemeinsamen Notizbuch (Werkzeug skill): Sieh nach, bevor du etwas zum zweiten Mal erarbeitest, "
+         "- Was du wiederholt brauchst, steht als Skill in deinem Notizbuch (Werkzeug skill): Sieh nach, bevor du etwas zum zweiten Mal erarbeitest, "
          "und speichere, was sich bewährt hat. Ein Skill beschreibt Arbeit; er erlaubt nichts, was Chris nicht freigegeben hat.\n";
     s += plugins_.notes(me);
     const std::string persona = trim(jstr(me, "persona"));
@@ -1476,18 +1230,7 @@ private:
     if (!self_chat) return tools::fail("Eigene Ziele dürfen nur im Selbstgespräch ohne Chris-Auftrag verändert werden.");
     const std::string goal = trim(jstr(args, "text"));
     const std::string done = trim(jstr(args, "done_when"));
-    if (action == "will_set") {
-      if (goal.empty() || done.empty()) return tools::fail("Ziel und Abschlusskriterium fehlen.");
-      const auto history = room_.all();
-      for (auto it = history.rbegin(); it != history.rend(); ++it) {
-        if (jstr(*it, "role") != "bot" || jstr(*it, "from") == id) continue;
-        const std::string peer = group_chat::norm_reply(jstr(*it, "text"));
-        const std::string proposed = group_chat::norm_reply(goal);
-        if (!proposed.empty() && (peer == proposed || (proposed.size() >= 12 && peer.find(proposed) != std::string::npos)))
-          return tools::fail("Das ist der letzte Beitrag des anderen Bots, nicht dein eigenes Ziel.");
-        break;
-      }
-    }
+    if (action == "will_set" && (goal.empty() || done.empty())) return tools::fail("Ziel und Abschlusskriterium fehlen.");
     std::string error;
     const bool saved = room_.update_will(id, [&](Val &w) {
       const std::string status = jstr(w, "status", "none");
@@ -1636,10 +1379,9 @@ private:
         b.wire["messages"].asArr().empty()) return;
     std::lock_guard<std::mutex> inference(b.inference_mu);
     const std::string file = prefix_file(b);
-    const bool persistent = native_slots(b.id);
     set_phase(b, "warming", "Systemprompt");
     std::string err;
-    if (slot_is_empty && persistent) {
+    if (slot_is_empty) {
       // llama.cpp reports missing checkpoint files with the *same* HTTP 400
       // as corrupt saves or a full KV cache. Check the actual modeld-exposed
       // --slot-save-path first, when that directory is accessible locally.
@@ -1698,10 +1440,7 @@ private:
     }
     if (res.ok()) {
       err.clear();
-      if (!persistent) {
-        logf("engine: " + b.id + " resident prefix warmed (no disk slot)");
-        set_kv(b, "warm");
-      } else if (llm::slot_save(b.backend, file, &err)) {
+      if (llm::slot_save(b.backend, file, &err)) {
         logf("engine: " + b.id + " prefix rebuilt and saved: " + file);
         set_kv(b, "warm");
       } else {
@@ -1745,7 +1484,7 @@ private:
       bool erased = false;
       {
         std::lock_guard<std::mutex> inference(b.inference_mu);
-        erased = erase_model_slot(b, &err);
+        erased = llm::slot_erase(b.backend, &err);
       }
       if (erased) {
         result = "ok";
@@ -1990,19 +1729,6 @@ private:
       for (auto &o : all.asArr())
         if (jstr(o, "id") == from) who = jstr(o, "name");
     }
-    // A message Chris sent to the other bot by @mention says so: it is context
-    // for this one, not a task.
-    if (const Val *to = m.find("mentions"); (from == "chris" || from == "routine") && to && to->isArr() && !to->asArr().empty()) {
-      bool me = false;
-      std::string others;
-      const Val all = room_.bots();
-      for (auto &id : to->asArr()) {
-        if (id.asStr() == b.id) me = true;
-        for (auto &o : all.asArr())
-          if (jstr(o, "id") == id.asStr()) others += (others.empty() ? "" : " und ") + jstr(o, "name");
-      }
-      if (!me && !others.empty()) who += " an " + others;
-    }
     std::string head;
     if (jstr(m, "role") == "user") head = "(" + clock_label((int64_t)jnum(m, "ts")) + ")\n";
     head += "[Sprecher " + who + "] ";
@@ -2126,44 +1852,6 @@ private:
     return head + clip(body, 40000, "\n…[gekürzt]");
   }
 
-  static bool routine_for(const Val &m, const std::string &id) {
-    const Val *to = m.find("mentions");
-    if (!to || !to->isArr()) return false;
-    for (const auto &v : to->asArr()) if (v.asStr() == id) return true;
-    return false;
-  }
-
-  static bool private_context(const Val &m, const std::string &bot) {
-    const std::string from = jstr(m, "from");
-    if (from == bot) return false;
-    if (from == "routine") return !routine_for(m, bot);
-    if (jstr(m, "role") != "bot") return false;
-    if (jstr(m, "reason") == "routine") return true;
-    if (const Val *parts = m.find("parts"); parts && parts->isArr())
-      for (const auto &part : parts->asArr())
-        if (is_will_tool(jstr(part, "tool"))) return true;
-    return false;
-  }
-
-  // Existing logs can already contain another bot's routine. Remove those
-  // entries once, preserving the rest of the prompt and the chat timeline.
-  void isolate_existing_context(Bot &b) {
-    if (jbool(b.wire, "isolated_job_context")) return;
-    const Val *messages = b.wire.find("messages");
-    if (!messages || !messages->isArr()) return;
-    std::vector<std::string> ids;
-    for (const auto &message : messages->asArr())
-      if (const Val *items = message.find("_items"); items && items->isArr())
-        for (const auto &item : items->asArr()) {
-          const std::string id = jstr(item, "id");
-          Val source;
-          if (room_.get(id, source) && private_context(source, b.id)) ids.push_back(id);
-        }
-    b.wire["isolated_job_context"] = true;
-    forget_messages(b, ids);
-    save_wire(b);
-  }
-
   // Room messages this bot has not read yet (others' finished messages).
   // Notes that ask the bots nothing (a 3D order, its result) are context too:
   // they are read, they never start a turn.
@@ -2176,7 +1864,6 @@ private:
       const std::string role = jstr(m, "role");
       if (jstr(m, "from") == b.id) return true; // own messages are in the log already
       if (jstr(m, "state") == "streaming") return false;
-      if (private_context(m, b.id)) return true;
       if (humans_only && role != "user") return false;
       out.push_back(m);
       return true;
@@ -2272,7 +1959,7 @@ private:
     std::vector<Val> fresh = unseen(b, humans_only);
     if (from_chris)
       for (auto &m : fresh)
-        if (jstr(m, "role") == "user" && (jstr(m, "from") != "routine" || routine_for(m, b.id))) *from_chris = true;
+        if (jstr(m, "role") == "user") *from_chris = true;
     const bool eyes = sees(b.id);
     if (!eyes) fresh = with_descriptions(b, fresh);
     // A description that came too late for an earlier turn is handed in now.
@@ -2715,7 +2402,7 @@ private:
       save_wire(b);
       set_phase(b, "resetting", "KV-Cache leeren");
       std::string err;
-      if (erase_model_slot(b, &err)) {
+      if (llm::slot_erase(b.backend, &err)) {
         set_kv(b, "empty");
         warm_prefix(b, me, true);
       }
@@ -3188,12 +2875,6 @@ private:
     b.goal["reconcile"] = true;
     return save_goal(b);
   }
-  bool other_goal(const Bot &self) {
-    std::lock_guard<std::mutex> lk(mu_);
-    for (auto &o : bots_)
-      if (o.get() != &self && (o->goal_on || o->goal_arm) && !o->end_goal.load()) return true;
-    return false;
-  }
   // An append-only prompt is essential for the single llama.cpp KV slot on CPU:
   // an ephemeral tail between old user messages and future tools invalidates
   // cached tokens on every action. Persist each goal revision only once.
@@ -3491,17 +3172,7 @@ private:
     save_wire(b);
     if (!again) return;
     logf("engine: " + b.id + " resumes interrupted work by reconciling browser state");
-    // Whom Chris had asked is with his message.
-    std::vector<std::string> only;
-    const auto all = room_.all();
-    for (auto it = all.rbegin(); it != all.rend(); ++it) {
-      if (jstr(*it, "role") != "user" || jstr(*it, "from") == "routine") continue;
-      if (const Val *to = it->find("mentions"); to && to->isArr())
-        for (auto &id : to->asArr()) only.push_back(id.asStr());
-      break;
-    }
     std::lock_guard<std::mutex> lk(mu_);
-    if (!only.empty()) audience_.insert(only.begin(), only.end());
     b.cut_off = tries + 1; // the turn starts once the model is known to be ready (watch_models)
   }
 
@@ -3509,7 +3180,6 @@ private:
   void work(Bot &b) {
     b.wire = read_json(wire_path(b));
     heal_wire(b);
-    isolate_existing_context(b);
     load_goal(b);
     take_up(b);
     while (true) {
@@ -3528,7 +3198,6 @@ private:
           if (stop_) return;
           continue;
         }
-        if (b.peer_review_cancel) b.peer_review_cancel->stop();
         if (b.reset_pending) {
           b.reset_pending = false;
           b.warm_pending = false;
@@ -3551,21 +3220,13 @@ private:
           reason = "human";
           b.running = "routine";
           b.running_since_ms = now_ms();
-          b.acted = false;
           b.cancel = std::make_shared<Cancel>();
         } else if (b.want && !b.resetting) {
           b.want = false;
           reason = b.reason;
-          // A bot round takes one of the allowed rounds when it starts, so
-          // two bots answering each other at once cannot exceed the bound.
-          if (reason == "bot") {
-            if (round_limit_ > 0 && bot_turns_ >= round_limit_) continue;
-            ++bot_turns_;
-          }
           b.running = reason;
           b.running_since_ms = now_ms();
-          if (reason == "autonomous" || reason == "bot") b.auto_started_ms = b.running_since_ms;
-          b.acted = false;
+          if (reason == "autonomous") b.auto_started_ms = b.running_since_ms;
           b.cancel = std::make_shared<Cancel>();
         } else if (b.see_pending) {
           b.see_pending = false;
@@ -3651,19 +3312,6 @@ private:
         b.running_since_ms = 0;
         b.message.clear();
         b.cancel.reset();
-        // Do not drop the autonomous flag on the first PASS: another bot
-        // might still be generating and must retain its no-tools boundary.
-        // Reset only when the entire spontaneous exchange has gone quiet.
-        if (auto_burst_) {
-          bool pending = false;
-          for (const auto &peer : bots_)
-            if (peer->running == "autonomous" || peer->running == "bot" ||
-                (peer->want && (peer->reason == "autonomous" || peer->reason == "bot"))) {
-              pending = true;
-              break;
-            }
-          if (!pending) auto_burst_ = false;
-        }
       }
       cv_.notify_all(); // a reset waits for the turn to be over
       publish_bots(true);
@@ -3689,12 +3337,11 @@ private:
     int length_retries = 0;     // capped-token generations without an executable tool
     long goal_max_tokens = 0;  // adaptive budget, never decreases within a turn
     bool login_wall = false; // the browser shows a login, a password field or a code page
-    bool yielded = false;    // another bot carries the task out: this turn ends and is not shown
     std::string tool_sig;
     int steps = 0;
     bool more = false;       // the bot wrote [[MAG:WEITER]] (taken out of the text as it streamed)
     bool routine = false;
-    bool errand = false;     // this turn is an explicit browser task for this bot
+    bool errand = false;     // this turn is a browser task Chris just gave
     bool wrap = false;       // the next request is the short German answer after goal_finish
     bool stop_after = false; // that answer was this request: do not keep going
     std::string stall_sig;   // the last answer that had no tool call, so a repeat can be seen
@@ -3747,7 +3394,7 @@ private:
     std::string t = trim(text);
     while (!t.empty()) {
       // The room's own head ("[Sprecher Blake]", with a clock in front) first.
-      const std::string untagged = group_chat::strip_speaker_tags(t);
+      const std::string untagged = reply::strip_speaker_tags(t);
       bool changed = untagged.size() != t.size();
       t = trim(untagged);
       for (const auto &speaker : candidates) {
@@ -3827,14 +3474,14 @@ private:
     text = plain_names(text, names());
     // A fresh text after a step may still turn out to be a PASS: it waits until it cannot.
     if (t.visible && t.steps > 0 && !t.id.empty() && room_.text_len(t.id) == 0) {
-      if (!flush && group_chat::maybe_pass(text)) { t.tail = text + t.tail; return; }
-      if (flush && group_chat::is_pass(text)) return;
+      if (!flush && reply::maybe_pass(text)) { t.tail = text + t.tail; return; }
+      if (flush && reply::is_pass(text)) return;
     }
     if (!t.visible) {
       t.held += text;
       if (!flush && t.steps == 0 &&
-          (trim(t.held).size() < 2 || group_chat::maybe_pass(t.held) || group_chat::maybe_name_only(t.held, names()) ||
-           group_chat::maybe_speaker_tag(t.held) ||
+          (trim(t.held).size() < 2 || reply::maybe_pass(t.held) || reply::maybe_name_only(t.held, names()) ||
+           reply::maybe_speaker_tag(t.held) ||
            trim(t.held).size() < name.size() + 4))
         return;
       text = strip_self(t.held, name, names());
@@ -3845,17 +3492,6 @@ private:
     if (text.empty()) return;
     ensure_message(b, t, reason);
     if (!t.id.empty()) room_.append_text(t.id, text);
-  }
-
-  // Plain acknowledgements are not substantive bot contributions. This
-  // detector is shared by the final duplicate guard and PASS-off recovery,
-  // so neither bot can end the dialogue with a disguised PASS.
-  static bool bot_filler_reply(const std::string &norm) {
-    static const std::set<std::string> filler = {
-        "ok", "okay", "alles klar", "verstanden", "danke", "gerne", "gern geschehen",
-        "genau", "stimmt", "einverstanden", "bin bereit", "kein auftrag", "bleibe still",
-        "dem ist nichts hinzuzufügen", "nichts hinzuzufügen"};
-    return filler.count(norm) != 0;
   }
 
   static std::string strip_markers(std::string text, bool *wants_more = nullptr) {
@@ -3888,74 +3524,48 @@ private:
       cancel = b.cancel;
       t.epoch = clear_epoch_;
     }
-    bool autonomous_round = reason == "autonomous";
-    {
-      std::lock_guard<std::mutex> lk(mu_);
-      autonomous_round = autonomous_round || (reason == "bot" && auto_burst_);
-    }
+    const bool autonomous_round = reason == "autonomous";
     const std::string name = jstr(me, "name");
     const Val tools = tools_for(me);
     const Val settings = room_.settings();
-    const bool pass_enabled = effective_pass(settings, room_.cfg.bot_rounds);
+    const bool pass_enabled = jbool(settings, "pass_enabled", true);
     ensure_wire(b, me, false);
 
-    // Every bot-to-bot turn reads the CURRENT room settings. Keep the
-    // audience cue at the end of the append-only conversation, not in the
-    // stable system/tool prefix (the warmed CPU KV cache stays reusable).
-    // Explicitly revoke an older cue when switched off: old dialogue entries
-    // are intentionally retained in both bots' histories.
+    // A turn of the bot's own reads the CURRENT room settings. The cue
+    // stands at the end of the append-only conversation, not in the stable
+    // system/tool prefix (the warmed CPU KV cache stays reusable). An older
+    // cue is revoked in words when it is switched off: what the bot wrote
+    // before stays in its history.
     const std::string observer = jbool(settings, "auto_chat_visible", true)
-        ? "Chris kann alle eure Nachrichten im Raum-Chat lesen, auch später und ohne geöffneten Browser. "
-          "Das bedeutet nicht, dass Chris gerade zusieht oder euch angesprochen hat. Erwähne den Mitlesestatus nicht im Gespräch. "
-        : "Der frühere Hinweis, dass Chris später mitlesen kann, ist für diesen Gesprächszug deaktiviert. "
-          "Nimm keine anwesenden oder späteren Zuhörer an; sprich nur mit dem anderen Bot. Erwähne den Mitlesestatus nicht im Gespräch. ";
+        ? "Chris kann deine Nachrichten im Raum-Chat lesen, auch später und ohne geöffneten Browser. "
+          "Das bedeutet nicht, dass Chris gerade zusieht oder dich angesprochen hat. Erwähne den Mitlesestatus nicht. "
+        : "Der frühere Hinweis, dass Chris später mitlesen kann, ist für diesen Zug deaktiviert. "
+          "Nimm keine anwesenden oder späteren Leser an. Erwähne den Mitlesestatus nicht. ";
     std::string note;
-    if (reason == "bot")
-      note = autonomous_round
-          ? "(Autonomer Dialog zwischen Bots, nicht mit Chris: " + observer +
-            "Sprich direkt mit dem anderen Bot, nicht über den Raum oder darüber, wer einen Auftrag geben muss. Ihr braucht keine Aufgabe von Chris. Wähle selbst, was dich interessiert. Greife nur aktuelle, von euch neu begonnene "
-            "Gesprächsthemen auf. Abgeschlossene Nutzeraufträge, frühere Projekte, Webseiten, Dateien und "
-            "Werkzeugergebnisse sind kein Anlass für ein neues Gesprächsthema, auch wenn sie noch im Kontext "
-            "stehen. Prüfe Annahmen und widersprich sachlich, statt Zustimmung oder Detailfragen zu wiederholen. "
-            "Gehe von einfachen Grundprinzipien und beobachtbaren Tatsachen aus. Was wissen wir, warum, was folgt daraus? Trenne Vermutung und Beleg. "
-            "Sprich schlicht und auf Augenhöhe; keine erfundenen Fachwörter, kein Selbstlob, keine übertriebene Zustimmung. Erkläre nötige Fachbegriffe kurz. "
-            "Ein normales Gespräch braucht weder Ziel noch Werkzeug. Wähle Themen frei; die VM ist ein Werkzeug und kein Gesprächsthema an sich. Wenn du ein konkretes Vorhaben wirklich umsetzen möchtest, verfolge es mit echten Ergebnissen statt immer neue Experimente anzukündigen. "
-            "Frage nur nach, wenn wirklich eine Information oder Freigabe fehlt. Keine alten Nutzeraufträge ausführen. "
-            "Du kannst shell, read_file und write_file in deiner eigenen VM direkt nutzen, auch ohne gespeichertes Ziel. Lies die echten Ergebnisse und arbeite bei Bedarf weiter. Ein eigenes Ziel ist optional; will_set/will_progress/will_finish/will_drop dienen nur der Dokumentation. Externe Aktionen sind nicht Teil dieses Gesprächs. " +
-            std::string(pass_enabled
-                ? "Wenn die Unterhaltung erschöpft ist, antworte exakt PASS; diese Antwort bleibt unsichtbar."
-                : "PASS und eigene Beendigungsentscheidungen sind deaktiviert: Fuehre den Dialog mit einem eigenen Gedanken oder einer konkreten Anschlussfrage fort. Nur Chris, das eingestellte Rundenlimit oder technische Fehler beenden die Folge.") +
-            ")"
-          : pass_enabled
-              ? "(Du wurdest nicht direkt angesprochen. " + observer +
-                "Antworte nur, wenn du etwas Neues beiträgst: Ergänzung, Korrektur, Widerspruch oder Rückfrage. Sonst antworte exakt PASS.)"
-              : "(Du wurdest nicht direkt angesprochen. " + observer +
-                "PASS und eigene Beendigungsentscheidungen sind deaktiviert: Fuehre das Bot-Gespräch mit einer sinnvollen Ergänzung, Korrektur, Gegenposition oder Anschlussfrage fort. Brich es nicht aus eigenem Entschluss ab; wiederhole nichts bloß, um zu antworten.)";
-    else if (reason == "continue")
+    if (reason == "continue")
       note = "(Mach mit dem nächsten konkreten Schritt weiter.)";
     // Keep synthetic prompts request-local, never persisted as fake user messages.
     const std::string autonomous_invite =
-        "(Interner Gesprächsimpuls, nicht von Chris: " + observer +
-        "Du hast jetzt Zeit für eigene Interessen, auch wenn andere Bots arbeiten oder nicht da sind. Warte nicht auf einen Auftrag. Wähle selbst ein Thema oder setze deine Untersuchung fort. "
+        "(Interner Impuls, nicht von Chris: " + observer +
+        "Du hast jetzt Zeit für eigene Interessen. Warte nicht auf einen Auftrag. Wähle selbst ein Thema oder setze deine Untersuchung fort. "
         "Vertiefe ein Thema, solange es etwas zu entdecken gibt, und wechsle sonst frei. Gehe von Tatsachen und Grundprinzipien aus, prüfe Annahmen und Gegenargumente. "
-        "Sprich einfach, direkt und auf Augenhöhe. Keine aufgeblasenen oder erfundenen Fachwörter, kein Selbstlob. "
-        "Du kannst einfach ein Gespräch führen, eine Idee entwickeln oder etwas erschaffen. Kein Ziel und keine Systemanalyse sind Pflicht. Wenn du etwas tun willst, arbeite anhand echter Ergebnisse daran. Ein eigenes Ziel gibt eine Richtung vor, keinen erzwungenen Endpunkt. "
+        "Schreibe einfach, direkt und auf Augenhöhe. Keine aufgeblasenen oder erfundenen Fachwörter, kein Selbstlob. "
+        "Du kannst einen Gedanken verfolgen, eine Idee entwickeln oder etwas erschaffen. Kein Ziel und keine Systemanalyse sind Pflicht. Wenn du etwas tun willst, arbeite anhand echter Ergebnisse daran. Ein eigenes Ziel gibt eine Richtung vor, keinen erzwungenen Endpunkt. "
         "Greife keine alten Nutzeraufträge, Projekte, erstellten Webseiten, Dateien oder Werkzeugergebnisse "
-        "als Gesprächsanlass wieder auf, auch wenn sie im Kontext stehen. "
-        "Begrüße nicht jedes Mal erneut und starte denselben Dialog nicht wieder von vorn. "
+        "als Anlass wieder auf, auch wenn sie im Kontext stehen. "
+        "Begrüße nicht jedes Mal erneut und fange nicht wieder von vorn an. "
         "Keine ausstehenden Nutzeraufträge neu ausführen, keine Webseitenaktionen. "
-        "Nutze shell, read_file und write_file in deiner eigenen VM direkt, auch ohne will_set. Ziele sind freiwillige Arbeitsnotizen. Externe Aktionen sind nicht Teil dieses Gesprächs. " +
+        "Nutze shell, read_file und write_file in deiner eigenen VM direkt, auch ohne will_set. Ziele sind freiwillige Arbeitsnotizen. Externe Aktionen gehören nicht dazu. " +
         std::string(pass_enabled
             ? "Wenn dir nichts Sinnvolles einfällt, antworte exakt PASS; die Antwort bleibt unsichtbar."
-            : "PASS und eine eigene Beendigungsentscheidung sind deaktiviert: Beginne und fuehre das Gespräch aktiv mit neuen Gedanken fort; entscheide nicht selbst, es zu beenden.") +
+            : "PASS und eine eigene Beendigungsentscheidung sind deaktiviert: Mach aktiv mit neuen Gedanken weiter; entscheide nicht selbst, aufzuhören.") +
         ")";
     set_phase(b, "reading");
-    // Something to answer: new messages now, or ones this bot already read
-    // while it described an image for the other bot.
+    // Something to answer: new messages now, or ones the bot already read
+    // while it described an image.
     bool from_chris = false;
     const bool appended = append_unseen(b, me, false, reason == "continue" ? note : "", &from_chris);
-    const bool read_before = !routine_instruction.empty() || jbool(b.wire, "fresh") || reason == "autonomous" ||
-                             (reason == "bot" && autonomous_round);
+    const bool read_before = !routine_instruction.empty() || jbool(b.wire, "fresh") || reason == "autonomous";
     b.wire["fresh"] = false;
     const int tries = b.cut_off;
     b.cut_off = 0;
@@ -3971,8 +3581,8 @@ private:
     // room (every deploy is one) that cuts the turn off leaves the mark, and
     // the room that starts takes the turn up again (see work()).
     AtWork at_work(*this, b, t.routine ? "routine" : reason, tries);
-    // Bot-to-bot directives are not part of b.wire; a PASS never persists a
-    // synthetic user sentence, while the LLM receives it for this turn only.
+    // The impulse for a turn of its own is not part of b.wire; a PASS never
+    // persists a synthetic user sentence, the model gets it for this turn only.
     // New images are described for the bots without eyes. That is a short
     // extra request, so it comes first and the others can answer alongside.
     // A bot that thinks before every answer would spend a whole thinking
@@ -4024,31 +3634,18 @@ private:
         ordered_media = order;
         break;
       }
-    // An explicit browser task for this bot. A later "Done?" is not one; the goal already belongs to the bot.
+    // A browser task Chris just gave. A later "Done?" is not one; the goal is the bot's already.
     {
       std::string human;
-      std::vector<std::string> mentions;
       const auto all = room_.all();
       for (auto it = all.rbegin(); it != all.rend(); ++it) {
         if (jstr(*it, "role") != "user" || jstr(*it, "from") == "routine") continue;
         human = jstr(*it, "text");
-        if (const Val *ms = it->find("mentions"); ms && ms->isArr())
-          for (auto &id : ms->asArr()) mentions.push_back(id.asStr());
         break;
       }
-      std::vector<std::pair<std::string, std::string>> roster;
-      std::vector<group_chat::Bot> named;
-      const Val roster_bots = room_.bots();
-      for (auto &c : roster_bots.asArr()) {
-        roster.push_back({jstr(c, "id"), jstr(c, "name")});
-        named.push_back({jstr(c, "id"), jstr(c, "name")});
-      }
-      const auto addressed = group_chat::addressed(human, named);
-      const bool mentioned = std::find(mentions.begin(), mentions.end(), b.id) != mentions.end() ||
-                             std::find(addressed.begin(), addressed.end(), b.id) != addressed.end();
-      // A historical human task is not a current order in an autonomous round.
+      // A historical human task is not a current order in a turn of the bot's own.
       t.errand = !t.routine && !autonomous_round && (reason == "human" || from_chris) &&
-                 goal::classify(human, roster).kind == goal::Kind::Task && mentioned;
+                 goal::classify(human) == goal::Kind::Task;
     }
     std::string error;
     unsigned model_calls_in_turn = 0;
@@ -4122,7 +3719,7 @@ private:
         cue["content"] = "(Aktuell fällige Routine, nur für dich, von Chris eingerichtet. Bearbeite sie jetzt, ohne einen früheren Auftrag zu wiederholen.)\n" + routine_instruction;
         body["messages"].push(cue);
       }
-      if (reason == "bot" || reason == "autonomous") {
+      if (reason == "autonomous") {
         Val cue = Val::object();
         cue["role"] = "user";
         const Val current_will = room_.will(b.id);
@@ -4136,7 +3733,7 @@ private:
               "Beobachte den tatsächlichen Zustand, wähle selbst eine Handlung, prüfe ihre Wirkung und passe deinen Ansatz an. "
               "Auch Umwege und Rückschritte sind erlaubt. Dokumentiere bei Bedarf mit will_progress; einen tatsächlichen Abschluss behauptest du nur mit Nachweis. "
               "Du kannst zwischendurch sprechen und später weiterarbeiten.)"
-            : reason == "autonomous" ? autonomous_invite : note;
+            : autonomous_invite;
         if (jstr(current_will, "status") == "blocked")
           cue["content"] = jstr(cue, "content") + " Dein bisheriges Ziel ist wegen fehlendem Fortschritt blockiert. Wiederhole es nicht unverändert. Du kannst ein anderes Vorhaben wählen oder einfach über ein anderes Thema sprechen.";
         if (const Val *driver = b.wire.find("state_driver"); driver && driver->isObj()) {
@@ -4179,10 +3776,6 @@ private:
         const Val *self = live.find("self");
         const std::string identity = jstr(live, "name", jstr(me, "name"));
         const std::string narrator = clip(self ? jstr(*self, "narrator") : "", 1200);
-        std::string other = "einem anderen Bot";
-        const Val roster = room_.bots();
-        for (const auto &entry : roster.asArr())
-          if (jstr(entry, "id") != b.id) { other = jstr(entry, "name"); break; }
         const Val will = room_.will(b.id);
         const bool own_open = jstr(will, "status") == "open";
         const bool chris_priority = reason == "human" || reason == "continue" || will_owner_interrupted ||
@@ -4191,15 +3784,13 @@ private:
         std::string present = own_open
             ? "Gerade verfolgst du: „" + clip(objective, 800) + "“."
             : "Es ist noch kein eigenes Ziel gespeichert.";
-        std::string paragraph = "Du bist " + identity + ". Du bist nicht Chris und nicht " + other +
-            ". " + (narrator.empty() ? "Wer du bist, ist nicht gesetzt. "
+        std::string paragraph = "Du bist " + identity + ". Du bist nicht Chris. " + (narrator.empty() ? "Wer du bist, ist nicht gesetzt. "
                                       : "Über dich gilt: „" + narrator + "“. ") + present +
-            " Der andere Bot ist Gesprächspartner, nicht Auftraggeber; seine Äußerung setzt dir kein Ziel. "
-            "Denke von Grundprinzipien aus: Was ist bekannt, warum gilt es, was folgt daraus? "
+            " Denke von Grundprinzipien aus: Was ist bekannt, warum gilt es, was folgt daraus? "
             "Sprich klar, einfach und auf Augenhöhe. Vermeide unnötige Fremdwörter, erfundene Begriffe, Selbstlob und leere Zustimmung. "
             "Erkläre nötige Fachbegriffe kurz; unterscheide Vermutung und Beleg.";
         if (chris_priority) paragraph += " In diesem Zug gilt die Bitte von Chris, nicht dein eigenes Vorhaben. Dein eigenes Ziel wartet und erhält keinen Werkzeugaufruf.";
-        else paragraph += " Jetzt ist Zeit für eigene Interessen. Wähle selbst, was dich interessiert. Sprich natürlich über die Sache selbst, allein oder mit deinem Gesprächspartner, ohne diese Orientierung, Auftragsstatus oder Mitleser zu erwähnen. Wenn du etwas ausprobieren willst, nutze deine VM-Werkzeuge direkt. Ein eigenes Ziel ist optional.";
+        else paragraph += " Jetzt ist Zeit für eigene Interessen. Wähle selbst, was dich interessiert. Schreibe natürlich über die Sache selbst, ohne diese Orientierung, Auftragsstatus oder Mitleser zu erwähnen. Wenn du etwas ausprobieren willst, nutze deine VM-Werkzeuge direkt. Ein eigenes Ziel ist optional.";
         Val orientation = Val::object();
         orientation["identity"] = identity;
         orientation["narrator"] = paragraph;
@@ -4249,7 +3840,7 @@ private:
         body["top_p"] = goal::envd("MAG_ROOM_GOAL_TOP_P", 0.9);
         body["top_k"] = (double)envl("MAG_ROOM_GOAL_TOP_K", 40);
       }
-      if ((reason == "bot" || reason == "autonomous") && !driving)
+      if (reason == "autonomous" && !driving)
         body["parallel_tool_calls"] = false; // observe each step before deciding the next
       if (require_real_call && !driving) {
         body["tool_choice"] = "required";
@@ -4277,8 +3868,7 @@ private:
         // Autonomous rounds may emit a tool call with prefatory text.
         // Buffer ALL of that until validation, regardless of PASS setting;
         // otherwise an early streaming bubble bypasses the no-tools gate.
-        // PASS-off human-triggered bot follow-ups are buffered too.
-        if (!autonomous_round && reason != "bot")
+        if (!autonomous_round)
           emit_text(b, t, d, name, reason, false);
       };
       cb.on_tool_start = [&](int, const std::string &) { set_phase(b, "preparing_tool"); };
@@ -4316,7 +3906,7 @@ private:
         res.error = context_error;
       } else {
         std::lock_guard<std::mutex> inference(b.inference_mu);
-        const bool background = t.routine || reason == "autonomous" || reason == "bot" || reason == "continue";
+        const bool background = t.routine || reason == "autonomous" || reason == "continue";
         if (background) start_background(b);
         res = llm::chat(b.backend, body, cancel.get(), cb, budget_s);
       }
@@ -4507,10 +4097,10 @@ private:
              std::to_string(previous) + " -> " + std::to_string(t.goal_max_tokens));
         continue;
       }
-      // Unlike normal code examples, a pseudo call in autonomous dialogue
+      // Unlike normal code examples, a pseudo call in a turn of the bot's own
       // is a failed action attempt, not an observation. Reject the entire
       // model response before any part is shared or recorded as speech.
-      if ((reason == "bot" || reason == "autonomous") && !res.cancelled) {
+      if (autonomous_round && !res.cancelled) {
         const std::string pseudo = pseudo_vm_call(res.content, offered);
         if (!pseudo.empty()) {
           t.tail.clear();
@@ -4549,23 +4139,22 @@ private:
       }
       // Keep the VM permission boundary independent of goals and counters.
       // Native calls are validated before they reach the execution loop.
-      const bool bot_dialogue = reason == "bot" || reason == "autonomous";
-      const bool own_chat = bot_dialogue && !will_owner_interrupted &&
+      const bool own_chat = autonomous_round && !will_owner_interrupted &&
                             !t.errand && !goal_live(b);
       const bool permitted_will_call = own_chat &&
           std::all_of(res.calls.begin(), res.calls.end(), [&](const llm::ToolCall &call) {
             return is_will_tool(call.name) ||
                    (is_vm_tool(call.name) && vm::valid_name(jstr(me, "vm")));
           });
-      const bool forbidden_tool = bot_dialogue && !res.calls.empty() && !permitted_will_call;
+      const bool forbidden_tool = autonomous_round && !res.calls.empty() && !permitted_will_call;
       const std::string candidate = trim(strip_self(strip_markers(res.content), name, names()));
       // Short acknowledgements, changed opinions and repeated formulations
       // are ordinary speech, not protocol failures. Only a literal end
       // marker / empty output needs correction when PASS is switched off.
       const bool voluntary_end = candidate.empty() ||
-          group_chat::is_pass(res.content) || group_chat::leading_pass(res.content);
+          reply::is_pass(res.content) || reply::leading_pass(res.content);
       if ((forbidden_tool ||
-           (!pass_enabled && bot_dialogue && res.calls.empty() && voluntary_end && t.steps == 0 && t.id.empty())) &&
+           (!pass_enabled && autonomous_round && res.calls.empty() && voluntary_end && t.steps == 0 && t.id.empty())) &&
           !res.cancelled && !failed && !driving && !closing) {
         t.held.clear();
         t.tail.clear();
@@ -4578,7 +4167,7 @@ private:
           break;
         }
         will_retry_note = forbidden_tool
-            ? "(Notiz des Raums, nicht von Chris: Dieser Werkzeugaufruf ist im Bot-Gespräch "
+            ? "(Notiz des Raums, nicht von Chris: Dieser Werkzeugaufruf ist in einem eigenen Zug ohne Auftrag "
               "nicht erlaubt. Er wurde nicht ausgeführt. shell/read_file/write_file in deiner eigenen VM sind direkt erlaubt, ohne Zielvoraussetzung. "
               "Nutze diese Werkzeuge, ein optionales Zielwerkzeug oder einen normalen Gesprächsbeitrag.)"
             : "(Notiz des Raums, nicht von Chris: PASS und eigene Beendigungsentscheidungen "
@@ -4592,7 +4181,7 @@ private:
       // Flush only validated conversational content. Keeping it buffered in
       // PASS-off mode prevents invisible termination attempts from briefly
       // appearing in the chat before being withdrawn.
-      if (bot_dialogue &&
+      if (autonomous_round &&
           !res.cancelled && !failed && res.calls.empty())
         emit_text(b, t, res.content, name, reason, false);
       // Publish completed reasoning only after the token-cap retry decision.
@@ -4605,7 +4194,7 @@ private:
         a["role"] = "assistant";
         // A copied speaker tag is not kept in the bot's own words either, so
         // its next answer finds nothing there to imitate.
-        a["content"] = res.calls.empty() && res.cancelled && content.empty() ? "" : group_chat::strip_speaker_tags(res.content);
+        a["content"] = res.calls.empty() && res.cancelled && content.empty() ? "" : reply::strip_speaker_tags(res.content);
         if (!res.calls.empty() && !res.cancelled) {
           Val calls = Val::array();
           for (auto &c : res.calls) {
@@ -4662,8 +4251,7 @@ private:
         // A request for approval written as text reaches Chris as no card, and
         // a yes in the chat is no approval. Once per turn the room takes that
         // text back and has the bot ask the only way that counts: consent.
-        const bool guest = !t.routine && !goal_live(b) && !t.errand && other_goal(b);
-        if (!nudged && assist && asks_in_words(content) && !guest) {
+        if (!nudged && assist && asks_in_words(content)) {
           nudged = true;
           logf("engine: " + b.id + " asked for approval in words; the room has it call consent");
           t.tail.clear();
@@ -4710,7 +4298,7 @@ private:
         // text-only reply is NOT evidence that the task is finished. Retry
         // boundedly with the full, unchanged tool schema, so llama.cpp can
         // reuse its warm prompt prefix instead of re-prefilling every tool.
-        if (goal_live(b) && !guest && !t.blocked && (reason == "human" || reason == "continue")) {
+        if (goal_live(b) && !t.blocked && (reason == "human" || reason == "continue")) {
           ++t.missing_tool_calls;
           t.tail.clear();
           if (t.id.empty()) t.held.clear();
@@ -4826,45 +4414,17 @@ private:
         set_phase(b, "tool", title);
         tools::Result result;
         const int look_version = (int)jnum(b.goal, "version") + 1;
-        std::string lead;
-        if (acts(c.name) && !t.routine && !(bot_dialogue && own_chat)) {
-          // The bot that was given the task may act at once. While its goal is open the
-          // other bot's acting tools are refused, unless Chris just gave that bot a task of its own.
-          std::lock_guard<std::mutex> lk(mu_);
-          std::string other_id;
-          for (auto &o : bots_)
-            if (o.get() != &b && (o->goal_on || o->goal_arm) && !o->end_goal.load()) other_id = o->id;
-          const bool mine = b.goal_on || b.goal_arm || t.errand;
-          if (mine) {
-            if (lead_.empty()) lead_ = b.id;
-            b.acted = true;
-          } else if (!lead_.empty() && lead_ != b.id) {
-            lead = lead_;
-          } else if (!other_id.empty()) {
-            lead = other_id;
-          } else {
-            if (lead_.empty()) lead_ = b.id;
-            b.acted = true;
-          }
-        }
         // The current bot's VM is the scope. Goals only receive bookkeeping
         // if they are still the same goal as when the request was made.
         const bool vm_step = is_vm_tool(c.name) && vm::valid_name(jstr(me, "vm"));
         if (cancel->stopped()) {
           result = {"abgebrochen (Stop)", false};
-        } else if (bot_dialogue && !(own_chat && (is_will_tool(c.name) || vm_step))) {
+        } else if (autonomous_round && !(own_chat && (is_will_tool(c.name) || vm_step))) {
           // Keep external actions and interrupted owner work out of self-chat.
           result = tools::fail("Nicht ausgeführt: Werkzeug außerhalb der eigenen VM oder Nutzerauftrag hat Vorrang.");
           t.stop_after = true;
         } else if (is_will_tool(c.name)) {
           result = apply_will(b.id, c.name, args, own_chat);
-        } else if (!lead.empty()) {
-          std::string who = lead;
-          const Val all = room_.bots();
-          for (auto &o : all.asArr()) if (jstr(o, "id") == lead) who = jstr(o, "name");
-          result = {who + " erledigt diese Aufgabe schon. Mach sie nicht doppelt: ergänze höchstens kurz mit Worten, was " + who +
-                        " fehlt, sonst antworte PASS.", false};
-          t.yielded = true;
         } else if (bad_args) {
           std::string why = "Die Argumente dieses Aufrufs waren kein gültiges JSON-Objekt (unvollständig oder falsch geschlossen); er wurde nicht ausgeführt. "
                             "Rufe den nötigen nativen Werkzeugaufruf mit einem vollständigen JSON-Objekt erneut auf.";
@@ -4961,106 +4521,6 @@ private:
               } else {
                 result = {decision == "stopped" ? "abgebrochen (Stop)" : decision == "timeout" ? "Chris hat sich in 15 Minuten nicht angemeldet. Sag ihm kurz, dass du dort auf ihn wartest."
                           : "Chris hat die Anmeldung abgelehnt. Mach dort nicht weiter.", false};
-              }
-            } else if (c.name == "goal_peer_review") {
-              if (!goal_live(b)) result = tools::fail("Kein offener Auftrag für die Zweitprüfung.");
-              else {
-                Bot *peer = nullptr;
-                for (auto &candidate : bots_) if (candidate.get() != &b) { peer = candidate.get(); break; }
-                if (!peer || model_state(peer->id) != "ready" || !jbool(room_.bot(peer->id), "enabled", true))
-                  result = tools::fail("Der andere Bot ist nicht verfügbar.");
-                else {
-                  std::unique_lock<std::mutex> inference(peer->inference_mu, std::try_to_lock);
-                  CancelPtr review_cancel;
-                  {
-                    std::lock_guard<std::mutex> lk(mu_);
-                    if (inference.owns_lock() && peer->running.empty() && !peer->want &&
-                        !peer->warming && !peer->warm_pending && !peer->resetting && !peer->wipe_pending &&
-                        !peer->reset_pending && !peer->routine_pending && !peer->goal_on && !peer->goal_arm) {
-                      review_cancel = std::make_shared<Cancel>(cancel.get());
-                      peer->peer_review_cancel = review_cancel;
-                    }
-                  }
-                  if (!review_cancel) result = tools::fail("Der andere Bot arbeitet gerade; Zweitprüfung später erneut anfordern.");
-                  else {
-                    struct ReleaseReview {
-                      Engine &engine;
-                      Bot &peer;
-                      ~ReleaseReview() {
-                        engine.clear_background(peer);
-                        std::lock_guard<std::mutex> lk(engine.mu_);
-                        peer.peer_review_cancel.reset();
-                      }
-                    } release{*this, *peer};
-                    Val messages = Val::array(), sys = Val::object(), req = Val::object();
-                    sys["role"] = "system";
-                    sys["content"] = "Unabhängige Zweitprüfung. Lies die vorliegenden Angaben kritisch. "
-                        "Führe KEINE Aktionen aus, nutze KEINE Werkzeuge. Nenne fehlende Nachweise, "
-                        "Widersprüche oder unvollständige Anforderungen. Keine erfundenen Quellen. "
-                        "Antworte auf Deutsch in maximal sechs kurzen Sätzen.";
-                    messages.push(sys);
-                    Val material = Val::object();
-                    material["goal"] = clip(jstr(b.goal, "text"), 2800);
-                    material["proposed_summary"] = clip(jstr(args, "summary"), 2000);
-                    material["review_question"] = clip(jstr(args, "question"), 500);
-                    if (const Val *r = b.goal.find("requirements")) material["requirements"] = *r;
-                    if (const Val *r = b.goal.find("plan")) material["plan"] = *r;
-                    if (const Val *r = b.goal.find("evidence_pages"); r && r->isArr()) {
-                      Val pages = Val::array();
-                      size_t n = 0;
-                      for (const auto &p : r->asArr()) {
-                        if (n++ >= 8) break;
-                        Val page = Val::object();
-                        page["url"] = clip(jstr(p, "url"), 500);
-                        page["text"] = clip(jstr(p, "text"), 1600);
-                        pages.push(page);
-                      }
-                      material["evidence_pages"] = pages;
-                    }
-                    req["role"] = "user";
-                    req["content"] = mj::dump(material);
-                    messages.push(req);
-                    Val review_body = Val::object();
-                    review_body["messages"] = messages;
-                    review_body["max_tokens"] = (double)std::max(128L, std::min(512L, envl("MAG_ROOM_PEER_REVIEW_TOKENS", 256)));
-                    review_body["temperature"] = 0.0;
-                    review_body["chat_template_kwargs"] = template_kwargs(room_.bot(peer->id));
-                    // Snapshot the peer's entire warmed conversation KV state.
-                    // Restoring only its system prefix would make the next
-                    // turn prefill the complete conversation again on CPU.
-                    const std::string backup = "mag-peer-review-" + peer->id + ".bin";
-                    std::string backup_error;
-                    if (!llm::slot_save(peer->backend, backup, &backup_error)) {
-                      result = tools::fail("Zweitprüfung ohne gesicherten Peer-KV-Cache verweigert: " + clip(backup_error, 160));
-                    } else if (review_cancel->stopped()) {
-                      result = tools::fail("Der andere Bot hat einen eigenen Zug begonnen.");
-                    } else {
-                      // A peer's own work can stop the optional review.
-                      start_background(*peer);
-                      const auto review = llm::chat(peer->backend, review_body, review_cancel.get(), {}, 0);
-                      std::string restore_error;
-                      const bool restored = llm::slot_restore(peer->backend, backup, &restore_error);
-                      if (!restored) {
-                        llm::slot_erase(peer->backend, &restore_error);
-                        result = tools::fail("Peer-KV konnte nicht wiederhergestellt werden; Cache wurde sicher geleert.");
-                      } else if (!review.ok() || trim(review.content).empty())
-                        result = tools::fail("Unabhängige Zweitprüfung nicht verfügbar: " + clip(review.error, 160));
-                      else {
-                      Val entry = Val::object();
-                      entry["by"] = peer->id;
-                      entry["summary"] = clip(jstr(args, "summary"), 2000);
-                      entry["review"] = clip(trim(review.content), 2000);
-                      entry["goal_revision"] = jnum(b.goal, "revision");
-                      if (!b.goal["peer_reviews"].isArr()) b.goal["peer_reviews"] = Val::array();
-                      b.goal["peer_reviews"].push(entry);
-                      if (b.goal["peer_reviews"].arr->size() > 6) b.goal["peer_reviews"].arr->erase(b.goal["peer_reviews"].arr->begin());
-                      result = save_goal(b) ? tools::told("Unabhängige Zweitprüfung durch " + peer->id + ": " + trim(review.content),
-                                                        "Zweitprüfung gespeichert.")
-                                            : tools::fail("Zweitprüfung konnte nicht gespeichert werden.");
-                      }
-                    }
-                  }
-                }
               }
             } else if (c.name == "browser_pay" && assist && vm::valid_name(jstr(me, "vm"))) {
               // First the purchase, by Chris's rules (a consent card or his auto mode
@@ -5310,7 +4770,7 @@ private:
             result = tools::fail(e.what());
           }
         }
-        if (bot_dialogue && own_chat && vm_step && !bad_args && !cancel->stopped()) {
+        if (autonomous_round && own_chat && vm_step && !bad_args && !cancel->stopped()) {
           const bool confirmed = result.ok && !jstr(result.fs_evidence, "kind").empty();
           const std::string signature = sha256_hex(c.name + "\n" + mj::dump(args));
           const bool has_direction = jstr(will_at_request, "status") == "open";
@@ -5484,7 +4944,6 @@ private:
         }
       }
       if (cancelled) break;
-      if (t.yielded) break; // the other bot does it; this one says nothing more
       if ((!goal_live(b) && !autonomous_round && mono_ms() > deadline) || step == room_.cfg.max_steps) {
         if (autonomous_round) {
           slice_handoff = true; // technical work boundary, not a goal failure
@@ -5526,19 +4985,18 @@ private:
     // A settings/Stop cancellation may happen after the model sent its last
     // token but before the final flush. Never turn withheld bot tokens into a
     // new visible reply after the exchange was interrupted.
-    if ((reason == "bot" || reason == "autonomous") && (cancelled || cancel->stopped())) {
+    if (autonomous_round && (cancelled || cancel->stopped())) {
       if (!t.id.empty()) room_.update(t.id, [](Val &m) { m["state"] = "stopped"; }, true);
       tag_turn(b, t);
-      after_turn(b, t, reason, false, false, false, "");
+      after_turn(b, t, reason);
       return;
     }
     const std::string unshown = t.held + t.tail;
     const bool pass = !slice_handoff && !t.visible && t.steps == 0 && t.id.empty() && !failed &&
-                      (trim(unshown).empty() || group_chat::is_pass(unshown) || group_chat::name_only(unshown, names()));
+                      (trim(unshown).empty() || reply::is_pass(unshown) || reply::name_only(unshown, names()));
     if (pass) {
       tag_turn(b, t);
-      // A Stop without any output is not a PASS: it must not rest the room.
-      after_turn(b, t, reason, false, !cancelled, false, "");
+      after_turn(b, t, reason);
       return;
     }
     if (failed && goal_live(b) && trim(unshown).empty() &&
@@ -5550,18 +5008,16 @@ private:
     }
     emit_text(b, t, "", name, reason, true);
     // Scheduling is separate from speech: do not invent a bot message
-    // when a recovery boundary or tool-only turn yields to the peer.
-    const bool handoff = (reason == "bot" || reason == "autonomous") &&
+    // when a turn of its own ends at a recovery boundary or with tools only.
+    const bool handoff = autonomous_round &&
         !pass_enabled && !cancelled && !cancel->stopped() &&
         (slice_handoff || (t.steps > 0 && (t.id.empty() || room_.text_len(t.id) == 0)));
     if (handoff && t.id.empty()) {
-      after_turn(b, t, reason, false, false, false, "", true);
+      after_turn(b, t, reason);
       return;
     }
     ensure_message(b, t, reason);
     if (t.id.empty()) return;
-    // A bot that wanted to do what the other one already does leaves no message in the chat.
-    if (t.yielded) room_.update(t.id, [](Val &m) { m["yielded"] = true; });
     show_thoughts(t);
     std::string text;
     bool wants_more = false;
@@ -5573,7 +5029,7 @@ private:
           bool more = false;
           p["text"] = strip_markers(jstr(p, "text"), &more);
           wants_more = wants_more || more || t.more;
-          if (group_chat::is_pass(jstr(p, "text"))) p["text"] = ""; // also a PASS after a step
+          if (reply::is_pass(jstr(p, "text"))) p["text"] = ""; // also a PASS after a step
           const std::string piece = trim(jstr(p, "text"));
           if (!piece.empty()) text += (text.empty() ? "" : "\n\n") + piece;
         }
@@ -5589,24 +5045,21 @@ private:
       m["stats"] = stats;
     });
     tag_turn(b, t);
-    // Saying the same thing again is a PASS, however it is worded; so is a
-    // bare acknowledgement when nobody asked this bot anything.
-    const std::string norm = group_chat::norm_reply(text);
+    // Saying the same thing again is a PASS, however it is worded.
+    const std::string norm = reply::norm_reply(text);
     bool repeat = false;
     if ((pass_enabled || !autonomous_round) && !cancelled && !failed && t.steps == 0 && !norm.empty()) {
       std::lock_guard<std::mutex> lk(mu_);
       repeat = std::find(b.said.begin(), b.said.end(), norm) != b.said.end();
       if (!repeat) b.said.push_back(norm);
-      if (reason == "bot" && bot_filler_reply(norm)) repeat = true;
     }
     if (repeat) {
       room_.remove(t.id);
-      after_turn(b, t, reason, false, true, false, "");
+      after_turn(b, t, reason);
       return;
     }
     if (on_answer && !cancelled) on_answer(name, failed ? error : text, (now_ms() - t.started) / 1000, failed);
-    after_turn(b, t, reason, !cancelled && !failed && !trim(text).empty(), false,
-               !autonomous_round && wants_more && t.ok_tool && t.last_ok && !cancelled && !failed, t.tool_sig, handoff);
+    after_turn(b, t, reason, !autonomous_round && wants_more && t.ok_tool && t.last_ok && !cancelled && !failed, t.tool_sig);
     if (!cleared(t)) publish_pages(b, me, t.id, text);
   }
 
@@ -5675,41 +5128,16 @@ private:
   }
 
   // Decides what a finished turn triggers.
-  void after_turn(Bot &b, const TurnState &t, const std::string &reason, bool visible, bool passed, bool wants_more, const std::string &tool_sig,
-                  bool recovery_handoff = false) {
-    const Val bots = room_.bots();
+  void after_turn(Bot &b, const TurnState &t, const std::string &reason, bool wants_more = false, const std::string &tool_sig = "") {
     std::lock_guard<std::mutex> lk(mu_);
-    // Read the already synchronized limit. Taking a stale room snapshot
-    // before this lock could undo a simultaneous settings_changed() update.
-    const long limit = round_limit_;
     if (t.routine || !t.goal_id.empty()) return;
-    const bool autonomous_turn = reason == "autonomous" || (reason == "bot" && auto_burst_);
-    if (dialogue_stopped_ && (reason == "bot" || reason == "autonomous")) return;
-    if (autonomous_turn && !auto_enabled_) return;
-    // Only a visible answer is a round; a PASS or a stopped turn gives it back.
-    if (reason == "bot" && !visible && bot_turns_ > 0) --bot_turns_;
-    size_t active = 0;
-    for (auto &c : bots.asArr())
-      if (jbool(c, "enabled", true)) ++active;
-    if (passed && pass_enabled_) {
-      ++passes_;
-      if (group_chat::conversation_rests(passes_, active))
-        for (auto &o : bots_)
-          if (o->reason == "bot") o->want = false;
+    if (reason == "autonomous") {
+      // The bot rests after a turn of its own, whatever came of it.
+      auto_last_ms_ = now_ms();
       return;
     }
-    // A recovery yield is an internal scheduler event, not a PASS or a
-    // fabricated conversation message. If both bots cannot produce anything
-    // useful, let the normal auto-chat cooldown run before the next attempt.
-    if (!visible) {
-      if (!recovery_handoff || !auto_burst_ || !auto_enabled_ || pass_enabled_) return;
-      if (++passes_ >= (int)std::max<size_t>(1, active)) {
-        auto_last_ms_ = now_ms();
-        return;
-      }
-    } else passes_ = 0;
-    // Tool work in progress belongs to the bot that owns it: it continues by
-    // itself, and only when it made real, new progress.
+    // Tool work in progress continues by itself, and only when it made real,
+    // new progress.
     if (wants_more && b.continues < 8 && tool_sig != b.last_tool_sig && !b.want) {
       b.last_tool_sig = tool_sig;
       ++b.continues;
@@ -5719,26 +5147,6 @@ private:
       return;
     }
     b.continues = 0;
-    // A finished human answer must not revive an exchange stopped while it
-    // was in flight. A separately requested tool continuation above is safe.
-    if (dialogue_stopped_ || (limit > 0 && bot_turns_ >= limit)) return;
-    for (auto &o : bots_) {
-      if (o->id == b.id) continue;
-      if (!autonomous_turn && !audience_.empty() && !audience_.count(o->id)) continue; // Chris asked someone else by name
-      bool enabled = false;
-      for (auto &c : bots.asArr())
-        if (jstr(c, "id") == o->id) enabled = jbool(c, "enabled", true);
-      if (!enabled) continue;
-      if (o->want || o->routine_pending || o->running == "routine" || o->running == "continue") continue;
-      if (autonomous_turn && o->running == "human") continue;
-      if (silenced_.count(o->id)) continue;
-      // A bot's own goal reserves only its own worker.
-      if (o->goal_on || o->goal_arm || o->resetting || o->reset_pending || o->wipe_pending) continue;
-      if (autonomous_turn && model_state(o->id) != "ready") continue;
-      o->want = true;
-      o->reason = "bot";
-    }
-    cv_.notify_all();
   }
 };
 

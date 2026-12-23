@@ -777,31 +777,8 @@ private:
     const std::string client_id = jstr(in, "client_id");
     if (client_id.size() > 64) return http::send_error(fd, 400, "Sende-ID zu lang");
     if (!client_id.empty()) m["client_id"] = client_id;
-    std::vector<std::string> to;
-    if (const Val *list = in.find("to"); list && list->isArr())
-      for (auto &b : list->asArr()) to.push_back(b.asStr());
-    // "@Lena" asks Lena and nobody else. Who is meant is settled now and kept
-    // with the message, so a later rename changes neither the past nor a chip.
-    bool mentions = false;
-    if (to.empty() && mode != "3d") {
-      std::vector<group_chat::Named> roster;
-      const Val bots = room_.bots();
-      for (auto &b : bots.asArr()) {
-        group_chat::Named n{jstr(b, "id"), {lower(jstr(b, "name")), jstr(b, "id")}};
-        if (const Val *old = b.find("aliases"); old && old->isArr())
-          for (auto &a : old->asArr()) n.names.push_back(a.asStr());
-        roster.push_back(n);
-      }
-      to = group_chat::mentioned(text, roster);
-      if (!to.empty()) {
-        mentions = true;
-        Val ids = Val::array();
-        for (auto &id : to) ids.push(id);
-        m["mentions"] = ids;
-      }
-    }
     if (mode == "3d") {
-      // A 3D order is for the worker: the bots read it as context, it asks them nothing.
+      // A 3D order is for the worker: the bot reads it as context, it asks it nothing.
       m["silent"] = true;
       m["order3d"] = jstr(in, "quality", "normal");
     } else if (mode == "image") {
@@ -897,9 +874,9 @@ private:
       }
     } else if (mode != "image" && mode != "video") {
       // A picture or a video is an order for the worker, like a 3D order above:
-      // the bots read it as context and are not asked, so they do not answer
-      // and do not order the same thing again.
-      engine_.on_human(stored, to, mentions);
+      // the bot reads it as context and is not asked, so it does not answer
+      // and does not order the same thing again.
+      engine_.on_human(stored);
     }
     http::send_json(fd, 201, out);
   }
@@ -1879,7 +1856,6 @@ private:
     if (!in.isObj()) return http::send_error(fd, 400, "JSON erwartet");
     bool net = false;
     if (!room_.update_settings([&](Val &s) {
-      if (const Val *v = in.find("bot_rounds"); v && v->type == Val::NUM) s["bot_rounds"] = std::max(0.0, std::min(1000.0, v->num));
       if (const Val *v = in.find("auto_chat"); v && v->type == Val::BOOL) s["auto_chat"] = v->b;
       if (const Val *v = in.find("auto_chat_visible"); v && v->type == Val::BOOL) s["auto_chat_visible"] = v->b;
       if (const Val *v = in.find("pass_enabled"); v && v->type == Val::BOOL) s["pass_enabled"] = v->b;

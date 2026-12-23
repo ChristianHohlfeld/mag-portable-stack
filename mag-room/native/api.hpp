@@ -2038,8 +2038,8 @@ private:
     if (duplicate) return http::send_error(fd, 409, "Diese Erinnerung existiert bereits");
     if (full) return http::send_error(fd, 409, "Maximal 64 Erinnerungen je Bot");
     if (!added) return http::send_error(fd, 500, "Erinnerung konnte nicht gespeichert werden");
-    // On the next model turn sync_memory appends the new bot-specific note
-    // without mutating its stable system prefix or the other bot's context.
+    // On the next model turn sync_memory appends the new note without
+    // mutating the stable system prefix.
     engine_.settings_changed();
     http::send_ok(fd);
   }

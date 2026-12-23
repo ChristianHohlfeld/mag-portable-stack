@@ -585,7 +585,7 @@ inline ChatResult chat(const Backend &be, Val body, const Cancel *cancel, const 
 }
 
 // ---- prompt size -------------------------------------------------------------
-// The room estimated a prompt from its JSON bytes. A long tool loop on Ultron
+// The room estimated a prompt from its JSON bytes. A long tool loop once
 // got past that estimate and the server refused it ("request (16497 tokens)
 // exceeds the available context size"). Before every call the whole prompt
 // (system, tool schemas, history, tool results, request-local cues) is now
@@ -607,10 +607,10 @@ struct PromptSize {
 // What a prompt may hold: the room's own limit, and never more than the
 // server's context minus the answer and a reserve. A small server still keeps
 // half its context for the prompt.
-inline long context_budget(long room_ctx, long ctx) {
-  if (ctx <= 0) return room_ctx;
+inline long context_budget(long budget, long ctx) {
+  if (ctx <= 0) return budget;
   const long hard = std::max(ctx / 2, ctx - kOutputTokens - kReserveTokens);
-  return room_ctx > 0 ? std::min(room_ctx, hard) : hard;
+  return budget > 0 ? std::min(budget, hard) : hard;
 }
 // A room target governs retention. An active turn may use the safe
 // slot capacity. For byte estimates allow expansion only up to half
@@ -620,8 +620,8 @@ inline long active_prompt_limit(long budget, long ctx, bool counted) {
   const long safe = context_budget(0, ctx);
   return counted ? safe : std::min(safe, std::max(budget, safe / 2));
 }
-// Where an overfull history is cut to: 40960 tokens at Ultron's 49152, the
-// same share of a smaller budget.
+// Where an overfull history is cut to: 40960 tokens of a 49152 budget, the
+// same share of a smaller one.
 inline long compact_target(long budget) {
   return std::max(1024L, std::min(kCompactTokens, budget * 5 / 6));
 }
@@ -669,8 +669,8 @@ inline bool image_size(const std::string &b, long &w, long &h) {
   }
   return false;
 }
-// Tokens of one image. The vision encoders in use (Qwen-VL: 14 px patches,
-// merged 2x2; Gemma: a fixed 256-280 tokens per image) take one token per
+// Tokens of one image. Vision encoders (14 px patches merged 2x2; Gemma:
+// a fixed 256-280 tokens per image) take one token per
 // 28x28 pixels and at least 280. An image of unknown size counts as
 // MAG_ROOM_IMAGE_TOKENS (1024), every image at most MAG_ROOM_IMAGE_TOKENS_MAX.
 inline long image_tokens_of(const std::string &url) {

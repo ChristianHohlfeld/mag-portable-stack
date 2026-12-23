@@ -13,15 +13,34 @@ hand, a minor version for new features, a patch for fixes.
   (NUMA0, :8191, MTP, vision; internal ID `lena`, which the Kern training's
   freeze hook names). Retired, weights kept: Noah (DaisyRose 27B), Ultron
   (Qwen 3.8 27B on an MI50), the Qwen4 catalog entry and the GLM-5.3/Maya
-  switch. `ops/models/install.sh` takes a bot the repository no longer
-  declares out of the installed manifest, stops its server and moves its
-  drop-in, the MI50 launcher and the Maya units to
-  `/usr/local/lib/mag-models/retired`; it no longer adds Qwen to a manifest.
-  The audit gateway knows one backend. The bot sheet has no backend switch
-  and no hardware profiles; with one bot the settings show "Eigenständigkeit"
-  instead of "Bots miteinander" and no length of talk between bots. A fresh
-  room starts with one bot. `ops/ci/check.sh` refuses a second bot or a
-  catalog.
+  switch. The audit gateway knows one backend. A fresh room starts with one
+  bot. `ops/ci/check.sh` refuses a second bot or a catalog.
+- Clean from the page to the model (Chris, 2026-12-23): everything that only
+  existed for a second bot or a second model is out.
+  - Room: every message of Chris is for the bot. No @mentions, no addressing
+    by name, no "du nicht", no lead between bots, no rounds of bots answering
+    each other (`bot_rounds`, `MAG_ROOM_BOT_ROUNDS`), no peer review
+    (`goal_peer_review`), no separate contexts per bot, no backend switch, no
+    hardware profiles, no request shaping for Mistral or DaisyRose.
+    `group_dispatcher.hpp` is `reply_filter.hpp`.
+  - Eigenständigkeit stays (`auto_chat`, `pass_enabled`,
+    `auto_chat_visible`): between two own turns the bot now rests
+    `MAG_ROOM_AUTO_CHAT_INTERVAL_S` from the end of the last one. A correction
+    after a finished browser task takes it up again without addressing.
+  - Page: no mention picker and chips, no whisper, no settings for talk
+    between bots, no GPU states.
+  - Model layer: `mag-modeld` runs CPU llama.cpp servers and nothing else. GPU
+    bots, variants, the mode switch, hardware profiles, local model folders,
+    drafter builds, the MI50 launcher and guard, the Maya units and scripts,
+    the gfx906 build and patch, the benchmarks and their documents are
+    removed; the installer has no transition code.
+  - Idol: the queue no longer yields to or preempts a chat model on the MI50;
+    one lock, one line.
+  - Host (by hand, once, nothing deleted): retired weights are in
+    `~/models/_abgeloest`, the old model layers' configuration and state, dead
+    room state files and the retired speech files in
+    `/var/lib/mag-archiv/abgeloest-20261223`, saves of retired VMs in the VM
+    archive.
 - Promptgraph for Grok: `mag-promptgraph-mcp` runs Promptgraph's MCP server
   over HTTP on 127.0.0.1:18791 (sandboxed, loopback only, CPUs 28-55), public
   through the Gitea Funnel as `https://mag.tail3e02ae.ts.net/promptgraph/mcp`

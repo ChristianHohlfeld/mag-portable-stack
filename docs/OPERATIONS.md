@@ -101,17 +101,16 @@ sudo /usr/local/lib/mag-models/mag-modeld ctl lena restart  # start | stop | res
 ### One model
 
 `ops/models/models.json` declares the one model (Gemma 4, internal ID `lena`,
-:8191). A deploy keeps its installed spec, takes every bot the repository no
-longer declares out of `/usr/local/lib/mag-models/models.json`, stops that
-bot's server and moves its drop-in to `/usr/local/lib/mag-models/retired`
-(2026-12-23: Noah/DaisyRose, Ultron/Qwen, the Qwen4 catalog, the GLM/Maya
-switch). The copy of the manifest from before is
-`models.json.before-one-model.<time>` next to it. Weights are never deleted.
+:8191), and a deploy keeps its installed spec. The room has one bot and no
+addressing; the supervisor knows one kind of server, llama.cpp on the CPU.
 
-The room's roster is its own state: a bot that was retired is taken out of
-`/var/lib/magbot/room/bots.json` and `agents.json` once, with the room
-stopped (copy both first). `mag-agent-drift` then archives that bot's VM
-(`/var/lib/libvirt/images/magbot/archive/`); nothing of it is deleted.
+What was there before (2026-12-23: Noah/DaisyRose, Ultron/Qwen, the Qwen4
+catalog, the GLM/Maya switch, the room's talk between bots) is gone from the
+repository and was moved off the live paths of the host, nothing deleted:
+weights to `/home/chris/models/_abgeloest`, configuration and state of the
+old model layers and the room to `/var/lib/mag-archiv/abgeloest-20261223`
+(with a list of what came from where), the VMs of retired bots and their
+saves to `/var/lib/libvirt/images/magbot/archive/`.
 
 To run a different model, replace the spec of `lena` in the repository and
 install it with `MAG_REPLACE_MODEL_CONFIG=lena` (stop the model first with
@@ -337,7 +336,7 @@ secret ever reaches it, `ops/security/secrets-scan.sh` finds where and
 | `/var/backups/mag-stack/<id>` | rollback copy per release | no |
 | `/var/backups/mag-full` | backup archives | n/a |
 | `/opt/mag-scene`, `/opt/mag-stt`, `/opt/mag-audit` | installed layers | no |
-| `/opt/mag-tts` | retired voices (Supertonic 3), no longer served; kept on disk | no |
+| `/var/lib/mag-archiv`, `/home/chris/models/_abgeloest` | what was retired: old model layers, room state, weights; nothing runs from here | no |
 | `/etc/mag-acme`, `/etc/mag-nginx`, `/etc/nginx`, `/etc/magbot`, `/etc/mag-audit` | configuration | yes |
 
 ## Never

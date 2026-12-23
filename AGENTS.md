@@ -57,14 +57,12 @@ bot, a second model server, a catalog of alternatives or a model switch
 (`ops/ci/check.sh` refuses them): a different model replaces this one.
 Cores 14-27 stay free for it; nothing else moves onto the physical cores 0-27.
 
-Retired on 2026-12-23, weights kept on the disk and never deleted: Noah
-(DaisyRose 27B, :8192), Ultron (Qwen 3.8 27B on an MI50, :8193), the Qwen4
-catalog entry and the GLM-5.3/Maya switch. `ops/models/install.sh` takes a bot
-the repository no longer declares out of the installed manifest, stops its
-server and moves its drop-in, the MI50 launcher and the Maya units and
-journals to `/usr/local/lib/mag-models/retired`. The supervisor's code for a
-GPU bot (`gpu: mi50`, `run-mi50.sh`, `gpu-guard.py`, `maya-*.py`) is still in
-the repository, unused and not installed; no manifest reaches it.
+Retired on 2026-12-23: Noah (DaisyRose 27B), Ultron (Qwen 3.8 27B on an
+MI50), the Qwen4 catalog entry and the GLM-5.3/Maya switch. Their code is gone
+from the repository (GPU bots, variants, hardware profiles, the mode switch,
+the MI50 launcher and guard, the benchmarks); the supervisor knows one kind of
+server, llama.cpp on the CPU. Their weights and state were moved, not deleted
+(`~/models/_abgeloest`, `/var/lib/mag-archiv`). Do not bring any of it back.
 
 The model layer makes no automatic replacements or downloads. Normal deploys
 preserve the installed spec of the declared bot. An explicit model change uses
@@ -79,21 +77,26 @@ size and SHA256. It starts
 hand or from a deploy; use `mag-modeld ctl <bot> start|stop|restart|freeze|thaw`.
 A model file has exactly one writer: never start a second download on a file
 another process has open. Never delete a model file, including the retired
-DaisyRose, Qwen, DeepSeek, Ornith and Flint weights.
+weights in `~/models/_abgeloest`.
 
 Each server has one slot, no host prompt cache and no context checkpoints.
-The room keeps an append-only prompt log per bot so the server only evaluates
-new tokens; never rewrite what was already sent. The trash button erases the
-slot of every server (`/slots/0?action=erase`) and restores only the saved
+The room keeps an append-only prompt log for the bot so the server only
+evaluates new tokens; never rewrite what was already sent. The trash button
+erases the server's slot (`/slots/0?action=erase`) and restores only the saved
 system-prefix state; no conversation is ever saved to or restored from disk.
 
 ## Room model
 
+The room has one bot, and every message of Chris is for it: there is no
+addressing, no @mention, no second voice and no talk between bots. The record
+of the bot is still one entry of a list (`bots.json`, id `lena`), and this
+file says "a bot" where it means that one.
+
 Everything in the timeline is one message type (text, bot work with its
 steps, files, 3D results), stored one JSON file per message. A 3D result is a
 normal message; deleting it also deletes its files and its Idol job directory.
-The bots build scenes from the 3D models in the chat (`models_3d`,
-`scene_3d`; every bot, with or without a VM): `mag-scene` runs the pinned
+The bot builds scenes from the 3D models in the chat (`models_3d`,
+`scene_3d`; with or without a VM): `mag-scene` runs the pinned
 Blender on the CPU (cores 28-55, no device access, never the MI50), reads
 what each figure is, gives animals and two-legged figures a skeleton and
 moves their limbs; a long body without legs (a snake, a fish) gets a chain
@@ -171,8 +174,8 @@ A bot's name is the one source of truth for how it is called and where its
 site lives: `<name>.bot.stardenburg.de` (tailnet only; nginx hands these
 hosts to the room, which serves the folder the bot's VM published). Bots are
 renamed in the settings; earlier names, the bot id and the VM name
-(`agentN`) redirect to the current address. The ids `lena`/`noah` and the
-VM binding never change with a name.
+(`agentN`) redirect to the current address. The id `lena` and the VM
+binding never change with a name.
 Each bot has its own closed VM (browser, shell, files), bound to the bot's
 id. In the bot's panel the owner sees that browser live and works in it, has
 a real terminal in the VM (a PTY as user `bot`, xterm.js) and browses, opens,
@@ -232,17 +235,14 @@ the bot named and Tab). Cards are sealed in `STATE/pay/cards.enc`
 (AES-256-GCM, key `STATE/pay/vault.key`, 0600); the security code is never
 stored; the page and the bots see brand and last four digits only.
 The room drives a browser task as a goal kept outside the prompt log
-(`STATE/goals/<bot>.json`): the addressed bot is the lead as soon as the
-task is given, and while it is open that bot handles its follow-ups. Peers can answer
-unaddressed or independently addressed messages and run their own jobs.
-The goal owner uses its acting tools and requests its consent. "Noah du nicht"
-stops only him. The goal stays across a restart
+(`STATE/goals/<bot>.json`): the goal is open as soon as the task is given,
+and while it is open the bot's turns belong to it. The goal stays across a restart
 and across "Done?" / "Und?" / "Hallo"; a correction updates its text; Trash
 and Stop end it. It ends only with `goal_finish` or `goal_blocked`. A stop
 without a tool call is another step, not a result. A card that ended
 without a yes is a real blocker. Without a browser goal, a bot that only
 announces the next step is still sent on, three times a turn at most.
-The bots read the whole chat: text files inline, 3D orders and their
+The bot reads the whole chat: text files inline, 3D orders and their
 results, images and documents. A document is read for them once: the text of
 a PDF (OCR on the first pages of a scan), a Word, OpenDocument or PowerPoint
 file is part of the message, and a long one continues as `<name>.txt` next to
@@ -318,8 +318,8 @@ after it by themselves; the bots order 3D and videos too
 (`photo_to_3d`, `video_generate`); a lock file that
 cannot be taken never fails a job. Hunyuan models are not to be fetched
 (licence).
-The bots share a notebook of skills (`skill`: list, read, save; `skills.json`
-in the room state): how they do recurring work, with the steps, how to check
+The bot keeps a notebook of skills (`skill`: list, read, save; `skills.json`
+in the room state): how it does recurring work, with the steps, how to check
 the result and what needs Chris's approval. A skill describes work and grants
 nothing; credentials are refused. Chris reads and removes them in the settings.
 Before a consequential action (send, buy, delete, publish, set up a
@@ -349,11 +349,8 @@ same actions everywhere: set up, change, pause, run now, delete
 (`POST /api/routines`, `PUT`/`POST`/`DELETE /api/routines/<id>`). A bot
 sets up and changes its jobs with the same tool (`routine` add, update,
 pause, resume, run, remove; add and update by Chris's rules for routines).
-A job is its bot's: it runs as that bot's turn, in that bot's VM. Routine
-instructions and replies and internal Will updates stay out of peer models’
-contexts. The room also removes identifiable foreign job entries from older
-prompt logs once. Background inference uses a lower CPU weight on that bot’s own
-model unit.
+A job runs as the bot's turn, in its VM. Background inference uses a lower
+CPU weight on the model unit.
 Plugins are remote MCP servers Chris connects in the settings and gives to a
 bot in its sheet (`plugins` of the bot; `STATE/mcp/servers.json`, a token in
 `STATE/mcp/<id>.secret`, never in a prompt, a log or the page). The room
@@ -407,8 +404,7 @@ and „Ab hier vorlesen“ keep going through later and still-arriving messages
 until Stop, on one audio chain, also while the screen is dark. Nothing plays
 by itself. Piper sounded
 robotic and is no option (Chris, 2026-11-13); replace the model only with a
-better one. Never bring a server path for speech back. The retired files
-stay on disk (`/opt/mag-tts`, the owner's cache).
+better one. Never bring a server path for speech back.
 Dictation is local and live: the microphone button sends 16 kHz PCM to the
 room while Chris speaks (`/api/stt/live`), `mag-stt` recognizes it and the
 text grows in the message field; a sentence followed by a pause is final.
@@ -417,7 +413,6 @@ TDT as GGUF, pinned in `ops/stt`), CPU only on cores 28-55, with the model
 always loaded. No cloud recognizer, no stored recording, and the journal gets
 numbers, never what was said. The microphone is asked for when the button
 goes down and stays open for a minute after a dictation, so nothing waits.
-The retired whisper model stays on disk like every other model.
 
 Access: only the owner logins in `access.json`, attested per request by the
 Tailscale whois subrequest of nginx. There are no guests.
@@ -425,47 +420,32 @@ Tailscale whois subrequest of nginx. There are no guests.
 ## Default bot execution contract
 
 Enforce autonomy centrally in the C++ engine and the shared system prompt.
-Chris revoked the ban on bot-triggered room turns on 2026-11-04.
-In the MAG group room, bot messages may trigger another bot's response, including
-explicit @mentions, follow-up questions, corrections and disagreement. Bots see
-other bots' room messages as context and talk to each other naturally like
-humans, server-side and without any client connected. A human message without
-an addressee is answered by ALL active bots; then the bots keep talking on their
-own. The unified "Bots miteinander" settings control autonomous starts
-(`auto_chat`), follow-up replies (`bot_rounds`, 0 = truly unlimited),
-voluntary ending (`pass_enabled`) and owner readability
-(`auto_chat_visible`). Opening an autonomous session is not counted as
-a follow-up reply; the same limit applies after a human message.
-With PASS enabled, a bot may decide not to contribute: PASS is invisible,
-including as the text after a step. A duplicate answer or bare acknowledgement
-is also suppressed. With PASS disabled, a bot must supply a new contribution:
-PASS, empty output, duplicate filler and forbidden tool attempts are corrected
-once, then a visible error ends the problematic turn. No tool is executed in
-unattended bot dialogue. Without browser/SSE, the room starts fresh autonomous
-sessions after a short idle interval (60 s by default,
-`MAG_ROOM_AUTO_CHAT_INTERVAL_S`, minimum 5 s) for bots whose models are ready
-and who have no pending human task. A newly received human message reserves
-15 s for the human before a fresh spontaneous session. New human input and Stop
-immediately preempt active bot rounds. The system prompts and PASS handling
-apply to all bots. Qwen uses a smaller conversation budget to leave room in its
-16k context. The starting bot rotates across restarts. The room never silently imposes
-a separate hidden fuse or rounds cap, and room markers `[[MAG:…]]` never
-reach the chat.
-An explicit @mention decides who is asked: after `@Lena …` only Lena answers
-and takes part until Chris writes again. Noah gets no turn, not even one to
-PASS; he reads the message as context (`Chris an Lena: …`) and never treats
-it as his task. Several mentions or `@alle` mean all of them; a name without
-@ addresses as before. A mention is stored with the message as the bot's id,
-so the page's chip and the meaning follow a rename; earlier names keep
-working. The message field suggests the bots after `@`.
-Chris can take a bot out in two ways, and both hold across reloads, deploys
+A message of Chris is always answered by the bot; a new one and Stop end
+whatever it was doing by itself at once. A correction after a finished browser
+task takes that task up again without any addressing.
+Eigenständigkeit (settings; Chris revoked the ban on turns nobody asked for on
+2026-11-04) lets the bot take turns of its own, server-side and without any
+client connected: `auto_chat` switches them on, `pass_enabled` lets it leave
+one out, `auto_chat_visible` shows them to the owner. The bot starts one when
+its model is ready, it is idle, no task of Chris is pending and it has rested
+`MAG_ROOM_AUTO_CHAT_INTERVAL_S` (60 s by default, minimum 5 s) since the END
+of its last own turn; a message of Chris reserves 15 s for him first. In an
+own turn it may update its Will and work in its own VM; every other tool is
+refused there. With PASS enabled it may decide not to contribute: PASS is
+invisible, including as the text after a step. A duplicate answer or bare
+acknowledgement is also suppressed. With PASS disabled it must supply a new
+contribution: PASS, empty output, duplicate filler and forbidden tool attempts
+are corrected once, then a visible error ends the problematic turn. The room
+never silently imposes a separate hidden fuse, and room markers `[[MAG:…]]`
+never reach the chat.
+Chris can take the bot out in two ways, and both hold across reloads, deploys
 and reboots. Paused (the dot in front of its name in the header, or its
 sheet): the bot gets no turn and makes no model request, its model stays
 loaded, and when it is back it reads what it missed. Switched off (its sheet,
 `mag-modeld ctl <bot> stop`): the model server stops and frees its memory;
-the weights stay on disk. A paused bot that is asked by name does not answer,
-and the room says so. A pause changes no prompt. Per-backend model turns remain serial
-(one request per -np 1 slot).
+the weights stay on disk. While it is paused the room says so when Chris
+writes. A pause changes no prompt. Model turns are serial (one request per
+-np 1 slot).
 What a model writes is never shown raw, and never trusted to be well formed:
 the room reads channel markup itself (thoughts are thoughts, kept with the
 message but never shown in the chat; no tag reaches the chat), ends a generation that runs in circles or whose tool call runs
@@ -478,9 +458,8 @@ scene for `scene_3d`, `{"name": …, "arguments": …}`) is no call: the room
 takes it out of the text and tells the bot once to make the call for real.
 Code in an answer longer than 12 lines is folded like a step (its first lines
 as a preview, Kopieren in its head).
-This permission is for room conversation, not unrestricted autonomous tool work.
-Outside room dialogue, continue tools only on a successful tool result, distinct
-progress and [[MAG:WEITER]]; otherwise remain idle. An open browser goal does
+In a turn Chris asked for, continue tools only on a successful tool result,
+distinct progress and [[MAG:WEITER]]; otherwise remain idle. An open browser goal does
 not need that marker: the next human message continues it, and inside the
 turn a missing tool call is another step.
 Never fake tool results or treat a site access restriction as a cookie issue
@@ -490,7 +469,7 @@ weaken guest sandboxing or introduce headless-stealth bypasses. Test VM
 lifecycle against a disposable VM; never use a user's existing bot as a
 destructive test target.
 
-Keep regression coverage for idle autonomy, cancellation, bounded bot dialogue
-and single-owner tool continuation. The CI fixture uses a fake model and a
+Keep regression coverage for idle autonomy, cancellation, the rest between
+own turns and tool continuation. The CI fixture uses a fake model and a
 fake guest runner; it does not prove the deployed models or the browser in
 the existing VMs work.

@@ -132,7 +132,7 @@ python3 ops/scene/tests/test_animal.py
 python3 ops/scene/tests/test_worker.py
 python3 ops/forma/tests/test_bridge.py      # forma MCP bridge (MAG_FORMA_TEST_MCP=<forma-mcp> also models a real cube)
 python3 devices/s23/tests/test_s23ctl.py      # phone control daemon
-./build/test-group-dispatcher                 # room
+./build/test-reply-filter                 # room
 ./build/test-model-text
 python3 mag-room/tests/test_native.py
 ```

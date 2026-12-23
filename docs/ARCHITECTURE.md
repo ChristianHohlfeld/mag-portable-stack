@@ -2,8 +2,7 @@
 
 One home server, one user (Chris, phone and desktop), one room, one model
 (Gemma 4, one bot, internal ID `lena`; since 2026-12-23 there is no second bot
-and no second model server. Passages below that still speak of Noah, Qwen or
-Maya describe retired layouts; `AGENTS.md`, "Models", is authoritative).
+and no second model server).
 This document describes the processes, how a request travels, where state
 lives and what happens on a restart. Installation is in
 [INSTALL.md](INSTALL.md), day-to-day operation in
@@ -114,11 +113,12 @@ phone tools only while its token file exists.
    `/var/lib/magbot/room/access.json` (re-read when the file changes).
    There are no guests. A loopback request without identity is "local": it
    may read and chat, nothing destructive.
-4. The room calls the models only through `mag-audit-gateway`
+4. The room calls the model only through `mag-audit-gateway`
    (127.0.0.1:8080). The gateway picks the server by the bot's slot
    header and writes every request and answer to the audit log. The nft
    table `mag_audit` rejects any other local user that tries to reach
-   ports 8191/8192 directly.
+   port 8191 directly (8192 and 8193, the retired servers' ports, stay
+   closed).
 5. The room's own outbound web traffic (`web_search` through Brave, remote
    MCP plugins) goes through the audit web proxy on 127.0.0.1:8888, which
    logs it fully. The trust store for that is
@@ -164,26 +164,14 @@ everything else runs on CPUs 28-55.
 `mag-cpu-tune.service` runs before the models: performance governor,
 uncore frequency fixed at its maximum, energy bias 0, C1E disabled.
 
-The model uses the CPU-only llama.cpp runtime. The rest of this section is
-the retired MI50 bot, kept for reference: Qwen (`qwen`, port 8193)
-used the separate HIP gfx906 build from `ops/models/build-runtime.sh hip`
-and a single local Q6 GGUF in `/home/chris/models/qwen3.8-27b`.
-Its launch arguments enable Flash Attention and use a `q8_0` K and V cache.
-The launcher inspects the GGUF tensor directory before trying embedded
-NextN/MTP with up to two draft tokens. If the MTP server exits before it
-responds successfully to `/health`, the launcher retries within the same
-GPU guard with speculation disabled.
-The model installer schedules the HIP build in the background if the ROCm
-6.3.4 toolchain is present. The gateway routes by stable bot ID. Each model
-server exposes its own slot 0.
+The model uses the CPU-only llama.cpp runtime; no bot model runs on the
+MI50. The gateway routes by the stable bot ID, and the model server exposes
+its one slot 0.
 
-Idol takes precedence as soon as work is queued. The queue holds a shared
-lock on `/var/lib/mag-idol/gpu.lock.idol`, and each GPU stage also holds it
-across worker restarts. Qwen's guard detects that lock and ends and reaps
-llama-server before releasing the exclusive `/var/lib/mag-idol/gpu.lock`.
-Once Idol is idle, the guard takes the GPU lock, unloads any cached H3
-context, and starts a fresh llama-server. The MI50's power cap is clamped
-down to 72 W before Idol starts. `mag-scene` keeps device access disabled.
+The MI50 is Idol's: each GPU stage holds `/var/lib/mag-idol/gpu.lock`
+exclusively, also across worker restarts, and a stage that cannot take the
+lock waits for it and never fails. The MI50's power cap is clamped down to
+72 W before Idol starts. `mag-scene` keeps device access disabled.
 
 Heat is answered by the card's clocks before anything is paused. At 82 °C
 the worker sets `power_dpm_force_performance_level` to `manual` and limits
@@ -213,8 +201,8 @@ held stage, restores the stage name, and puts the clocks back on auto.
 | `auth.hpp` | Tailscale LocalAPI whois for nginx, HMAC proof, owner check, CSRF |
 | `room.hpp`, `room_model.hpp` | configuration, event bus, the message store, bots, settings |
 | `llm.hpp` | llama-server client through the audit gateway: chat stream, slot actions; what a model wrote made fit for the chat |
-| `engine.hpp` | who answers when: turns, append-only prompt log, context budget, PASS, reset and restore of a bot |
-| `group_dispatcher.hpp` | pure helpers of the group dialogue (tested by `test_group_dispatcher.cpp`) |
+| `engine.hpp` | the bot's turns: answers, own turns, append-only prompt log, context budget, PASS, reset and restore |
+| `reply_filter.hpp` | pure helpers for what a reply may show: PASS, silent markers, speaker tags (tested by `test_reply_filter.cpp`) |
 | `tools.hpp` | tool schemas and dispatch |
 | `vm.hpp`, `guest_pty.hpp`, `browser_udp.hpp`, `browser_recovery.hpp` | guest exec with live output, file writes, browser controller, terminal, VM tokens |
 | `site.hpp` | bot web pages: HTML blocks and `www` files published on the bot's site, shown as live previews |
@@ -234,7 +222,7 @@ Other binaries built from this tree: `mag-modeld`, `mag-audit-gateway`,
 
 The page is plain JavaScript without a build step (`mag-room/web`):
 `core.js` (store and live connection), `messages.js` (timeline),
-`composer.js`, `mention.js`, `dictate.js` and `capture.js` (dictation),
+`composer.js`, `dictate.js` and `capture.js` (dictation),
 `speak.js` (reading aloud), `viewer3d.js` (WebGL2 viewer), `live.js` (VM
 browser and terminal), `files.js` (file folder), `panels.js` (header and
 the settings sheet). Its few libraries (marked, DOMPurify, highlight.js,
@@ -262,7 +250,7 @@ Everything the room keeps is below `/var/lib/magbot/room` (`STATE`):
 
 Everything in the timeline is a message, stored as
 `STATE/messages/<id>.json`; ids sort by time. A message has `from`
-(`chris`, `lena`, `noah`, `idol`), `text`, `state` (`streaming`, `done`,
+(`chris`, `lena`, `idol`), `text`, `state` (`streaming`, `done`,
 `stopped`, `error`), `attachments[]`, and for a bot the ordered `parts[]`:
 text and steps (tool calls with the real input, output, runtime and exit
 state) in the order they happened. A 3D result carries `model3d` (job,
@@ -351,30 +339,27 @@ room does not rely on that going well (`llm.hpp`):
 
 The execution contract is in [`AGENTS.md`](../AGENTS.md). In short:
 
-- A human message without an addressee is answered by all active bots.
-  `@Lena …` asks Lena alone; the other bot gets no turn and reads the
-  message as context. Several mentions or `@alle` mean all of them. A
-  mention is stored as the bot's id, so it survives a rename.
-- A visible bot message may be answered by the other bot. The unified
-  "Bots miteinander" settings govern unattended starts (`auto_chat`),
-  follow-up replies (`bot_rounds`, `MAG_ROOM_BOT_ROUNDS`, 0 = unlimited,
-  no hidden fuse), optional voluntary ending (`pass_enabled`) and
-  the owner-readability cue (`auto_chat_visible`). An autonomous opener
-  is not a follow-up reply and does not consume the reply budget.
-- The room drives unattended starts without browser/SSE and observes a default
-  60-second idle interval (minimum 5 seconds, configurable by
-  `MAG_ROOM_AUTO_CHAT_INTERVAL_S`). Both ready bots can take turns starting,
-  even after room restarts, provided no human task or browser goal is active.
-  A fresh human message gets a 15-second quiet period.
+- Every message of Chris is for the bot and is answered; there is no
+  addressing and no second voice.
+- Eigenständigkeit (settings) lets the bot take turns of its own:
+  `auto_chat` switches them on, `pass_enabled` lets it leave one out,
+  `auto_chat_visible` shows them to the owner.
+- The room starts an own turn without browser/SSE when the model is ready,
+  the bot is idle and no task of Chris or browser goal is pending. Between
+  two own turns the bot rests `MAG_ROOM_AUTO_CHAT_INTERVAL_S` (60 seconds by
+  default, minimum 5), counted from the end of the last one. A fresh message
+  of Chris gets a 15-second quiet period.
+- In an own turn the bot may update its Will and work in its own VM; every
+  other tool is refused.
 - `PASS` and room control markers are always invisible. When PASS is enabled,
   repeated answers and bare acknowledgements count as PASS and the room rests.
-  When disabled, models must respond substantively: the room rejects voluntary
-  ending signals, duplicate filler and autonomous tool attempts before posting,
-  retries once and then reports a technical failure instead of looping.
-  All unattended tool execution remains forbidden.
-- New human input and Stop preempt bot rounds at once.
+  When disabled, the model must respond substantively: the room rejects
+  voluntary ending signals, duplicate filler and forbidden tool attempts
+  before posting, retries once and then reports a technical failure instead
+  of looping.
+- A new message of Chris and Stop end an own turn at once.
 - One request per llama-server at a time.
-- Tool work outside dialogue continues on its own only after a successful
+- Tool work Chris asked for continues on its own only after a successful
   tool result with distinct progress and `[[MAG:WEITER]]`.
 - A message Chris sends while a bot is working on his earlier request is
   handed to that bot at its next step.
@@ -397,8 +382,8 @@ only while Chris runs the phone's control daemon. Plugin tools follow as
 ### Trash button
 
 `POST /api/room/clear` stops all turns, deletes every message and attachment
-(and all Idol job directories), resets both prompt logs to the system prefix,
-erases the slot of every llama-server (`POST /slots/0?action=erase`) and
+(and all Idol job directories), resets the prompt log to the system prefix,
+erases the slot of the llama-server (`POST /slots/0?action=erase`) and
 restores only the prefix state. No model is reloaded and nothing of the old
 conversation can come back; the next answer starts from a warm prefix.
 
@@ -540,15 +525,11 @@ runs (`POST /api/routines/<id>/<what>`) and removes (`DELETE`) them.
 
 ## Models (`ops/models`)
 
-`models.json` declares the three model servers, their GGUFs, resources,
-ports, context sizes and sampling arguments. It also pins the llama.cpp
-revision for the separate CPU and HIP builds. A drafter only proposes the next few tokens; the bot's own model
-checks every one and keeps only what it would have written itself, so a
-drafter changes speed, never the answer. A drafter published as weights
-only gets a `build` (repository and commit, SHA256, the target's tokenizer by
-commit) is converted by `build-draft.sh` with the runtime's own converter,
-started through `fetch.sh` under the file's lock, and the GGUF is then
-checked against the size and SHA256 pinned in `models.json` like a download.
+`models.json` declares the one model server, its GGUFs, resources, port,
+context size and sampling arguments. It also pins the llama.cpp revision of
+the CPU build. A drafter only proposes the next few tokens; the bot's own
+model checks every one and keeps only what it would have written itself, so
+a drafter changes speed, never the answer.
 
 `mag-modeld` is the single owner of the model lifecycle:
 
@@ -558,8 +539,6 @@ checked against the size and SHA256 pinned in `models.json` like a download.
   file has exactly one writer;
 - a file whose size equals the Hugging Face size gets one SHA256 pass and a
   `<bot>.<kind>.ok` stamp in `/var/lib/mag-models`;
-- for the locally provisioned Qwen GGUF, the supervisor checks the header and
-  records a stamp tied to the local path, size and modification time;
 - a verified model is started as `mag-model@<bot>.service` and watched on
   `/health`;
 - the state is published in `/run/mag-models/status.json` ("lädt herunter",
@@ -624,8 +603,8 @@ account, prepares its browser sandbox and points it at the audit proxy.
   guest agent as user `bot`. `magbot exec --live` relays output while a
   command runs.
 - A VM reaches the host only on the bridge address 192.168.122.1, and there
-  only DHCP, DNS, 8767 (room bridge, with a token derived per VM, so it
-  cannot act as the other bot), 8091 (site publisher), 3001 (Git), 8888 and
+  only DHCP, DNS, 8767 (room bridge, with a token derived per VM, so a VM
+  can only act as its own bot), 8091 (site publisher), 3001 (Git), 8888 and
   8889 (audit proxies) and UDP 18783 (live link). Forwarding into private,
   tailnet and link-local ranges is rejected. These rules are the table
   `inet mag_agents` in `ops/mag-agents.nft`, loaded by `ops/firewall.sh`
@@ -746,10 +725,7 @@ until the model process changes. Without the two endpoints the room falls
 back to the byte estimate with a margin. Every call logs
 `engine: <bot> context prompt: N/B tokens (counted|estimated: why)`.
 
-`lead_` is the addressed bot as soon as the task is given. While the goal
-is open the other bot gets no automatic turn, no acting tool and no consent
-nudge. An explicit new task to that other bot still runs. "Noah du nicht"
-stops only Noah. Without a browser goal, a turn that only announces the
+While a browser goal is open the bot takes no own turn. Without a browser goal, a turn that only announces the
 next step is still sent on, three times at most.
 
 ### Bot sites
@@ -955,7 +931,7 @@ exactly this (in English, the words verbatim, no made-up lines); h3gen.py
 has a prompt typed in the page written in it, in English, by a small model of
 its own (Qwen3-4B-Instruct-2507, Apache-2.0, Q4_K_M from
 `ops/video/h3/fetch-rewriter.sh`), run once per job on the stage's CPU cores
-with the model servers' llama.cpp, never on Lena's or Noah's servers; it is
+with the model server's llama.cpp, never on the bot's server; it is
 a translator and formatter only (nothing of its own: no looks, places,
 style or events; the people of a first frame are "the man in <Picture 1>"),
 kept only when the three fields are there, every `<d>` line is Chris's own

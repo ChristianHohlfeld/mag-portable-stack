@@ -38,7 +38,7 @@ the release.
 CI (`.github/workflows/ci.yml` on GitHub, `.gitea/workflows/ci.yml` on the
 host runner) runs, in this order:
 
-1. Build the release targets and `mag-stt`, `test-group-dispatcher`,
+1. Build the release targets and `mag-stt`, `test-reply-filter`,
    `test-model-text`, `s23ctl`.
 2. `bash ops/ci/check.sh`: shell syntax of everything a deploy runs, valid
    `models.json` without GPU flags, the vision projector on the CPU, a
@@ -55,7 +55,7 @@ host runner) runs, in this order:
 6. `python3 ops/scene/tests/test_rig.py`, `test_motion.py`,
    `test_animal.py`, `test_worker.py`
 7. `python3 devices/s23/tests/test_s23ctl.py`
-8. `./build/test-group-dispatcher`, `./build/test-model-text`,
+8. `./build/test-reply-filter`, `./build/test-model-text`,
    `python3 mag-room/tests/test_native.py`
 
 A second job runs gitleaks over the whole history.

@@ -95,7 +95,6 @@
       case 'verifying': return 'wird geprüft' + (f.verified ? ' ' + Math.floor(f.verified * 100) + ' %' : '');
       case 'unloading': return 'entlädt das Modell';
       case 'loading': return 'lädt ins RAM';
-      case 'waiting_runtime': return m.detail;
       case 'paused': return 'pausiert';
       case 'stopped': return 'abgeschaltet';
       case 'failed': return 'Start fehlgeschlagen';

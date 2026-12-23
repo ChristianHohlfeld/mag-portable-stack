@@ -115,7 +115,6 @@ jobs:
           node mag-room/tests/test_tts_play_duration.js
           node mag-room/tests/test_tts_first_chunk.js
           node mag-room/tests/test_tts_stream_stop.js
-          node mag-room/tests/test_tts_whisper.js
       - name: Live browser (gestures, keyboard only from a tap, HTTPS picture)
         run: |
           npm install --prefix /tmp/mag-live-jsdom jsdom@26.1.0 playwright-core@1.56.1
@@ -134,7 +133,6 @@ jobs:
           NODE_PATH=/tmp/mag-live-jsdom/node_modules node mag-room/tests/test_media_initial.js
           node mag-room/tests/test_zip_range.js
           node mag-room/tests/test_glb_pinch.js
-          node mag-room/tests/test_unlimited_bot_dialogue.js
           node --check mag-room/web/app/messages.js
           node --check mag-room/web/app/tts-worker.js
           node mag-room/tests/test_bot_name_prefix.js

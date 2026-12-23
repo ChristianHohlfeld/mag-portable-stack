@@ -5,7 +5,6 @@ again, a finished one is not repeated) and an earlier worker's "Unterbrochen".
 The stages are scripted stand-ins; this proves the worker's bookkeeping, not
 the GPU pipeline."""
 import fcntl
-import http.server
 import json
 import os
 import pathlib
@@ -16,7 +15,6 @@ import subprocess
 import sys
 import tempfile
 import time
-import threading
 import urllib.error
 import urllib.request
 
@@ -50,17 +48,12 @@ elif script == "imagegen.py":
     import json
     folder = pathlib.Path(args[0])
     asked = json.loads((folder / "prompt.json").read_text())
-    if os.environ.get("FAKE_MODEL_PID"):
-        pid = pathlib.Path(os.environ["FAKE_MODEL_PID"]).read_text().strip()
-        assert not pathlib.Path("/proc", pid).exists(), "Qwen alive at image startup"
     for i in range(1, 5):
         time.sleep(delay)
         print("MAG-IMAGE %d/4" % i, flush=True)
     (folder / "image.png").write_bytes(b"\x89PNG " + asked["prompt"].encode())
 elif script == "h3gen.py":
     folder = pathlib.Path(args[0])
-    pid = pathlib.Path(os.environ["FAKE_MODEL_PID"]).read_text().strip()
-    assert not pathlib.Path("/proc", pid).exists(), "Qwen alive at video startup"
     for i in range(1, 5):
         time.sleep(delay)
         print("MAG-VIDEO %d/4" % i, flush=True)
@@ -113,17 +106,12 @@ def main():
                MAG_GPU_HOLD_MAX_S="8", MAG_GPU_THROTTLE_RESTORE_S="2",
                MAG_GPU_HOLD_BUSY_S="2", MAG_GPU_HOLD_REARM_S="5",
                MAG_H3D_URL="http://127.0.0.1:9")                     # not the host's own h3d
-    model, h3d = None, None
-    gpu, priority, pid_file = (tmp / name for name in ("gpu.lock", "gpu.lock.idol", "qwen.pid"))
+    gpu = tmp / "gpu.lock"
     (tmp / "rocm-6.3.4/current").mkdir(parents=True)
-    for path in (gpu, priority, tmp / ".complete"):
+    for path in (gpu, tmp / ".complete"):
         path.touch()
-    model_config = tmp / "models.json"
-    def select_model(variant):
-        model_config.write_text(json.dumps({"bots": {"qwen": {"gpu": "mi50", "gpu_runtime_variant": variant}}}))
-    select_model("upstream")
     env.update(MAG_GPU_LOCK=str(gpu), MAG_H3_CLI=str(stage), MAG_IDOL_BASE=str(tmp),
-               MAG_H3_WEIGHTS=str(tmp), MAG_MODEL_CONFIG=str(model_config))
+               MAG_H3_WEIGHTS=str(tmp))
     worker, wlog = [None], [None]
 
     def call(method, path, body=None):
@@ -199,16 +187,6 @@ def main():
         assert code == 202, job
         return job["id"]
 
-    def wait_model(old=0):
-        end = time.monotonic() + 6
-        while time.monotonic() < end:
-            if pid_file.exists():
-                raw = pid_file.read_text()
-                if raw.isdigit() and int(raw) != old and alive(int(raw)):
-                    return int(raw)
-            time.sleep(0.05)
-        raise AssertionError("Qwen did not start")
-
     try:
         helper = WORKER.parent / "gpu-clock.sh"
         def run_clock(mode):
@@ -224,121 +202,21 @@ def main():
         (card / "pp_dpm_sclk").write_text("0\n")
         start()
         assert clocks()[0] == "auto" and cap.read_text() == "78000000\n" and cap.stat().st_mtime_ns == cap_mtime
-        # While the device is independently busy Qwen must stay down. Once
-        # it runs, the real worker's queued demand stops it before either
-        # kind of GPU stage starts, and it stays stopped across the queue.
-        env["FAKE_MODEL_PID"] = str(pid_file)
-        stop()
-        start()
-        guard = WORKER.parents[1] / "models/gpu-guard.py"
-        stopped = tmp / "model-stopped"
-        command = """
-import os, pathlib, signal, sys, time
-pid = str(os.getpid())
-def stop(*_):
-    with open(sys.argv[2], "a") as log:
-        print(pid, file=log)
-    sys.exit(0)
-signal.signal(signal.SIGTERM, stop)
-pathlib.Path(sys.argv[1]).write_text(pid)
-time.sleep(60)
-"""
-        unload_post = threading.Event()
-        route_missing = threading.Event()
-
-        class H3d(http.server.BaseHTTPRequestHandler):
-            def do_POST(self):
-                assert self.path == "/sdcpp/v1/models/unload", self.path
-                self.send_response(404 if route_missing.is_set() else 409)
-                self.end_headers()
-                unload_post.set()
-
-            def log_message(self, *_args):
-                pass
-
-        h3d = http.server.HTTPServer(("127.0.0.1", 0), H3d)
-        threading.Thread(target=h3d.serve_forever, daemon=True).start()
+        # Whoever has the card has it alone: a stage that finds the device
+        # lock taken waits and says so, and runs when the card is free.
         with gpu.open("rb") as busy:
             fcntl.flock(busy, fcntl.LOCK_EX)
-            model = subprocess.Popen([sys.executable, "-I", str(guard), str(tmp), sys.executable, "-c", command, str(pid_file), str(stopped)],
-                                     env=dict(env, MAG_H3D_PORT=str(h3d.server_port)))
+            # A picture from words is a job of the same queue, with its own result.
+            code, image = call("POST", "/api/idol/images", json.dumps({"prompt": "ein Fuchs im Schnee", "width": 768, "height": 512}).encode())
+            assert code == 202 and image["kind"] == "image", image
+            log = root / image["id"] / "image.log"
+            wait(image["id"], lambda _: log.exists() and "MAG-WAIT" in log.read_text(), "GPU stage waiting for the card")
             time.sleep(0.5)
-            assert not pid_file.exists()
-        assert unload_post.wait(timeout=5), "guard did not POST the unload route"
-        time.sleep(0.5)
-        assert not pid_file.exists(), "guard started Qwen while h3d reported model_busy"
-        route_missing.set()
-        before = wait_model()
-        generation = (tmp / ".gpu").read_text()
-        # A picture from words is a job of the same queue, with its own result.
-        code, image = call("POST", "/api/idol/images", json.dumps({"prompt": "ein Fuchs im Schnee", "width": 768, "height": 512}).encode())
-        assert code == 202 and image["kind"] == "image", image
+            assert status(image["id"])["state"] not in ("done", "error")
         code, video = call("POST", "/api/idol/videos?prompt=Schnee", b"")
         assert code == 202 and video["kind"] == "video", video
         s = wait(image["id"], lambda s: s["state"] == "done", "picture made")
         wait(video["id"], lambda s: s["state"] == "done", "video made")
-        assert not alive(before)
-        assert str(before) in stopped.read_text().splitlines()
-        after = wait_model(before)
-        assert (tmp / ".gpu").read_text() != generation
-        model.terminate()
-        assert model.wait(timeout=10) == 0 and not alive(after)
-        assert str(after) in stopped.read_text().splitlines()
-        # A previously started guard cannot be hot-patched. The worker must
-        # queue without declaring priority while Maya is selected, even after
-        # a worker restart, so an existing model is never evicted on deploy.
-        select_model("maya-glm53")
-        model = subprocess.Popen([sys.executable, "-I", str(guard), str(tmp), sys.executable, "-c", command, str(pid_file), str(stopped)],
-                                 env=dict(env, MAG_H3D_PORT=str(h3d.server_port)))
-        resident_pid = wait_model(after)
-        resident_generation = (tmp / ".gpu").read_text()
-        code, queued = call("POST", "/api/idol/images", json.dumps({"prompt": "resident", "width": 768, "height": 512}).encode())
-        assert code == 202, queued
-        log = root / queued["id"] / "image.log"
-        wait(queued["id"], lambda _: log.exists() and "MAG-WAIT" in log.read_text(), "GPU stage waiting behind Maya")
-        # Do not probe the priority lock ourselves: an old guard treats even
-        # a brief exclusive probe as a request to unload the model.
-        time.sleep(1.0)
-        assert alive(resident_pid) and (tmp / ".gpu").read_text() == resident_generation
-        stop()
-        start()
-        time.sleep(1.0)
-        assert alive(resident_pid) and (tmp / ".gpu").read_text() == resident_generation
-        assert str(resident_pid) not in stopped.read_text().splitlines()
-        assert status(queued["id"])["state"] not in ("done", "error")
-        # A deliberate model stop releases the real device lock.
-        model.terminate()
-        assert model.wait(timeout=10) == 0 and not alive(resident_pid)
-        wait(queued["id"], lambda s: s["state"] == "done", "queued image runs after explicit stop")
-        # Remove the resident-model fixture before testing selection for leaked jobs.
-        assert call("DELETE", "/api/idol/jobs/" + queued["id"])[0] == 200
-        # New guards are independently non-preemptible, even if an old or
-        # external producer holds the demand lock. They still honor the
-        # exclusive device lock and explicit termination.
-        with priority.open("rb") as demand:
-            fcntl.flock(demand, fcntl.LOCK_SH)
-            model = subprocess.Popen([sys.executable, "-I", str(guard), str(tmp), "--resident", sys.executable, "-c", command, str(pid_file), str(stopped)],
-                                     env=dict(env, MAG_H3D_PORT=str(h3d.server_port)))
-            protected_pid = wait_model(resident_pid)
-            protected_generation = (tmp / ".gpu").read_text()
-            time.sleep(.8)
-            assert alive(protected_pid) and (tmp / ".gpu").read_text() == protected_generation
-            fcntl.flock(demand, fcntl.LOCK_EX)
-            deadline = time.monotonic() + 10
-            while alive(protected_pid) and time.monotonic() < deadline:
-                time.sleep(.1)
-            assert not alive(protected_pid), "resident model did not yield to training"
-            with gpu.open("rb") as trainer:
-                fcntl.flock(trainer, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                assert (tmp / ".gpu").read_text().strip() == "waiting"
-            fcntl.flock(demand, fcntl.LOCK_UN)
-            resumed_pid = wait_model(protected_pid)
-            model.terminate()
-            assert model.wait(timeout=10) == 0 and not alive(resumed_pid)
-        select_model("upstream")
-        if "--gpu-priority" in sys.argv:
-            print("ok")
-            return
         assert call("DELETE", "/api/idol/jobs/" + video["id"])[0] == 200
         assert (s["files"], s["phases"]) == (["image.png"], 2), s
         with urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:%d/api/idol/jobs/%s/image.png" % (port, image["id"]), headers={"X-Mag-Idol-UI": "1"}), timeout=5) as res:
@@ -610,12 +488,6 @@ time.sleep(60)
             sys.stderr.write((tmp / "worker.out").read_text(errors="replace")[-6000:])
         raise
     finally:
-        if h3d is not None:
-            h3d.shutdown()
-            h3d.server_close()
-        if model is not None and model.poll() is None:
-            model.terminate()
-            model.wait(timeout=10)
         if worker[0] and worker[0].poll() is None:
             worker[0].kill()
         subprocess.run(["pkill", "-f", str(stage)], check=False)

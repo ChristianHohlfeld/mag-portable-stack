@@ -2,8 +2,8 @@
 # The small model that puts a prompt typed in the page into MiniMax's own form
 # for H3 (English directions, the speech verbatim): Qwen3-4B-Instruct-2507
 # (Apache-2.0) as GGUF Q4_K_M, at a fixed revision. It runs on the CPU (cores
-# 28-55) for a moment inside the video stage, never on Lena's or Noah's model
-# servers. One writer (a lock), checked against its SHA256. Deletes nothing.
+# 28-55) for a moment inside the video stage, never on the chat model's
+# server. One writer (a lock), checked against its SHA256. Deletes nothing.
 set -e
 OUT=${MAG_IDOL_BASE:-$HOME/idol-mi50}/weights/h3-rewriter
 mkdir -p "$OUT"; cd "$OUT"

@@ -265,8 +265,8 @@ def context(prompt, first_frame, continuing):
 # The small model that writes a prompt typed in the page in MiniMax's form, in
 # English (ops/video/h3/fetch-rewriter.sh: Qwen3-4B-Instruct-2507, Apache-2.0).
 # It runs here, on the CPU cores of this stage (28-55), with the llama.cpp
-# runtime of the model servers, for a moment and never on Lena's or Noah's
-# servers. What it writes is checked: the three fields must be there and every
+# runtime of the model server, for a moment and never on the chat model's
+# server. What it writes is checked: the three fields must be there and every
 # spoken line must be the owner's own words; else the rule form of context().
 REWRITER = BASE / "weights/h3-rewriter"
 REWRITE_RULES = """You put a user's video request into the prompt format of the MiniMax H3 audio-video model. You are a translator and formatter, not a writer. Output ONLY the final prompt.

@@ -199,7 +199,7 @@ class BridgeContract(unittest.TestCase):
         self.addCleanup(audit.close)
         self.b.close()
         self.b = Bridge(FAKE, MAG_FORMA_AUDIT_URL=audit.url)
-        status, _, headers = self.b.rpc("initialize", {"protocolVersion": "2025-06-18"}, headers={"X-Mag-Bot": "noah"})
+        status, _, headers = self.b.rpc("initialize", {"protocolVersion": "2025-06-18"}, headers={"X-Mag-Bot": "lena"})
         sid = headers["Mcp-Session-Id"]
         self.b.rpc("tools/call", {"name": "eval", "arguments": {"code": "c = box(1,1,1)", "out": ["c.stl"]}}, sid, 2)
         self.b.rpc("tools/call", {"name": "export", "arguments": {"path": "../x.stl"}}, sid, 3)
@@ -209,7 +209,7 @@ class BridgeContract(unittest.TestCase):
         events = [e for _, e in audit.events]
         self.assertEqual(paths, {"/audit/v1/event"})
         self.assertEqual([(e["source"], e["kind"], e["bot"], e["session"]) for e in events],
-                         [("forma", k, "noah", sid) for k in ("session_open", "tool_call", "tool_call", "session_end")])
+                         [("forma", k, "lena", sid) for k in ("session_open", "tool_call", "tool_call", "session_end")])
         ok, refused = events[1], events[2]
         data = (self.b.root / sid / "c.stl").read_bytes()
         self.assertEqual((ok["tool"], ok["outcome"], json.loads(ok["arguments"])["code"]), ("eval", "ok", "c = box(1,1,1)"))

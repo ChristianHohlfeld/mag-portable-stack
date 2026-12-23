@@ -1,8 +1,8 @@
 # MAG stack
 
 MAG is a private chat room on one home server. One owner (Chris, on phone
-and desktop) talks with two local language-model bots, Lena and Noah. Both
-run on the CPU with llama.cpp. Each bot has its own KVM virtual machine with
+and desktop) talks with one local language model, Gemma 4, shown in the room as one bot.
+It runs on the CPU with llama.cpp. The bot has its own KVM virtual machine with
 a shell, a real Chrome and a small web site. An AMD MI50 turns photos into
 3D models, words into pictures and pictures (or words) into videos. The bots build
 animated Blender scenes from those models. Dictation runs on the server,
@@ -38,8 +38,7 @@ Read next:
 | Component | What it is | Where |
 | --- | --- | --- |
 | Room | `magroom` (C++17): page, API, event stream, conversation engine, tools; unit `mag-120.service` | `mag-room/native`, `mag-room/web` |
-| Lena | Gemma 4 26B-A4B (Q4_K_M) with vision projector, llama.cpp, CPU only, NUMA0, cores 0-13, port 8191 | `ops/models` |
-| Noah | the same Gemma 4 26B-A4B (Q4_K_M) as Lena, with drafter and vision projector, llama.cpp, CPU only, NUMA1, cores 14-27, port 8192 | `ops/models` |
+| Gemma (the one model; internal ID `lena`) | original Gemma 4 26B-A4B-it QAT UD-Q4_K_XL with drafter (MTP) and vision projector, llama.cpp, CPU only, NUMA0, cores 0-13, port 8191 | `ops/models` |
 | Model supervisor | `mag-modeld`: download, size and SHA256 check, start of `mag-model@<bot>.service`, `/run/mag-models/status.json` | `mag-room/native/mag_modeld.cpp`, `ops/models` |
 | Audit layer | `mag-audit-gateway` (only path to the models, full log), `mag-audit-webproxy` (mitmproxy, every web access), nft rules | `mag-room/native/mag_audit_gateway.cpp`, `ops/audit` |
 | Bot VMs | `magbot`: spawn, reset, save, restore of one KVM guest per bot from a golden image | `mag-room/native/vm.cpp`, `ops/vm`, `ops/mag-agents.nft` |
@@ -158,7 +157,7 @@ recorded here, read the upstream model card before relying on it.
 | CMU Graphics Lab Motion Capture Database (BVH by Bruce Hahne) | `ops/scene/motions.npz` | free for research and commercial use, credit required (`ops/scene/MOTIONS.md`) |
 | Blender 4.5.16 | scenes | pinned in `ops/scene/blender.lock`; licence not recorded here |
 | forma 0.4.5 (wrong-nebula/forma) | B-rep CAD for the bots (plugin) | GPL-3.0-or-later; built from source pinned in `ops/forma/forma.lock`, run as a separate program, never linked into a MAG binary; source archive and licence kept beside the build |
-| Gemma 4 26B-A4B (HauhauCS build) | Lena, Noah | not recorded here; URLs in `ops/models/models.json` |
+| Gemma 4 26B-A4B-it QAT (unsloth GGUF) | the one model | not recorded here; URLs in `ops/models/models.json` |
 | SAM 2.1 hiera small, Depth Anything V2 metric indoor small | object selection, room depth | not recorded here; revisions pinned in `ops/idol/install.sh` |
 | Idol | splat sampling on the MI50 | not recorded here; installed outside this repository |
 | xterm.js 5.5.0, fit addon 0.10.0 | VM terminal | MIT (`mag-room/web/static/xterm-LICENSE.txt`) |

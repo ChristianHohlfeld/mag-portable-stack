@@ -1,6 +1,9 @@
 # MAG architecture
 
-One home server, one user (Chris, phone and desktop), one room, three bots.
+One home server, one user (Chris, phone and desktop), one room, one model
+(Gemma 4, one bot, internal ID `lena`; since 2026-12-23 there is no second bot
+and no second model server. Passages below that still speak of Noah, Qwen or
+Maya describe retired layouts; `AGENTS.md`, "Models", is authoritative).
 This document describes the processes, how a request travels, where state
 lives and what happens on a restart. Installation is in
 [INSTALL.md](INSTALL.md), day-to-day operation in
@@ -41,8 +44,7 @@ lives and what happens on a restart. Installation is in
  magroom  127.0.0.1:8766 (page, API, event stream)        CPUs 28-55
    │       192.168.122.1:8767 (bridge for the bot VMs)
    │
-   ├─► mag-audit-gateway 127.0.0.1:8080 ─┬─► llama-server lena :8191  NUMA0, cores 0-13
-   │                                     └─► llama-server noah :8192  NUMA1, cores 14-27
+   ├─► mag-audit-gateway 127.0.0.1:8080 ───► llama-server lena :8191  NUMA0, cores 0-13 (Gemma 4)
    ├─► /run/mag-models/status.json, /var/lib/mag-models/control/ ◄── mag-modeld
    ├─► mag-idol    127.0.0.1:8793  one queue on the MI50 (3D, pictures, videos)
    ├─► mag-scene   127.0.0.1:8795  Blender on the CPU
@@ -65,7 +67,6 @@ lives and what happens on a restart. Installation is in
 | `mag-audit-nft.service` | `nft -f /etc/nftables.d/mag-audit.nft` | | root | |
 | `mag-modeld.service` | `/usr/local/lib/mag-models/mag-modeld` | | root | 28-55 |
 | `mag-model@lena.service` | `/usr/local/lib/mag-models/run.sh lena` | 127.0.0.1:8191 | `chris` | 0-13 |
-| `mag-model@noah.service` | `/usr/local/lib/mag-models/run.sh noah` | 127.0.0.1:8192 | `chris` | 14-27 |
 | `mag-model-fetch@<bot>-<kind>.service` | `/usr/local/lib/mag-models/fetch.sh` | | `chris` | 28-55 |
 | `mag-browser-webrtc.service` | `/opt/mag-stack/current/bin/mag-browser-webrtc` (Go) | 127.0.0.1:18784, UDP :18783 | `magbot` | any |
 | `mag-idol.service` | `ops/idol/worker.py` | 127.0.0.1:8793 | `chris` | 28-55 |
@@ -135,7 +136,7 @@ answers the CORS preflight for the allowed origins, admits only the owner
 logins of `access.json` (the `Tailscale-User-Login` that tailscaled sets) and
 passes `/v1/models` and `/v1/chat/completions` to `mag-audit-gateway`, so
 they are audited like the room's. The model is named in the body (`lena`,
-`noah`, `qwen`). Such a request uses that model's only slot: the bot's next
+the one there is). Such a request uses that model's only slot: the bot's next
 turn reads its prompt again from the start. `apply-gitea-funnel.sh` installs
 it with the Gitea Funnel.
 
@@ -156,15 +157,16 @@ everything else runs on CPUs 28-55.
 | CPUs | What |
 | --- | --- |
 | 0-13, memory of node 0 | Lena's llama-server (`numactl --physcpubind --membind` in `ops/models/run.sh`) |
-| 14-27, memory of node 1 | Noah's llama-server |
+| 14-27, memory of node 1 | free, kept for the model |
 | 28-55 | the room, mag-modeld, downloads, mag-idol, mag-scene (Blender), mag-stt, SAM 2 and depth estimation, every bot VM's vCPUs and its QEMU emulator thread (`vcpupin`/`emulatorpin` at spawn), VM saves, builds and deploys |
 | 42-55, memory of node 1 | backups (`numactl --physcpubind=42-55 --membind=1`, 15 % CPU quota) and the Gitea Actions runner |
 
 `mag-cpu-tune.service` runs before the models: performance governor,
 uncore frequency fixed at its maximum, energy bias 0, C1E disabled.
 
-Blake and Noah use the CPU-only llama.cpp runtime. Qwen (`qwen`, port 8193)
-uses the separate HIP gfx906 build from `ops/models/build-runtime.sh hip`
+The model uses the CPU-only llama.cpp runtime. The rest of this section is
+the retired MI50 bot, kept for reference: Qwen (`qwen`, port 8193)
+used the separate HIP gfx906 build from `ops/models/build-runtime.sh hip`
 and a single local Q6 GGUF in `/home/chris/models/qwen3.8-27b`.
 Its launch arguments enable Flash Attention and use a `q8_0` K and V cache.
 The launcher inspects the GGUF tensor directory before trying embedded

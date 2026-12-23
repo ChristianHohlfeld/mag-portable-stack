@@ -98,58 +98,24 @@ sudo /usr/local/lib/mag-models/mag-modeld ctl lena restart  # start | stop | res
   pull request and deploy. Install just that bot's spec with
   `MAG_REPLACE_MODEL_CONFIG=<bot>` and use `mag-modeld ctl` to apply it.
 
-### Noah to DaisyRose
+### One model
 
-Deploy the release first so the room and model supervisor understand DaisyRose.
-Then run the following on the model host after Noah's current turn, if any.
-Keep the printed manifest backup for rollback.
+`ops/models/models.json` declares the one model (Gemma 4, internal ID `lena`,
+:8191). A deploy keeps its installed spec, takes every bot the repository no
+longer declares out of `/usr/local/lib/mag-models/models.json`, stops that
+bot's server and moves its drop-in to `/usr/local/lib/mag-models/retired`
+(2026-12-23: Noah/DaisyRose, Ultron/Qwen, the Qwen4 catalog, the GLM/Maya
+switch). The copy of the manifest from before is
+`models.json.before-one-model.<time>` next to it. Weights are never deleted.
 
-```bash
-lib=/usr/local/lib/mag-models
-modeld="$lib/mag-modeld"
-backup=$(sudo mktemp /var/backups/mag-noah-model.XXXXXX)
-sudo cp "$lib/models.json" "$backup"
-printf 'Previous model manifest: %s\n' "$backup"
-sudo "$modeld" ctl noah stop
-```
+The room's roster is its own state: a bot that was retired is taken out of
+`/var/lib/magbot/room/bots.json` and `agents.json` once, with the room
+stopped (copy both first). `mag-agent-drift` then archives that bot's VM
+(`/var/lib/libvirt/images/magbot/archive/`); nothing of it is deleted.
 
-Wait until `"$modeld" status | jq -r '.bots.noah.state'` reports `stopped`.
-Then install the scoped spec and release the stop flag so the supervisor can
-verify the two local weights and start Noah.
-
-```bash
-sudo env MAG_REPLACE_MODEL_CONFIG=noah \
-  bash /opt/mag-stack/current/ops/models/install.sh --units-installed &&
-  sudo "$modeld" ctl noah start
-```
-
-Check `"$modeld" status` for Noah's `DaisyRose-27B-Q6_K` file, `ready`,
-`mmproj.active: true` and `restart_pending: false`. Check port 8192 with a
-text and an image request. Compare Blake's and Qwen's unit
-`InvocationID` values from before and after the cutover. If an earlier setup
-left a `noah.mmproj.off` flag, move it aside before starting DaisyRose.
-
-Noah's two files come from `RadixArk/DaisyRose-27B-GGUF` (URL, size and
-SHA256 in `ops/models/models.json`). With `auto_download` off (or
-`/etc/mag-stack/no-model-download`) modeld does not fetch them; it reports
-`missing (Datei fehlt: <path> (automatischer Download ist aus))`. Fetch them
-once as the owner with `bash /usr/local/lib/mag-models/fetch.sh noah-mmproj`
-and `… noah-model` (resumable); modeld verifies the SHA256 and starts Noah.
-There is no rollback to the retired Mistral weights: they are gone from disk.
-
-A deploy installs the model units and reloads the systemd manager while the
-instances stay up. The runtime builders publish new binaries atomically for
-the next model start. Check their build journals with
-`journalctl -u mag-model-cpu-build -u mag-model-hip-build`. A process already
-running when the shutdown fix is installed picks it up at its next start.
-The updated server cancels the active slot on SIGTERM and exits. Systemd
-allows five minutes for cleanup before forced termination.
-
-Never start, stop or enable `mag-model@<bot>.service` by hand or from a
-script, and never delete a model file, including retired ones.
-
-The trash button erases the slot of every server and restores only the
-saved prefix state; no model is reloaded.
+To run a different model, replace the spec of `lena` in the repository and
+install it with `MAG_REPLACE_MODEL_CONFIG=lena` (stop the model first with
+`mag-modeld ctl lena stop`, start it after). Do not add a second bot.
 
 ## Bot VMs
 
@@ -187,7 +153,7 @@ sudo magbot doctor                          # KVM present, number of bots
   the reset in the bot's record and finishes it after a restart.
 - **Internet for bots** off is a host nft table (`magbot-netmode`), set in
   the settings.
-- Test VM lifecycle changes on a disposable VM, never on Lena's or Noah's.
+- Test VM lifecycle changes on a disposable VM, never on the bot's.
 
 ## Backups
 
@@ -278,7 +244,7 @@ minute or a forma bridge that does not answer is named in the last line
 | --- | --- |
 | `journalctl -u mag-120` | the room: turns, tools, VM calls, errors as one line |
 | `journalctl -u mag-modeld` | downloads, verification, starts |
-| `journalctl -u mag-model@lena`, `-u mag-model@noah` | llama-server load and timings |
+| `journalctl -u mag-model@lena` | llama-server load and timings |
 | `journalctl -u mag-audit-gateway`, `-u mag-audit-webproxy` | the audit layer |
 | `journalctl -u mag-idol` | MI50 jobs; a stage's own log is in its job folder |
 | `journalctl -u mag-scene` | scene builds and film renders |
@@ -340,7 +306,7 @@ secret ever reaches it, `ops/security/secrets-scan.sh` finds where and
 
 ## CPU and the MI50
 
-- Cores 0-13 are Lena's, 14-27 Noah's. Everything else runs on CPUs 28-55:
+- Cores 0-13 are the model's, 14-27 stay free for it. Everything else runs on CPUs 28-55:
   builds (`taskset -c 28-55`), deploys, one-off jobs, workers, VMs. Backups
   and the CI runner use 42-55.
 - Start any ad hoc heavy command with `taskset -c 28-55`.
@@ -386,5 +352,5 @@ secret ever reaches it, `ops/security/secrets-scan.sh` finds where and
 - write a 3D job off as interrupted, or delete a job folder of a job that
   still has a message;
 - rewrite a prompt log;
-- use Lena's or Noah's VM as a destructive test target;
+- use the bot's VM as a destructive test target;
 - put secrets, tokens or chat content into Git, a log or tool output.

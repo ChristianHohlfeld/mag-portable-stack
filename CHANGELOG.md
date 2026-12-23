@@ -8,6 +8,20 @@ hand, a minor version for new features, a patch for fixes.
 
 ## Unreleased
 
+- One model (Chris, 2026-12-23): the room has one bot, "Gemma", and the host
+  one model server, original Gemma 4 26B-A4B-it QAT UD-Q4_K_XL on the CPU
+  (NUMA0, :8191, MTP, vision; internal ID `lena`, which the Kern training's
+  freeze hook names). Retired, weights kept: Noah (DaisyRose 27B), Ultron
+  (Qwen 3.8 27B on an MI50), the Qwen4 catalog entry and the GLM-5.3/Maya
+  switch. `ops/models/install.sh` takes a bot the repository no longer
+  declares out of the installed manifest, stops its server and moves its
+  drop-in, the MI50 launcher and the Maya units to
+  `/usr/local/lib/mag-models/retired`; it no longer adds Qwen to a manifest.
+  The audit gateway knows one backend. The bot sheet has no backend switch
+  and no hardware profiles; with one bot the settings show "Eigenständigkeit"
+  instead of "Bots miteinander" and no length of talk between bots. A fresh
+  room starts with one bot. `ops/ci/check.sh` refuses a second bot or a
+  catalog.
 - Promptgraph for Grok: `mag-promptgraph-mcp` runs Promptgraph's MCP server
   over HTTP on 127.0.0.1:18791 (sandboxed, loopback only, CPUs 28-55), public
   through the Gitea Funnel as `https://mag.tail3e02ae.ts.net/promptgraph/mcp`

@@ -87,7 +87,9 @@ assert(panels.includes("'/api/stop'"), 'header stop must hit backend stop endpoi
 // Self-talk is one compact settings group, not separate conflicting
 // "Unbegrenzt" and "Bots untereinander" controls. Every field persists
 // through the server and applies identically to either bot.
-assert(panels.includes("text: 'Bots miteinander'"), 'both agents share one conversation settings group');
+assert(panels.includes("text: many ? 'Bots miteinander' : 'Eigenständigkeit'"), 'one settings group: the talk between bots, or the one bot speaking by itself');
+assert(panels.includes("many ? row('Gesprächslänge'"), 'a length of talk between bots is shown only where there are several');
+assert(!/maya|GLM-5\.3|hardware_profiles|mode_switch/i.test(panels), 'one model: no backend switch and no hardware profiles in the bot sheet');
 assert(panels.includes("row('Eigenständig reden'"), 'background chat has an explicit opt-in');
 assert(panels.includes("toggle(s.auto_chat === true"), 'background chat uses persisted setting');
 assert(panels.includes("row('Gesprächslänge'"), 'there is one authoritative round-length selector');

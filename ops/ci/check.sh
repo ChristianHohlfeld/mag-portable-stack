@@ -45,6 +45,16 @@ grep -qx 'PrivateDevices=true' ops/scene/mag-scene.service
 grep -qx 'AllowedCPUs=28-55' ops/scene/mag-scene.service
 jq -e '.bots | to_entries | all(.value.port and (.value | if .gpu == "mi50" then .model.local_dir and .room_name else (.gpu == null and .model.path and (.numa == 0 or .numa == 1)) end))' \
   ops/models/models.json >/dev/null
+# One model: the repository declares exactly one bot and no catalog of
+# alternatives; the installer, the audit gateway and the room follow it.
+jq -e '(.bots | length) == 1 and (has("catalog") | not)' ops/models/models.json >/dev/null ||
+  { echo 'models.json: one model, one bot (no second bot, no catalog)' >&2; exit 1; }
+only=$(jq -r '.bots | keys[0]' ops/models/models.json); port=$(jq -r '.bots[].port' ops/models/models.json)
+grep -qx "Environment=MAG_ROOM_MODEL_PORTS=$port:0" ops/audit/systemd/mag-audit-gateway.service
+grep -qx "Environment=MAG_ROOM_MODEL_ID_0=$only" ops/audit/systemd/mag-audit-gateway.service
+! grep -q 'MAG_ROOM_MODEL_ID_1' ops/audit/systemd/mag-audit-gateway.service
+[[ -f ops/models/mag-model-$only.conf ]]
+! grep -Eq 'maya|qwen|noah' ops/models/install-units.sh
 # Device placement is fixed by the dedicated launchers.
 if jq -r '.bots[] | (.args + (.draft.args // []))[]' ops/models/models.json | grep -Eq '^(--device|-ngl|--n-gpu-layers|--gpu-layers)'; then
   echo 'models.json: GPU placement flags belong in the launchers' >&2; exit 1
@@ -70,7 +80,7 @@ fi
 # names the models, the room and the Idol worker.
 if command -v perl >/dev/null; then
   perl -e 'our %nrconf; do "./ops/boot/needrestart-mag.conf" or die "needrestart rule: $@$!";
-           for my $unit ("mag-model\@noah.service", "mag-120.service", "mag-idol.service", "mag-scene.service", "mag-stt.service") {
+           for my $unit ("mag-model\@lena.service", "mag-120.service", "mag-idol.service", "mag-scene.service", "mag-stt.service") {
              grep { $unit =~ $_ } @{$nrconf{blacklist_rc}} or die "needrestart rule misses $unit\n" }'
 fi
 # The MI50 power cap may only ever be lowered, and the clock helper never

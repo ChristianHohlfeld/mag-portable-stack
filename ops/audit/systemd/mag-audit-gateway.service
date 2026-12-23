@@ -15,15 +15,12 @@ UMask=0027
 Environment=MAG_AUDIT_LISTEN_HOST=127.0.0.1
 Environment=MAG_AUDIT_LISTEN_PORT=8080
 Environment=MAG_AUDIT_UPSTREAM_HOST=127.0.0.1
-# One slot per model server. The room routes by model ID.
+# One model server, one slot (ops/models/models.json): Gemma 4 on :8191,
+# internal id lena. The room routes by model ID.
 Environment=MAG_ROOM_MODEL_ID=lena
-Environment=MAG_ROOM_MODEL_PORTS=8191:0,8192:1,8193:2
+Environment=MAG_ROOM_MODEL_PORTS=8191:0
 Environment=MAG_ROOM_MODEL_ID_0=lena
-Environment=MAG_ROOM_MODEL_ID_1=noah
-Environment=MAG_ROOM_MODEL_ID_2=qwen
-Environment="MAG_ROOM_MODEL_LABEL_2=Qwen 3.8 27B"
-Environment="MAG_ROOM_MODEL_LABEL_0=Bot 0 (Gemma 4)"
-Environment="MAG_ROOM_MODEL_LABEL_1=Bot 1 (Gemma 4)"
+Environment="MAG_ROOM_MODEL_LABEL_0=Gemma 4"
 Environment=MAG_ROOM_BOTS_FILE=/var/lib/magbot/room/bots.json
 Environment=MAG_MODELS_STATUS_FILE=/run/mag-models/status.json
 Environment=MAG_AUDIT_LOG_DIR=/var/log/mag-audit

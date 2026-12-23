@@ -1,6 +1,7 @@
 # MAG stack
 
-One home server, one user (Chris, phone and desktop), one room, three bots.
+One home server, one user (Chris, phone and desktop), one room, one model
+(since 2026-12-23: Gemma 4, one bot; no second bot and no second model).
 This repository is the only source of the room, the model layer, the VM
 helpers and the deployment. Architecture: `docs/ARCHITECTURE.md`.
 
@@ -45,27 +46,40 @@ output; read only the configuration needed for a specific operation.
 
 ## Models
 
-Two CPU-only llama.cpp servers, declared in `ops/models/models.json`:
-Blake (internal ID lena) on NUMA0 (cores 0-13, :8191) runs original Gemma 4
-26B-A4B-it QAT UD-Q4_K_XL with MTP and vision; Noah on NUMA1 (cores 14-27,
-:8192) runs DaisyRose 27B Q6_K with embedded MTP and vision. The model layer makes
-no automatic replacements or downloads. Normal deploys preserve the installed
-CPU specs in models.json. An explicit model change uses
-`MAG_REPLACE_MODEL_CONFIG=<bot>` with ops/models/install.sh to update one bot. A drafter only guesses ahead,
-the bot's model checks every token, so it changes speed, never words.
-Qwen (ID qwen, :8193) uses a separate gfx906 HIP runtime and a single local
-Q6 GGUF in `/home/chris/models/qwen3.8-27b`. Idol holds a shared demand lock
-while it has queued or running work. Qwen's guard ends the llama-server
-process before giving up `/var/lib/mag-idol/gpu.lock` and starts a new process
-when Idol's demand ends. The passive MI50 cap is 72 W. `ops/idol/power-cap.sh`
+One model, one bot (Chris, 2026-12-23): `ops/models/models.json` declares
+exactly one CPU-only llama.cpp server, original Gemma 4 26B-A4B-it QAT
+UD-Q4_K_XL with MTP and vision on NUMA0 (cores 0-13, :8191). The room shows it
+as "Gemma"; its internal ID stays `lena` (unit `mag-model@lena.service`, slot,
+gateway model ID). Keep that ID: the root-owned hook of the Kern training
+(`/usr/local/lib/kern-lehrer/mag-exclusive.py`, not ours) freezes exactly
+`mag-model@lena.service` while a training holds the host. Do not add a second
+bot, a second model server, a catalog of alternatives or a model switch
+(`ops/ci/check.sh` refuses them): a different model replaces this one.
+Cores 14-27 stay free for it; nothing else moves onto the physical cores 0-27.
+
+Retired on 2026-12-23, weights kept on the disk and never deleted: Noah
+(DaisyRose 27B, :8192), Ultron (Qwen 3.8 27B on an MI50, :8193), the Qwen4
+catalog entry and the GLM-5.3/Maya switch. `ops/models/install.sh` takes a bot
+the repository no longer declares out of the installed manifest, stops its
+server and moves its drop-in, the MI50 launcher and the Maya units and
+journals to `/usr/local/lib/mag-models/retired`. The supervisor's code for a
+GPU bot (`gpu: mi50`, `run-mi50.sh`, `gpu-guard.py`, `maya-*.py`) is still in
+the repository, unused and not installed; no manifest reaches it.
+
+The model layer makes no automatic replacements or downloads. Normal deploys
+preserve the installed spec of the declared bot. An explicit model change uses
+`MAG_REPLACE_MODEL_CONFIG=lena` with ops/models/install.sh. A drafter only
+guesses ahead, the bot's model checks every token, so it changes speed, never
+words. The MI50s belong to the Kern training and to Idol (3D, pictures,
+videos); the passive MI50 cap is 72 W. `ops/idol/power-cap.sh`
 only lowers it. From 82 °C the Idol worker limits the MI50's sclk (manual, levels 0-2; from 88 °C only the lowest; auto again after a minute at or under 78 °C; `ops/idol/gpu-clock.sh`, which never writes the power cap). SIGSTOP of the stage (and of h3d for a video) is only the last resort at 90 °C. It lets go at 80 °C, or, once it has been held for two minutes, if the card is under 85 °C and has fallen less than 1 °C over the last minute, or after 15 minutes while the card is under 90 °C: a job is never parked or ended for the heat, it only takes longer (2026-11-14: at 96-107 °C the PCIe link to the card failed and took the host down; 2026-11-15: a hold that left queued GPU work running never resumed). `mag-modeld` is the single
 owner of the model lifecycle: it checks remote artifacts against the Hugging Face
-size and SHA256 and verifies the local Qwen header. It starts
+size and SHA256. It starts
 `mag-model@<bot>.service` and publishes `/run/mag-models/status.json`. Do not start, stop or enable model units by
 hand or from a deploy; use `mag-modeld ctl <bot> start|stop|restart|freeze|thaw`.
 A model file has exactly one writer: never start a second download on a file
 another process has open. Never delete a model file, including the retired
-Qwen, DeepSeek, Ornith and Flint weights.
+DaisyRose, Qwen, DeepSeek, Ornith and Flint weights.
 
 Each server has one slot, no host prompt cache and no context checkpoints.
 The room keeps an append-only prompt log per bot so the server only evaluates

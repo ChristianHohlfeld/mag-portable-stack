@@ -43,15 +43,18 @@ def test_unit_refresh():
         subprocess.check_call(command, env=env)
         assert "TimeoutStopSec=5min" in template.read_text()
         assert f"User={env['MAG_OWNER']}" in template.read_text()
-        assert "KillMode=mixed" in (units / "mag-model@qwen.service.d/20-mi50.conf").read_text()
-        for bot, cpus, node in (("lena", "0-13", 0), ("noah", "14-27", 1)):
-            spec = json.loads((ROOT / "ops/models/models.json").read_text())["bots"][bot]
-            dropin = units / f"mag-model@{bot}.service.d/20-cpu-numa.conf"
-            assert spec["cpus"] == cpus and spec["numa"] == node
-            assert dropin.read_text() == (
-                f"[Service]\nCPUAffinity={cpus}\nAllowedCPUs={cpus}\nAllowedMemoryNodes={node}\n"
-            )
-        assert not (units / "mag-model@qwen.service.d/20-cpu-numa.conf").exists()
+        # One model: the repository declares one bot, and only its drop-in
+        # is installed; no unit of the retired MI50 bot or of the Maya switch.
+        bots = json.loads((ROOT / "ops/models/models.json").read_text())["bots"]
+        assert list(bots) == ["lena"], bots.keys()
+        spec = bots["lena"]
+        assert spec["cpus"] == "0-13" and spec["numa"] == 0 and "gpu" not in spec
+        dropin = units / "mag-model@lena.service.d/20-cpu-numa.conf"
+        assert dropin.read_text() == "[Service]\nCPUAffinity=0-13\nAllowedCPUs=0-13\nAllowedMemoryNodes=0\n"
+        installed = sorted(p.name for p in units.iterdir())
+        assert installed == ["mag-model-cpu-build.service", "mag-model-fetch@.service", "mag-model-hip-build.service",
+                             "mag-model@.service", "mag-model@lena.service.d", "mag-modeld.service"], installed
+        assert "maya" not in (units / "mag-modeld.service").read_text()
         assert calls.read_text() == "daemon-reload\n"
 
 
@@ -110,7 +113,10 @@ def test_mi50_mtp():
         state = tmp / "state"
         state.mkdir()
         config = tmp / "models.json"
-        qwen = defaults["bots"]["qwen"]
+        # The repository declares one CPU model. The MI50 launcher is kept,
+        # unused; its contract is tested with the spec of the retired Qwen bot.
+        qwen = defaults["bots"]["qwen"] = json.loads(
+            (ROOT / "ops/models/tests/fixtures/retired-qwen-mi50.json").read_text())
         qwen.update(model={"local_dir": work}, cpus=str(min(os.sched_getaffinity(0))),
                     mmproj=None, port=free_port())
         qwen["args"] += ["--chat-template", "value with spaces"]

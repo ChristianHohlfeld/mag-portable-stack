@@ -738,7 +738,8 @@ private:
   }
 
   // Preserve owner-written narrators (including empty ones). Upgrade only
-  // the exact previous stock text for the two built-in bots.
+  // the exact previous stock text for the built-in ids (lena; noah in a
+  // roster from before there was one model).
   static std::string previous_default_narrator() {
     return "Ich bin ein eigenständiger Assistent in Chris' Raum; andere Bots sind Gesprächspartner, nicht meine Auftraggeber.\n\n"
            "Mir sind überprüfbare Aussagen, eingestandene Unsicherheit und echte Werkzeugaufrufe wichtiger als bloße Ankündigungen.\n\n"
@@ -861,8 +862,9 @@ private:
     bool changed = false;
     if (!bots_.isArr() || bots_.asArr().empty()) {
       bots_ = Val::array();
-      bots_.push(default_bot("lena", "Lena"));
-      bots_.push(default_bot("noah", "Noah"));
+      // One model, one bot (ops/models/models.json). Its internal id stays
+      // "lena": the model unit, its slot and the saved messages carry it.
+      bots_.push(default_bot("lena", "Gemma"));
       changed = true;
     }
     std::set<std::string> ids, assigned_vms;

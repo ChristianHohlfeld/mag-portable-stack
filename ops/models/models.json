@@ -49,68 +49,6 @@
         "--repeat-penalty",
         "1.0"
       ]
-    },
-    "noah": {
-      "label": "DaisyRose 27B · Q6_K",
-      "numa": 1,
-      "cpus": "14-27",
-      "threads": 14,
-      "port": 8192,
-      "ctx": 65536,
-      "thinking_control": "toggle",
-      "model": {
-        "path": "/home/chris/models/daisyrose-27b/DaisyRose-27B-Q6_K.gguf",
-        "url": "https://huggingface.co/RadixArk/DaisyRose-27B-GGUF/resolve/main/DaisyRose-27B-Q6_K.gguf",
-        "size": 22083659232,
-        "sha256": "b483e2369b376f63bb85ebc0ff7a27fc5fef7f2d1e3890a58951343d9670e3d8"
-      },
-      "mmproj": {
-        "path": "/home/chris/models/daisyrose-27b/mmproj-DaisyRose-27B-BF16.gguf",
-        "url": "https://huggingface.co/RadixArk/DaisyRose-27B-GGUF/resolve/main/mmproj-DaisyRose-27B-BF16.gguf",
-        "size": 931145856,
-        "required": true,
-        "sha256": "eee068e5186499b834ac5d0876a268a2fd560eeb7598d1b9e2a8e00ad1838617"
-      },
-      "args": [
-        "--batch-size", "2048",
-        "--cache-type-k", "f16",
-        "--cache-type-v", "f16",
-        "--flash-attn", "on",
-        "--chat-template-kwargs", "{\"reasoning_effort\":\"medium\"}",
-        "--temp", "1.0",
-        "--top-p", "0.95",
-        "--top-k", "20",
-        "--min-p", "0.0",
-        "--spec-type", "draft-mtp",
-        "--spec-draft-n-max", "3"
-      ]
-    },
-    "qwen": {
-      "room_name": "Qwen",
-      "label": "Qwen 3.8 27B · Q6 (MI50)",
-      "gpu": "mi50",
-      "cpus": "28-55",
-      "threads": 8,
-      "port": 8193,
-      "ctx": 65536,
-      "room_ctx": 49152,
-      "thinking_control": "toggle",
-      "model": {
-        "local_dir": "/home/chris/models/qwen3.8-27b"
-      },
-      "mmproj": {
-        "path": "/home/chris/models/qwen3.8-27b/mmproj-F16.gguf",
-        "local": true
-      },
-      "args": [
-        "--flash-attn", "on",
-        "-ctk", "q8_0",
-        "-ctv", "q8_0"
-      ],
-      "mtp_args": [
-        "--spec-type", "draft-mtp",
-        "--spec-draft-n-max", "2"
-      ]
     }
   },
   "auto_download": false

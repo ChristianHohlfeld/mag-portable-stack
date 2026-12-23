@@ -53,27 +53,19 @@ jobs:
         if: env.FULL_CI != 'true'
         run: |
           python3 mag-room/tests/test_native.py \
-            RoomContract.test_unaddressed_message_is_answered_by_all_bots_then_rests \
-            RoomContract.test_named_bot_answers_alone \
-            RoomContract.test_third_bot_from_existing_roster_routes_by_id_through_audit \
-            RoomContract.test_new_builtin_bots_get_distinct_vms \
-            RoomContract.test_qwen_vm_migration_enables_tools_and_page_cards \
+            RoomContract.test_a_message_of_chris_is_answered_once_and_the_room_rests \
+            RoomContract.test_the_room_reaches_its_one_model_through_the_audit_gateway \
+            RoomContract.test_a_bot_without_a_vm_gets_one_with_tools_and_pages \
             RoomContract.test_html_preview_prompt_without_vm \
             RoomContract.test_autonomous_chat_can_start_without_human_or_browser \
             RoomContract.test_autonomous_chat_respects_paused_bot \
-            RoomContract.test_autonomous_peer_can_start_while_other_bot_is_working \
-            RoomContract.test_due_routines_are_independent_and_wait_for_own_human_task \
+            RoomContract.test_a_due_routine_waits_for_the_running_human_task \
             RoomContract.test_prefill_and_tool_only_stream_report_live_progress \
-            RoomContract.test_human_reply_overlaps_peer_routine_and_filters_its_context \
-            RoomContract.test_human_reply_overlaps_peer_goal_inference \
-            RoomContract.test_human_turn_preempts_optional_peer_review \
-            RoomContract.test_goal_retry_starts_while_peer_is_inferencing \
-            RoomContract.test_autonomous_chat_unlimited_continues_past_both_hidden_caps \
+            RoomContract.test_a_message_of_chris_interrupts_a_running_routine \
+            RoomContract.test_turns_of_its_own_go_on_until_the_owner_stops_them \
             RoomContract.test_stop_cancels_a_running_answer \
-            RoomContract.test_daisyrose_keeps_noah_thinking_toggle_and_uses_medium_effort \
-            RoomContract.test_stack_forma_is_given_to_every_bot_and_its_exports_reach_the_chat \
+            RoomContract.test_stack_forma_is_given_to_the_bot_and_its_exports_reach_the_chat \
             RoomContract.test_plugins_are_remote_tools_the_owner_binds_and_approves \
-            RoomContract.test_mistral_small4_chat_roles_and_effort_without_touching_gemma \
             RoomContract.test_autonomous_work_can_repair_verify_and_finish_in_same_turn \
             RoomContract.test_agent_loop_counts_the_whole_prompt_and_compacts_before_overflow \
             RoomContract.test_training_lease_defers_model_work_and_preserves_input \

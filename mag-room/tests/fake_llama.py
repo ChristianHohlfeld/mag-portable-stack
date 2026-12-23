@@ -193,15 +193,13 @@ class FakeLlama:
         return -(-len(text) // self.chars_per_token)
 
     # What the "model" says. Tests override `reply`; by default it answers
-    # human messages and passes on bot-triggered turns, like a polite bot.
+    # every turn with one sentence.
     def _answer(self, body):
         if self.reply:
             return self.reply(body)
         last = body["messages"][-1]
         if last["role"] == "tool":
             return "Erledigt."
-        if "Sonst antworte exakt PASS" in text_of(last.get("content")):
-            return "PASS"
         return "Hallo von %s." % self.name
 
     def last_user(self):

@@ -72,8 +72,7 @@ public:
       // after a model restart the whole log is evaluated once (CPU: roughly
       // a minute per 4000 tokens), so the budget stays moderate.
       // Smaller servers can leave room for the reply and tool schemas.
-      const long model_budget = spec ? jnum(*spec, "room_ctx", 16000) : 16000;
-      rt->budget = envl(("MAG_ROOM_CTX_" + upper(rt->id)).c_str(), envl("MAG_ROOM_CTX_TOKENS", model_budget));
+      rt->budget = envl(("MAG_ROOM_CTX_" + upper(rt->id)).c_str(), envl("MAG_ROOM_CTX_TOKENS", 16000));
       bots_.push_back(std::move(rt));
       ++index;
     }
@@ -285,8 +284,7 @@ public:
       b->want = false;
       b->routine_pending = false;
       b->routine_instruction.clear();
-      b->auto_started_ms = now_ms();
-      if (bot.empty()) auto_last_ms_ = b->auto_started_ms;
+      if (bot.empty()) auto_last_ms_ = now_ms();
       b->continues = 0;
       if (b->cancel) b->cancel->stop();
       // Stop ends the browser goal. A new human message does not come through here.
@@ -439,10 +437,7 @@ public:
       // Switching "Eigenständig reden" on, or the voluntary PASS off, may
       // start the next turn of the bot's own promptly. Cosmetic changes
       // (theme, observer text) never wake expensive model inference.
-      if (enabled && (!auto_enabled_ || (pass_enabled_ && !pass_enabled))) {
-        auto_last_ms_ = 0;
-        for (auto &b : bots_) b->auto_started_ms = 0;
-      }
+      if (enabled && (!auto_enabled_ || (pass_enabled_ && !pass_enabled))) auto_last_ms_ = 0;
       const bool switched_off = !enabled && auto_enabled_;
       pass_enabled_ = pass_enabled;
       if (switched_off) {
@@ -762,8 +757,7 @@ public:
       v["training"] = reserved;
       v["ctx_tokens"] = (double)b->ctx_tokens;
       v["prefill_tokens"] = (double)b->last_prefill;
-      const long room_budget = jnum(model, "room_ctx", b->budget);
-      v["ctx_budget"] = (double)llm::context_budget(room_budget + plugins_.weight(conf), (long)jnum(model, "ctx", 0));
+      v["ctx_budget"] = (double)llm::context_budget(b->budget + plugins_.weight(conf), (long)jnum(model, "ctx", 0));
       v["tps"] = b->tps;
       v["kv"] = b->kv;
       v["cache_tokens"] = (double)b->last_cached;
@@ -807,7 +801,7 @@ private:
     bool want = false;
     bool routine_pending = false;
     std::string routine_instruction;
-    int64_t auto_started_ms = 0, running_since_ms = 0, last_human_ms = 0;
+    int64_t last_human_ms = 0;
     std::string reason;          // why the next turn runs: human | autonomous | routine | continue
     std::string running;         // reason of the running turn, "" when idle
     CancelPtr cancel;
@@ -826,7 +820,7 @@ private:
     double model_since = -1;     // modeld "since" this bot's slot state belongs to
     std::vector<std::string> said; // own replies since the last human message (normalised)
     bool warm_pending = false;
-    bool see_pending = false;    // another bot waits for this one to describe new images
+    bool see_pending = false;    // new pictures wait to be described outside a turn
     bool read_at_work = false;   // a message of Chris's was handed to the bot in the middle of its last turn
     int cut_off = 0;             // > 0: a restart of the room cut this bot's answer off before any of it could be seen (how often)
     std::vector<std::pair<std::string, std::string>> renewed; // (message, file): pictures that are described anew
@@ -897,11 +891,6 @@ private:
     return jstr(*m, "state", "unknown");
   }
 
-  long model_budget(const std::string &bot, long fallback) {
-    std::lock_guard<std::mutex> lk(models_mu_);
-    const Val *m = models_.find(bot);
-    return m ? jnum(*m, "room_ctx", fallback) : fallback;
-  }
   // The server's context in tokens (modeld status), 0 when unknown.
   long model_ctx(const std::string &bot) {
     std::lock_guard<std::mutex> lk(models_mu_);
@@ -1003,7 +992,7 @@ private:
           const double since = m ? jnum(*m, "since", 0) : 0;
           if (ready && since != b->model_since) {
             // A model reload must not leave autonomous chat waiting on a previous idle interval.
-            if (b->model_since >= 0 && auto_enabled_) { auto_last_ms_ = 0; b->auto_started_ms = 0; }
+            if (b->model_since >= 0 && auto_enabled_) auto_last_ms_ = 0;
             b->model_since = since;
             b->warm_pending = true;
           }
@@ -1066,7 +1055,7 @@ private:
       if (!b->running.empty() || b->want || b->routine_pending || b->warming || b->warm_pending ||
           b->phase != "idle" || b->reset_pending || b->wipe_pending || b->resetting ||
           b->goal_on || b->goal_arm || b->cut_off > 0) continue;
-      auto_last_ms_ = b->auto_started_ms = now;
+      auto_last_ms_ = now;
       write_atomic(room_.cfg.state_dir + "/auto-chat-last", std::to_string(now) + "\n", 0600);
       b->want = true;
       b->reason = "autonomous";
@@ -1304,7 +1293,7 @@ private:
     Val shape = Val::object();
     shape["persona"] = jstr(me, "persona");
     shape["name"] = jstr(me, "name");
-    shape["names"] = [&] { std::string all; for (auto &n : names()) all += n + ","; return all; }(); // a rename of either bot
+    shape["names"] = [&] { std::string all; for (auto &n : names()) all += n + ","; return all; }(); // a rename of the bot
     shape["vm"] = vm::valid_name(jstr(me, "vm"));
     shape["eyes"] = sees(jstr(me, "id"));
     shape["kw"] = template_kwargs(me);
@@ -1646,7 +1635,7 @@ private:
     const std::string stored = jstr(a, "file"), src = room_.file_path(stored), name = lower(jstr(a, "name"));
     if (src.empty() || !exists(src)) return "";
     const std::string out = room_.cfg.state_dir + "/text/" + stored + ".txt", tmp = out + ".part";
-    static std::mutex mu; // both bots ask for the same file at the same moment
+    static std::mutex mu; // two readers ask for the same file at the same moment
     std::lock_guard<std::mutex> lk(mu);
     std::string text;
     if (exists(out)) {
@@ -1803,11 +1792,11 @@ private:
       return head + clip(body, 4000, "\n…[gekürzt]");
     }
     if (!jstr(m, "order3d").empty())
-      body = "(Auftrag an Foto zu 3D, kein Auftrag an die Bots: aus diesem Foto wird ein 3D-Modell erstellt.)";
+      body = "(Auftrag an Foto zu 3D, kein Auftrag an dich: aus diesem Foto wird ein 3D-Modell erstellt.)";
     if (jbool(m, "order_image"))
-      body = "(Auftrag an Bild erzeugen, kein Auftrag an die Bots: daraus wird ein Bild gemalt.) " + body;
+      body = "(Auftrag an Bild erzeugen, kein Auftrag an dich: daraus wird ein Bild gemalt.) " + body;
     if (jbool(m, "order_video"))
-      body = "(Auftrag an Video erzeugen, kein Auftrag an die Bots: daraus wird ein Video, ohne Bild erst ein Bild und dann das Video.) " + body;
+      body = "(Auftrag an Video erzeugen, kein Auftrag an dich: daraus wird ein Video, ohne Bild erst ein Bild und dann das Video.) " + body;
     const bool eyes = sees(b.id);
     size_t index = 0, inlined = 0;
     if (atts && atts->isArr())
@@ -1915,44 +1904,6 @@ private:
     return jstr(a, "kind") == "image" && !jbool(a, "seen") && jstr(a, "description").empty();
   }
 
-  // A bot without eyes waits a moment until a bot with eyes has written down
-  // what the new images show. Returns the messages as they are afterwards.
-  std::vector<Val> with_descriptions(Bot &b, std::vector<Val> fresh) {
-    auto missing = [&] {
-      size_t n = 0;
-      for (auto &m : fresh) {
-        Val now;
-        if (!room_.get(jstr(m, "id"), now)) continue;
-        if (const Val *atts = now.find("attachments"); atts && atts->isArr())
-          for (auto &a : atts->asArr()) n += undescribed(a) ? 1 : 0;
-      }
-      return n;
-    };
-    if (!missing()) return fresh;
-    const Val bots = room_.bots();
-    std::string eye;
-    for (auto &o : bots.asArr()) {
-      const std::string id = jstr(o, "id");
-      if (id != b.id && jbool(o, "enabled", true) && sees(id) && model_state(id) == "ready") eye = id;
-    }
-    if (eye.empty()) return fresh;
-    CancelPtr cancel;
-    {
-      std::lock_guard<std::mutex> lk(mu_);
-      if (Bot *o = find(eye)) o->see_pending = true;
-      cancel = b.cancel;
-    }
-    cv_.notify_all();
-    set_phase(b, "reading", "wartet auf die Bildbeschreibung");
-    const int64_t end = mono_ms() + envl("MAG_ROOM_SIGHT_WAIT_S", 300) * 1000;
-    while (mono_ms() < end && missing() && !(cancel && cancel->stopped())) usleep(200000);
-    for (auto &m : fresh) {
-      Val now;
-      if (room_.get(jstr(m, "id"), now)) m = now;
-    }
-    return fresh;
-  }
-
   // Appends what the bot has not read as one user message. Returns false when
   // there is nothing new.
   bool append_unseen(Bot &b, const Val &me, bool humans_only, const std::string &note, bool *from_chris = nullptr) {
@@ -1961,7 +1912,6 @@ private:
       for (auto &m : fresh)
         if (jstr(m, "role") == "user") *from_chris = true;
     const bool eyes = sees(b.id);
-    if (!eyes) fresh = with_descriptions(b, fresh);
     // A description that came too late for an earlier turn is handed in now.
     std::string late;
     Val &blind = b.wire["blind"];
@@ -2157,8 +2107,8 @@ private:
     const Val tools = tools_for(me);
     // A visual side request changes the same llama.cpp slot state even when
     // its messages are NOT appended to the chat wire. Save the active slot
-    // once for the batch, then restore it after all captions, just like peer
-    // review. One extra file per bot is reused; never overwrite the warm
+    // once for the batch, then restore it after all captions. One extra
+    // file per bot is reused; never overwrite the warm
     // prefix file with a divergent image-caption cache.
     std::lock_guard<std::mutex> inference(b.inference_mu);
     const std::string backup = "mag-aux-image-" + b.id + ".bin";
@@ -2312,7 +2262,7 @@ private:
     }
     // 3. Only after a confirmed new VM, forget this bot's old memories,
     // model conversation and slot. Interrupted resets resume from the
-    // persisted state; the other bot is never modified.
+    // persisted state.
     sync_vm_context_one(bot, vm);
     step("memory");
     room_.update_bot(bot, [&](Val &b) { b["memory"] = Val::array(); });
@@ -2652,8 +2602,8 @@ private:
     return tools::fail("action ist add, list, update, remove, pause, resume oder run.");
   }
 
-  // Runs when another bot waits for a description and this one has no turn of
-  // its own: read what is new (it becomes part of the log) and describe it.
+  // Runs when new pictures wait for a description and the bot has no turn
+  // going: read what is new (it becomes part of the log) and describe it.
   void see_pass(Bot &b) {
     // Do not append unrelated images or run their caption inference while a
     // browser task owns this model slot. The room cursor stays unchanged.
@@ -3013,7 +2963,7 @@ private:
   bool fit_context(Bot &b, const Val &me, Val &body, const std::function<void()> &rebuild, std::string &error) {
     long ctx = model_ctx(b.id);
     if (b.server_ctx > 0) ctx = ctx > 0 ? std::min(ctx, b.server_ctx) : b.server_ctx;
-    const long budget = llm::context_budget(model_budget(b.id, b.budget) + plugins_.weight(me), ctx);
+    const long budget = llm::context_budget(b.budget + plugins_.weight(me), ctx);
     llm::PromptSize size = llm::prompt_size(b.backend, body);
     const long first = size.tokens;
     auto note = [&](const std::string &what) {
@@ -3138,7 +3088,7 @@ private:
   // its turn off. If Chris had asked and nothing of the answer could be seen
   // yet (the bot was reading or thinking), he would be left without one and
   // without a word why: the bot answers now. An answer that was cut off in
-  // view stays as it is ("Gestoppt"), and a round among the bots just rests.
+  // view stays as it is ("Gestoppt"), and a turn of the bot's own just rests.
   void take_up(Bot &b) {
     const Val *found = b.wire.find("at_work");
     if (!found || !found->isObj()) return;
@@ -3219,14 +3169,11 @@ private:
           routine_instruction.swap(b.routine_instruction);
           reason = "human";
           b.running = "routine";
-          b.running_since_ms = now_ms();
           b.cancel = std::make_shared<Cancel>();
         } else if (b.want && !b.resetting) {
           b.want = false;
           reason = b.reason;
           b.running = reason;
-          b.running_since_ms = now_ms();
-          if (reason == "autonomous") b.auto_started_ms = b.running_since_ms;
           b.cancel = std::make_shared<Cancel>();
         } else if (b.see_pending) {
           b.see_pending = false;
@@ -3309,7 +3256,6 @@ private:
       {
         std::lock_guard<std::mutex> lk(mu_);
         b.running.clear();
-        b.running_since_ms = 0;
         b.message.clear();
         b.cancel.reset();
       }
@@ -3363,7 +3309,7 @@ private:
     return out;
   }
 
-  // A speaker tag the model copied ("[Chris]", "[Noah · Di 10.11. 01:51]")
+  // A speaker tag the model copied ("[Chris]", "[Gemma · Di 10.11. 01:51]")
   // becomes the plain name. Markdown links stay as they are.
   static std::string plain_names(std::string text, std::vector<std::string> names) {
     names.push_back("Chris");
@@ -3381,19 +3327,19 @@ private:
   }
 
   static std::string strip_self(std::string text, const std::string &name,
-                                const std::vector<std::string> &peers) {
-    // Models often repeat *several* labels before their real answer, including
-    // a peer's name. Strip all leading speaker captions, not just one.
-    std::vector<std::string> candidates = peers;
+                                const std::vector<std::string> &names) {
+    // Models often repeat *several* labels before their real answer. Strip
+    // all leading speaker captions, not just one.
+    std::vector<std::string> candidates = names;
     candidates.push_back(name);
     // The initial streamed chunk can end mid-word boundary. Strip leading
     // speaker labels without eating the whitespace that belongs before the
-    // next chunk (e.g. "Hallo Chris, " + "Noah").
+    // next chunk (e.g. "Hallo Chris, " + "Gemma").
     const size_t last_content = text.find_last_not_of(" \t\r\n");
     const std::string trailing = last_content == std::string::npos ? "" : text.substr(last_content + 1);
     std::string t = trim(text);
     while (!t.empty()) {
-      // The room's own head ("[Sprecher Blake]", with a clock in front) first.
+      // The room's own head ("[Sprecher Gemma]", with a clock in front) first.
       const std::string untagged = reply::strip_speaker_tags(t);
       bool changed = untagged.size() != t.size();
       t = trim(untagged);
@@ -4975,7 +4921,7 @@ private:
     }
     // Pause was requested while the model/tool was working. Stop the old
     // streaming message, but never flush its withheld tokens, start a new
-    // bubble or schedule another bot round after a pause.
+    // bubble or schedule another turn after a pause.
     if (!jbool(room_.bot(b.id), "enabled", true)) {
       if (!t.id.empty())
         room_.update(t.id, [](Val &m) { m["state"] = "stopped"; }, true);

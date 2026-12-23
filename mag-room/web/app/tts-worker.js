@@ -444,7 +444,7 @@ function german(text) {
 }
 // Generic speaker-caption grammar, independent of configured bot names.
 // Only labels at the start are removed; repeated labels consume real text.
-// A bare caption is a name (Ada, Lena), not a shouted word such as "WICHTIG:".
+// A bare caption is a name (Ada, Mira), not a shouted word such as "WICHTIG:".
 const leadingSpeakerCaption = /^\s*(?:\[[^\]\r\n]{1,64}\]:?|\*\*[\p{Lu}][\p{L}\p{M}\p{N} ._'-]{0,63}(?::\*\*|\*\*:)|[\p{Lu}][\p{Ll}\p{M}][\p{L}\p{M}\p{N}_'-]{0,62}[:：,])\s*/u;
 function stripSpeakerCaptions(value) {
   let t = String(value || '');

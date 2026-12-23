@@ -18,14 +18,13 @@ const history=(entries,bot,now=600000)=>{
  let answered=false;
  for(const m of [...entries].reverse()){
   if(m.from===bot && m.role==='bot')answered=true;
-  if(m.routine && m.mentions?.includes(bot) && !answered) return now-(m.ts||now) < 300000;
+  if(m.routine && !answered) return now-(m.ts||now) < 300000;
  }
  return false;
 };
-const pending={from:'routine',role:'user',routine:'r1',mentions:['noah'],ts:600000};
-assert(history([pending],'noah'),'pending routine blocks 1m tick');
-assert(!history([pending],'noah',900001),'unanswered turn releases after 5 minutes');
-assert(!history([pending,{from:'noah',role:'bot',text:'done'}],'noah'),'reply clears pending');
-assert(!history([pending],'lena'),'Lena not blocked by Noah routine');
-assert(history([pending,{from:'noah',role:'bot'},pending],'noah'),'newer pending blocks after older done');
-console.log('one-minute routine validation and coalescing: busy, pending, release, independent bots OK');
+const pending={from:'routine',role:'user',routine:'r1',ts:600000};
+assert(history([pending],'lena'),'pending routine blocks 1m tick');
+assert(!history([pending],'lena',900001),'unanswered turn releases after 5 minutes');
+assert(!history([pending,{from:'lena',role:'bot',text:'done'}],'lena'),'reply clears pending');
+assert(history([pending,{from:'lena',role:'bot'},pending],'lena'),'newer pending blocks after older done');
+console.log('one-minute routine validation and coalescing: busy, pending, release OK');

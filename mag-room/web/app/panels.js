@@ -7,7 +7,7 @@
 
   // ---- jobs: what a bot does again by itself (the room's routines) ----------
   // One list for one bot (its sheet) or for all (the settings): see, set up,
-  // change, pause, run now, delete. The same jobs the bots keep with their
+  // change, pause, run now, delete. The same jobs the bot keeps with its
   // tool `routine`; each runs as its bot's turn, in that bot's VM.
   const DAYS = ['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'];
   const WHEN_KINDS = [['daily', 'Täglich'], ['weekdays', 'Werktags'], ['days', 'An Wochentagen'], ['every', 'Alle … Minuten'], ['once', 'Einmal'],
@@ -22,7 +22,6 @@
     const name = el('input', { type: 'text', maxLength: 80, value: one?.name || '', placeholder: 'Name, z. B. Morgenbriefing', 'aria-label': 'Name' });
     const text = el('textarea', { rows: 3, maxLength: 2000, placeholder: 'Was jedes Mal zu tun ist, als Bitte an den Bot', 'aria-label': 'Anweisung' });
     text.value = one?.instruction || '';
-    const who = bot ? null : el('select', { 'aria-label': 'Bot' }, S.bots.map((b) => el('option', { value: b.id, text: b.name + (b.vm ? ' · VM ' + b.vm : ''), selected: b.id === one?.bot })));
     const how = el('select', { 'aria-label': 'Wann' }, WHEN_KINDS.map(([k, label]) => el('option', { value: k, text: label, selected: k === kind })));
     const time = el('input', { type: 'time', value: w.time || '07:00', 'aria-label': 'Uhrzeit' });
     const picks = DAYS.map((d, i) => el('label', { class: 'pill' }, el('input', { type: 'checkbox', value: String(i + 1), checked: days.includes(i + 1) }), ' ' + d));
@@ -54,22 +53,22 @@
     return el('form', { class: 'form', onsubmit: (e) => {
       e.preventDefault();
       go.disabled = true;
-      done({ name: name.value, instruction: text.value, when: when(), bot: bot || who.value }).finally(() => { go.disabled = false; });
-    } }, name, text, who, how, time, dayRow, minutes, once, folder, pattern, go);
+      done({ name: name.value, instruction: text.value, when: when(), bot: bot || one?.bot || S.bots[0]?.id }).finally(() => { go.disabled = false; });
+    } }, name, text, how, time, dayRow, minutes, once, folder, pattern, go);
   }
   MAG.jobs = function (bot) {
     const card = el('div', { class: 'card' });
     const load = () => MAG.api('GET', '/api/routines').then((out) => {
       const mine = out.routines.filter((r) => !bot || r.bot === bot);
       card.replaceChildren();
-      if (!mine.length) card.append(el('div', { class: 'set' }, el('div', { class: 'txt' }, el('small', { text: 'Noch keine Jobs. Leg hier einen an, oder bitte ' + (bot ? MAG.bot(bot)?.name || 'den Bot' : 'einen Bot') + ' im Chat darum („jeden Morgen um 7 …“).' }))));
+      if (!mine.length) card.append(el('div', { class: 'set' }, el('div', { class: 'txt' }, el('small', { text: 'Noch keine Jobs. Leg hier einen an, oder bitte ' + (MAG.bot(bot)?.name || S.bots[0]?.name || 'den Bot') + ' im Chat darum („jeden Morgen um 7 …“).' }))));
       for (const one of mine) {
         const act = (what) => () => call(what === 'remove' ? 'DELETE' : 'POST', '/api/routines/' + one.id + (what === 'remove' ? '' : '/' + what)).then(load);
         const b = MAG.bot(one.bot);
         const edit = el('details', { class: 'other' }, el('summary', { text: 'Bearbeiten' }),
           jobForm(one, bot, (body) => call('PUT', '/api/routines/' + one.id, body).then(() => { MAG.toast('Job gespeichert'); load(); })));
         card.append(el('details', { class: 'mem skill' },
-          el('summary', {}, el('b', { text: one.name }), el('small', { text: (bot ? '' : ' · ' + (b?.name || one.bot) + (b?.vm ? ' (' + b.vm + ')' : '')) + ' · ' + one.when_text + (one.paused ? ' · pausiert' : '') })),
+          el('summary', {}, el('b', { text: one.name }), el('small', { text: ' · ' + one.when_text + (one.paused ? ' · pausiert' : '') })),
           el('p', {}, one.instruction),
           el('p', {}, el('small', { text: (one.last ? 'Zuletzt ' + MAG.day(one.last * 1000) + ' · ' : '') + (one.next && !one.paused ? 'Nächstes Mal ' + MAG.day(one.next * 1000) : one.paused ? 'pausiert' : '') + (b?.vm ? ' · läuft in der VM ' + b.vm : '') })),
           el('span', { class: 'pair' },
@@ -95,8 +94,7 @@
       case 'missing': return 'Modell fehlt';
       case 'verifying': return 'wird geprüft' + (f.verified ? ' ' + Math.floor(f.verified * 100) + ' %' : '');
       case 'unloading': return 'entlädt das Modell';
-      case 'loading': return m.gpu ? 'lädt auf die ' + m.gpu : 'lädt ins RAM';
-      case 'waiting_gpu': return 'wartet auf die ' + m.gpu;
+      case 'loading': return 'lädt ins RAM';
       case 'waiting_runtime': return m.detail;
       case 'paused': return 'pausiert';
       case 'stopped': return 'abgeschaltet';
@@ -125,8 +123,8 @@
   }
   const nudged = {}; // bot -> until when its chip moves
   // Keep the chip DOM stable between pointerdown and click. Otherwise a
-  // status event can move the buttons under the finger and target Noah
-  // when the gesture began on Lena (or vice versa).
+  // status event can move the buttons under the finger, and the tap that
+  // began on the pause dot lands on Stop (or the other way round).
   let headerHover = false, headerPress = null, headerDirty = false;
   function installChipGuard() {
     const bar = $('#top');
@@ -152,7 +150,7 @@
       const action = button?.classList.contains('chip-stop') ? 'stop' : 'pause';
       if (!chip || chip.dataset.bot !== headerPress.id || action !== headerPress.action) {
         e.preventDefault();
-        e.stopImmediatePropagation(); // never forward the gesture to another bot
+        e.stopImmediatePropagation(); // never forward the gesture to another button
       }
       headerPress = null;
       // Do not replace the click target inside the capturing click handler.
@@ -241,7 +239,7 @@
 
   // ---- trash --------------------------------------------------------------
   async function clearRoom() {
-    if (!(await MAG.confirm('Raum leeren?', 'Alle Nachrichten, Dateien und 3D-Ergebnisse werden gelöscht und der Kontext ' + (S.bots.length > 1 ? 'aller Bots geleert. Die Modelle bleiben geladen.' : 'des Modells geleert. Es bleibt geladen.'), 'Leeren', true))) return;
+    if (!(await MAG.confirm('Raum leeren?', 'Alle Nachrichten, Dateien und 3D-Ergebnisse werden gelöscht und der Kontext des Modells geleert. Es bleibt geladen.', 'Leeren', true))) return;
     try {
       const out = await MAG.api('POST', '/api/room/clear', {});
       const failed = Object.entries(out.bots || {}).filter(([, v]) => v !== 'ok' && v !== 'offline');
@@ -329,7 +327,6 @@
           if (goal.url && goal.state === 'active') add('Letzte Seite', goal.url);
           if (goal.error) add('Auftrags-Hinweis', goal.error);
         }
-        if (m.gpu) add('Rechner', m.gpu);
         if (m.numa !== undefined) add('Rechner', 'NUMA ' + m.numa + ' · nur CPU');
         add('VM', b.vm_note === 'creating' ? 'wird erstellt …' : b.vm || 'keine (nur Chat)');
         if (b.vm_note && b.vm_note !== 'creating') add('VM-Fehler', b.vm_note.replace(/^error: /, ''));
@@ -411,8 +408,8 @@
         name.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); name.blur(); } });
         content.append(el('h3', { text: 'Verhalten' }), el('div', { class: 'card' },
           row('Name', 'Buchstaben, Ziffern, Bindestrich. Die Website folgt dem Namen (name' + zone + '), frühere Namen leiten weiter.', name),
-          // The actual model capability decides the control, not a fixed
-          // Lena/Noah split. The effort dropdown never silently displays an
+          // The model's actual capability decides the control. The effort
+          // dropdown never silently displays an
           // unsaved setting: turning Thinking on saves "low" atomically.
           ['toggle', 'effort'].includes(b.model?.thinking_control)
             ? row('Nachdenken', 'Schneller ohne; nur bei Bedarf einschalten.',
@@ -647,33 +644,24 @@
   function settingsSheet() {
     MAG.sheet('Einstellungen', (content, sheet) => {
       const s = S.settings;
-      content.append(el('h3', { text: S.bots.length > 1 ? 'Bots' : 'Modell' }), el('div', { class: 'card' }, S.bots.map((b) =>
+      content.append(el('h3', { text: 'Modell' }), el('div', { class: 'card' }, S.bots.map((b) =>
         el('div', { class: 'set', onclick: (e) => { if (!e.target.closest('label, a')) botSheet(b.id); }, style: 'cursor:pointer' },
           el('div', { class: 'txt' }, b.name, el('small', { text: modelName(b) + ' · ' + modelText(b) }), b.site ? el('small', {}, siteLink(b)) : null),
           owner() ? toggle(b.enabled, (v) => call('PUT', '/api/bot/' + b.id, { enabled: v })) : null))));
 
-      // One coherent set of controls for the bots. The reply limit is a
-      // single selection (including unlimited), never a second competing toggle.
-      // One model, one bot: the same switches, said for the one there is; a
-      // length of talk between bots is nothing it has.
-      const many = S.bots.length > 1;
-      content.append(el('h3', { text: many ? 'Bots miteinander' : 'Eigenständigkeit' }), el('div', { class: 'card' },
-        row('Eigenständig reden', many ? 'Beide Bots sprechen auch ohne neue Nachricht und ohne geöffneten Browser. Nach Gesprächsruhe starten sie zeitnah wieder.'
-          : 'Meldet sich auch ohne neue Nachricht und ohne geöffneten Browser. Nach einer Ruhepause zeitnah wieder.',
+      // What the bot does by itself, without a message from Chris.
+      content.append(el('h3', { text: 'Eigenständigkeit' }), el('div', { class: 'card' },
+        row('Eigenständig reden', 'Meldet sich auch ohne neue Nachricht und ohne geöffneten Browser. Nach einer Ruhepause zeitnah wieder.',
           toggle(s.auto_chat === true, (v) => call('PUT', '/api/settings', { auto_chat: v }), !owner())),
-        many ? row('Gesprächslänge', 'Maximale Anschlussantworten zwischen den Bots, auch nach deiner Nachricht. Unbegrenzt bedeutet ohne verdeckte Rundengrenze.',
-          select(s.bot_rounds ?? 0, [[0, 'Unbegrenzt'], [1, '1 Antwort'], [2, '2 Antworten'], [3, '3 Antworten'], [4, '4 Antworten'], [5, '5 Antworten'], [10, '10 Antworten']], (v) => call('PUT', '/api/settings', { bot_rounds: +v }), !owner())) : null,
-        row('Selbst beenden (PASS)', many ? 'Ein: Bots dürfen ein Gespräch selbst mit unsichtbarem PASS beenden. Aus: Sie sollen weiterreden; nur deine Eingabe, das Rundenlimit oder technische Fehler unterbrechen.'
-          : 'Ein: Darf eine eigenständige Runde mit unsichtbarem PASS auslassen. Aus: Soll weiterreden; nur deine Eingabe oder technische Fehler unterbrechen.',
+        row('Selbst beenden (PASS)', 'Ein: Darf eine eigenständige Runde mit unsichtbarem PASS auslassen. Aus: Soll weiterreden; nur deine Eingabe oder technische Fehler unterbrechen.',
           toggle(s.pass_enabled !== false, (v) => call('PUT', '/api/settings', { pass_enabled: v }), !owner())),
-        row('Mitlesen bekannt', many ? 'Beide Bots wissen, dass du den Chat später lesen kannst, ohne anzunehmen, dass du gerade online bist.'
-          : 'Weiß, dass du den Chat später lesen kannst, ohne anzunehmen, dass du gerade online bist.',
+        row('Mitlesen bekannt', 'Weiß, dass du den Chat später lesen kannst, ohne anzunehmen, dass du gerade online bist.',
           toggle(s.auto_chat_visible !== false, (v) => call('PUT', '/api/settings', { auto_chat_visible: v }), !owner()))));
       content.append(el('h3', { text: 'Netzzugriff' }), el('div', { class: 'card' },
-        row('Internet für Bots', 'Websuche und Browser dürfen ins Netz', toggle(s.web !== false, (v) => call('PUT', '/api/settings', { web: v }), !owner()))));
+        row('Internet', 'Websuche und Browser dürfen ins Netz', toggle(s.web !== false, (v) => call('PUT', '/api/settings', { web: v }), !owner()))));
 
-      // This switch affects the entire room; individual self-profiles live
-      // in each bot's own sheet, under Selbstbild.
+      // This switch affects the entire room; the self-profile lives in the
+      // bot's own sheet, under Selbstbild.
       if (owner()) content.append(el('h3', { text: 'Gedanken' }), el('div', { class: 'card' },
         row('Wille-Zeile', 'Im Chat unter jeder Bot-Antwort: Ziel, letzter Schritt und, aufgeklappt, der Erzähler. Ausblenden versteckt nur diese Zeile. Erzähler, Ziel und Schritte bleiben.',
           toggle(s.show_will_line !== false, (v) => call('PUT', '/api/settings', { show_will_line: v })))));
@@ -696,18 +684,18 @@
         pushState().then((on) => { sw.firstChild.checked = on; state.textContent = Notification.permission === 'denied' ? 'im Browser blockiert' : on ? 'bei fertigen langen Antworten und Fehlern' : 'aus'; });
       }
 
-      // Approvals per action and the auto mode; the routines the bots run by themselves.
+      // Approvals per action and the auto mode; the routines the bot runs by itself.
       if (owner()) {
         const rulesCard = el('div', { class: 'card' });
         content.append(el('h3', { text: 'Freigaben' }), rulesCard,
-          el('p', { class: 'fine', text: 'Vor Senden, Kaufen, Löschen, Veröffentlichen und neuen oder geänderten Jobs fragen die Bots um Freigabe. „Fragen“ zeigt eine Karte im Chat. Der Auto-Modus erlaubt alles, was auf „Fragen“ steht, ohne Rückfrage; Käufe nur innerhalb der Grenzen, „Nie“ bleibt nie. Jede Entscheidung steht im Journal. Kartennummern und Passwörter bekommen die Bots nie.' }),
-          el('h3', { text: 'Jobs aller Bots' }), MAG.jobs(null));
+          el('p', { class: 'fine', text: 'Vor Senden, Kaufen, Löschen, Veröffentlichen und neuen oder geänderten Jobs fragt der Bot um Freigabe. „Fragen“ zeigt eine Karte im Chat. Der Auto-Modus erlaubt alles, was auf „Fragen“ steht, ohne Rückfrage; Käufe nur innerhalb der Grenzen, „Nie“ bleibt nie. Jede Entscheidung steht im Journal. Kartennummern und Passwörter bekommt der Bot nie.' }),
+          el('h3', { text: 'Jobs' }), MAG.jobs(null));
         const kinds = [['send', 'Senden'], ['buy', 'Kaufen'], ['delete', 'Löschen'], ['publish', 'Veröffentlichen'], ['routine', 'Job einrichten']];
         const euros = [[0, 'keine'], [10, '10 €'], [25, '25 €'], [50, '50 €'], [100, '100 €'], [250, '250 €'], [500, '500 €']];
         const loadAssist = () => MAG.api('GET', '/api/routines').then((out) => {
           const r = out.rules, save = (patch) => call('PUT', '/api/settings', { assist: Object.assign({ auto: r.auto, rules: r.rules, once_eur: r.once_eur, day_eur: r.day_eur }, patch) }).then(loadAssist);
           rulesCard.replaceChildren(
-            row('Auto-Modus', 'Die Bots arbeiten ohne Rückfrage, in diesen Regeln und Grenzen', toggle(r.auto, (v) => save({ auto: v }))),
+            row('Auto-Modus', 'Der Bot arbeitet ohne Rückfrage, in diesen Regeln und Grenzen', toggle(r.auto, (v) => save({ auto: v }))),
             ...kinds.map(([k, label]) => row(label, null, select(r.rules[k], [['ask', 'Fragen'], ['auto', 'Ohne Nachfrage'], ['never', 'Nie']], (v) => save({ rules: Object.assign({}, r.rules, { [k]: v }) })))),
             row('Höchstens je Kauf', 'Darüber kommt immer eine Karte', select(r.once_eur, euros, (v) => save({ once_eur: +v }))),
             row('Höchstens je Tag', 'Heute freigegeben: ' + r.spent_today.toLocaleString('de-DE', { style: 'currency', currency: 'EUR' }), select(r.day_eur, euros.concat([[1000, '1000 €']]), (v) => save({ day_eur: +v }))));
@@ -719,10 +707,10 @@
         }).catch(() => {});
         loadAssist();
 
-        // Payment cards, sealed on the server; the bots never see them. At a checkout the room types the chosen one into the page.
+        // Payment cards, sealed on the server; the bot never sees them. At a checkout the room types the chosen one into the page.
         const cardsCard = el('div', { class: 'card' });
         content.append(el('h3', { text: 'Zahlung' }), cardsCard,
-          el('p', { class: 'fine', text: 'Karten liegen verschlüsselt auf dem Server (AES-256-GCM); die Prüfnummer wird nie gespeichert, du gibst sie an der Kasse. Die Bots sehen nur Marke und die letzten vier Ziffern. PayPal und Co.: über die Anmeldekarte im Chat.' }));
+          el('p', { class: 'fine', text: 'Karten liegen verschlüsselt auf dem Server (AES-256-GCM); die Prüfnummer wird nie gespeichert, du gibst sie an der Kasse. Der Bot sieht nur Marke und die letzten vier Ziffern. PayPal und Co.: über die Anmeldekarte im Chat.' }));
         const loadCards = () => MAG.api('GET', '/api/pay/cards').then((out) => {
           cardsCard.replaceChildren(...out.cards.map((c) => row(c.brand + ' •••• ' + c.last4, c.exp + (c.name ? ' · ' + c.name : ''),
             el('button', { class: 'pill danger', text: 'Löschen', onclick: () => call('DELETE', '/api/pay/cards/' + c.id).then(loadCards) }))));
@@ -764,12 +752,12 @@
         loadLogins();
       }
 
-      // What the bots wrote down for each other: how they do recurring work.
+      // What the bot wrote down for itself: how it does recurring work.
       const skills = el('div', { class: 'card' }, el('div', { class: 'set' }, el('div', { class: 'txt' }, el('small', { text: 'wird geladen …' }))));
-      content.append(el('h3', { text: 'Skills der Bots' }), skills);
+      content.append(el('h3', { text: 'Skills' }), skills);
       const loadSkills = () => MAG.api('GET', '/api/skills').then((out) => {
         skills.replaceChildren();
-        if (!out.skills.length) skills.append(el('div', { class: 'set' }, el('div', { class: 'txt' }, el('small', { text: 'Noch keiner. Die Bots speichern hier, wie sie wiederkehrende Arbeit erledigen.' }))));
+        if (!out.skills.length) skills.append(el('div', { class: 'set' }, el('div', { class: 'txt' }, el('small', { text: 'Noch keiner. Der Bot speichert hier, wie er wiederkehrende Arbeit erledigt.' }))));
         for (const skill of out.skills)
           skills.append(el('details', { class: 'mem skill' }, el('summary', {}, el('b', { text: skill.name }), el('small', { text: ' · ' + (MAG.bot(skill.by)?.name || skill.by || '') })),
             el('p', {}, el('b', { text: 'Wann: ' }), skill.when), el('p', {}, el('b', { text: 'Schritte: ' }), skill.steps),
@@ -777,33 +765,33 @@
             owner() ? el('button', { class: 'pill danger', text: 'Löschen', onclick: () => call('DELETE', '/api/skills/' + encodeURIComponent(skill.name)).then(loadSkills) }) : null));
       }).catch(() => {});
       loadSkills();
-      // Plugins: remote services (MCP servers) the bots may use. Which bot gets which is set in the bot's sheet.
+      // Plugins: remote services (MCP servers) the bot may use. Whether it gets one is set in its sheet.
       if (owner()) {
         const plugins = el('div', { class: 'card' }, el('div', { class: 'set' }, el('div', { class: 'txt' }, el('small', { text: 'wird geladen …' }))));
         content.append(el('h3', { text: 'Plugins' }), plugins);
         const field = (label, props) => { const input = el(props.rows ? 'textarea' : 'input', { 'aria-label': label, placeholder: label, autocomplete: 'off', spellcheck: false, ...props }); return input; };
         const loadPlugins = () => MAG.api('GET', '/api/plugins').then((out) => {
           plugins.replaceChildren();
-          if (!out.plugins.length) plugins.append(el('div', { class: 'set' }, el('div', { class: 'txt' }, el('small', { text: 'Noch keines. Ein Plugin ist ein Dienst im Netz, der den Bots Werkzeuge gibt (MCP).' }))));
+          if (!out.plugins.length) plugins.append(el('div', { class: 'set' }, el('div', { class: 'txt' }, el('small', { text: 'Noch keines. Ein Plugin ist ein Dienst im Netz, der dem Bot Werkzeuge gibt (MCP).' }))));
           for (const p of out.plugins) {
             const users = S.bots.filter((b) => b.plugins?.[p.id]).map((b) => b.name);
             const busy = (button, work) => { button.disabled = true; return work().then(loadPlugins, loadPlugins); };
             plugins.append(el('details', { class: 'mem skill' },
-              el('summary', {}, el('b', { text: p.name }), el('small', { class: p.status === 'ok' ? '' : 'bad', text: ' · ' + (p.status === 'ok' ? p.tools.length + ' Werkzeuge' : 'nicht erreichbar') + (users.length ? ' · ' + users.join(', ') : ' · keinem Bot gegeben') })),
+              el('summary', {}, el('b', { text: p.name }), el('small', { class: p.status === 'ok' ? '' : 'bad', text: ' · ' + (p.status === 'ok' ? p.tools.length + ' Werkzeuge' : 'nicht erreichbar') + (users.length ? ' · ' + users.join(', ') : ' · nicht gegeben') })),
               el('p', {}, el('b', { text: 'Adresse: ' }), p.url),
               p.status === 'ok' ? null : el('p', { class: 'bad' }, el('b', { text: 'Fehler: ' }), p.error || 'unbekannt'),
-              p.guide ? el('p', {}, el('b', { text: 'Hinweis für die Bots: ' }), p.guide) : null,
+              p.guide ? el('p', {}, el('b', { text: 'Hinweis für den Bot: ' }), p.guide) : null,
               el('p', {}, el('b', { text: 'Werkzeuge: ' }), p.tools.map((t) => t.name + (t.read_only ? '' : ' (ändert etwas)')).join(', ') || 'keine'),
               el('span', { class: 'pair' },
                 el('button', { class: 'pill', text: 'Werkzeuge neu lesen', onclick: (e) => busy(e.currentTarget, () => call('POST', '/api/plugins/' + p.id + '/refresh')) }),
                 el('button', { class: 'pill danger', text: 'Entfernen', onclick: async (e) => {
                   const button = e.currentTarget;
-                  if (await MAG.confirm(p.name + ' entfernen?', 'Die Bots verlieren seine Werkzeuge. Ein gespeichertes Token wird gelöscht.', 'Entfernen', true)) busy(button, () => call('DELETE', '/api/plugins/' + p.id));
+                  if (await MAG.confirm(p.name + ' entfernen?', 'Der Bot verliert seine Werkzeuge. Ein gespeichertes Token wird gelöscht.', 'Entfernen', true)) busy(button, () => call('DELETE', '/api/plugins/' + p.id));
                 } }))));
           }
           const name = field('Name', { type: 'text', maxLength: 60 }), url = field('Adresse (https://…/mcp)', { type: 'url', inputMode: 'url' });
           const secret = field('Token', { type: 'password', hidden: true }), header = field('Name des Headers', { type: 'text', hidden: true });
-          const guide = field('Hinweis für die Bots (wofür das Plugin da ist)', { rows: 2, maxLength: 4000 });
+          const guide = field('Hinweis für den Bot (wofür das Plugin da ist)', { rows: 2, maxLength: 4000 });
           const auth = select('none', [['none', 'Ohne Anmeldung'], ['bearer', 'Mit Token (Bearer)'], ['header', 'Mit eigenem Header']], (v) => { secret.hidden = v === 'none'; header.hidden = v !== 'header'; });
           const connect = el('button', { class: 'btn', text: 'Verbinden', onclick: () => {
             connect.disabled = true;

@@ -7,7 +7,7 @@
 // laid end to end on the audio clock. Nothing plays by itself, and no speech
 // is ever made on the server.
 //
-// Every speaker has a voice and a tempo of their own (Lena, Noah, Chris), kept
+// Every speaker has a voice and a tempo of their own (the bot, Chris), kept
 // on this device. Until the model is there, or where it fails, the best
 // system voice reads instead, but never in the middle of a message that the
 // model has begun.
@@ -45,39 +45,8 @@
   let readingFrom = null;
   const READ_FROM_SPEEDS = [1, 1.25, 1.5, 1.75, 2];
 
-  // What the bots say quietly to each other ("*leise zu Noah:* …", "(flüstert)
-  // …", "Flüsternd: …") stays in the chat to be read, but is not read aloud:
-  // from the cue to the end of its line, or only a longer whispered span
-  // ("*flüstert: er merkt nichts*"). A span still streaming without its
-  // close counts as closed at the end of the line, so the cut never moves.
-  const WHISPER = /^\s*(?:ganz\s+|sehr\s+)?(?:leiser?(?=\s*(?:zu\b|an\b|zur\b|zum\b|[:,…)*_]|$))|fl[üu]ster\p{L}*|geflüstert|wisper\p{L}*|wispert|raunt|tuschel\p{L}*|ps+t\b|whisper\p{L}*|beiseite\b|aside\b)/iu;
-  function unwhispered(text) {
-    return String(text || '').split('\n').map((line) => {
-      let out = '', i = 0;
-      while (i < line.length) {
-        const c = line[i], at = i === 0 || /[\s([{"„]/.test(line[i - 1]);
-        const close = c === '(' ? ')' : c === '*' || c === '_' ? c : '';
-        if (close && at) {
-          let o = i; while (line[o] === c && c !== '(') o++;       // ** as well as *
-          if (c === '(') o = i + 1;
-          if (WHISPER.test(line.slice(o))) {
-            const mark = c === '(' ? ')' : line.slice(i, o);
-            const end = line.indexOf(mark, o);
-            const inner = line.slice(o, end < 0 ? line.length : end).trim();
-            // A short cue ("leise zu Noah:", "flüstert") whispers the rest of the line.
-            if (end < 0 || inner.split(/\s+/).length <= 4 || /:$/.test(inner)) return out.replace(/\s+$/, '');
-            i = end + mark.length;
-            continue;
-          }
-        } else if (i === 0 && WHISPER.test(line) && /^\s*[^:]{1,30}:/.test(line)) return '';  // "Leise zu Noah: …"
-        out += c; i++;
-      }
-      return out;
-    }).join('\n');
-  }
-
-  function normalize(text, keepWhispers = false) {
-    return String(keepWhispers ? text || '' : unwhispered(text))
+  function normalize(text) {
+    return String(text || '')
       .replace(/\[\[MAG:(?:WEITER|ENDE)\]\]/g, '')
       .replace(/```[\s\S]*?```/g, ' ')
       .replace(/```[\s\S]*$/, ' ') // code block still streaming
@@ -214,7 +183,7 @@
 
   // ---- who speaks with which voice, how fast --------------------------------
   const RATES = [0.75, 0.85, 1, 1.15, 1.25, 1.3, 1.5, 1.75, 2];
-  const DEFAULT_VOICE = { user: 'm1', lena: 'f1', noah: 'm2' };
+  const DEFAULT_VOICE = { user: 'm1', lena: 'f1' };
   const FALLBACK_VOICES = [
     { id: 'f1', label: 'Frau 1', model: 'F1.json' }, { id: 'm1', label: 'Mann 1', model: 'M1.json' }, { id: 'm2', label: 'Mann 2', model: 'M2.json' }];
   // A speaker is a bot (by its id, which a rename does not change) or Chris.
@@ -260,7 +229,7 @@
     { id: 'f1', label: 'Frau 1', model: 'F1.json' }, { id: 'f2', label: 'Frau 2', model: 'F2.json' }, { id: 'f3', label: 'Frau 3', model: 'F3.json' },
     { id: 'f4', label: 'Frau 4', model: 'F4.json' }, { id: 'f5', label: 'Frau 5', model: 'F5.json' }, { id: 'm1', label: 'Mann 1', model: 'M1.json' },
     { id: 'm2', label: 'Mann 2', model: 'M2.json' }, { id: 'm3', label: 'Mann 3', model: 'M3.json' }, { id: 'm4', label: 'Mann 4', model: 'M4.json' },
-    { id: 'm5', label: 'Mann 5', model: 'M5.json' }], defaults: { user: 'm1', lena: 'f1', noah: 'm2' } };
+    { id: 'm5', label: 'Mann 5', model: 'M5.json' }], defaults: { user: 'm1', lena: 'f1' } };
   tts.config = CONFIG;
   const loadConfig = () => Promise.resolve(CONFIG);
   function worker() {
@@ -794,7 +763,7 @@
     const de = modelPossible && prof.voiceId !== 'system';   // the model reads German and English alike
     const pb = { key, who, speaker: prof.key, lang, de,
       // A read-from-here speed overrides playback only, never a speaker's
-      // saved settings. Switching between Lena, Noah and Chris stays natural.
+      // saved settings. Switching between the bot and Chris stays natural.
       rate: READ_FROM_SPEEDS.includes(options.rate) ? options.rate : null,
       sequence: chained ? options.sequence : null,
       parts: [], at: 0, queued: 0, text, live: !!options.live, wake: null,
@@ -1086,8 +1055,7 @@
     pause: () => { if (systemOk) synth.pause?.(); try { tts.ctx?.suspend?.(); } catch (_) {} },
     resume: () => { if (systemOk) synth.resume?.(); if (tts.ctx) resume(tts.ctx); },
     startFrom: startReadFrom,
-    readingFrom: () => !!readingFrom,
-    unwhispered
+    readingFrom: () => !!readingFrom
   };
   // Voices and tempo for the settings: [{ who, name, voice, rate }], the choices, and a setter.
   MAG.voices = {
@@ -1164,7 +1132,7 @@
     const cfg = await loadConfig();
     const list = voiceList().filter((v) => v.model);
     if (!cfg || !list.length) return null;
-    const v = list[((k | 0) % list.length + list.length) % list.length], clean = normalize(text || '', true); // a figure's words are all spoken
+    const v = list[((k | 0) % list.length + list.length) % list.length], clean = normalize(text || '');
     if (!clean) return null;
     const lang = textLocale(clean).slice(0, 2);
     const say = async (tempo) => {

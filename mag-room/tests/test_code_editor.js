@@ -98,7 +98,7 @@ assert(js.includes('<\\/script>'), 'textual closing script in source must be esc
 assert(js.endsWith('</script></body></html>'), 'wrapper closes the real script');
 assert(edit.html('css', 'h1 { color: red; }').includes('<style>h1 { color: red; }</style>'));
 assert(edit.html('html', '<html><head></head><body>Hi</body></html>',
-  'https://lena.bot.stardenburg.de').includes('<base href="https://lena.bot.stardenburg.de/">'));
+  'https://gemma.bot.stardenburg.de').includes('<base href="https://gemma.bot.stardenburg.de/">'));
 assert.equal(edit.html('python', 'print(1)'), '');
 
 const frame = edit.frame('Vorschau', () => edit.html('html', '<!doctype html><h1>Changed</h1>'));

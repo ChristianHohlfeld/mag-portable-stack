@@ -27,7 +27,6 @@
     const html = DOMPurify.sanitize(marked.parse(text || ''), { FORBID_TAGS: ['style', 'form', 'input', 'iframe', 'object', 'embed'], FORBID_ATTR: ['style', 'onerror', 'onclick'] });
     const box = el('div', { class: 'md', html });
     box.querySelectorAll('a').forEach((a) => { a.target = '_blank'; a.rel = 'noopener noreferrer'; });
-    MAG.mentions?.decorate(box);
     box.querySelectorAll('img').forEach((img) => {
       const local = ownSiteSrc(img.getAttribute('src') || '');
       if (local) img.setAttribute('src', local);
@@ -504,7 +503,7 @@
     goalPhases.set(groupKey(m), groupInfo(m).status);
   }
 
-  // A picture the answer names on a bot's own site (noah.bot.…/images/…) is
+  // A picture the answer names on the bot's own site (gemma.bot.…/images/…) is
   // loaded from this origin, so the page CSP (img-src 'self') allows it.
   function ownSiteSrc(url) {
     let parsed;
@@ -837,31 +836,25 @@
     showPushTarget();
   });
   // What a model or a scene should do is said right below it. The line goes
-  // into the chat as a message about it, to the bot that built the scene if
-  // it is there, else to one that is. A scene shows the request it was made
-  // from, ready to be changed.
-  const askBot = (id) => {
-    const there = (b) => b.enabled !== false, ready = (b) => there(b) && b.model?.state === 'ready';
-    const own = MAG.bot(id);
-    return (own && ready(own) ? own : S.bots.find(ready) || S.bots.find(there) || S.bots[0])?.name || '';
-  };
+  // into the chat as a message about it. A scene shows the request it was
+  // made from, ready to be changed.
   function wish(m, label, hint, words) {
     const deliver = MAG.messageSender();
     const input = el('input', { type: 'text', value: words || '', placeholder: hint, 'aria-label': label, maxLength: 400, autocomplete: 'off', enterKeyHint: 'send' });
     const clear = el('button', { type: 'button', class: 'clear', 'aria-label': 'Feld leeren', title: 'Feld leeren', html: MAG.icons.x });
-    const go = el('button', { class: 'go', 'aria-label': 'An einen Bot senden', title: 'An einen Bot senden', html: MAG.icons.send });
+    const go = el('button', { class: 'go', 'aria-label': 'Senden', title: 'Senden', html: MAG.icons.send });
     const form = el('form', { class: 'wish' }, el('small', { text: label }), el('label', {}, MAG.icon('film'), input, clear), go);
     const paint = () => { clear.hidden = !input.value; go.disabled = !input.value.trim() || form.classList.contains('busy'); };
     clear.addEventListener('click', () => { input.value = ''; paint(); input.focus(); });
     input.addEventListener('input', paint);
     form.addEventListener('submit', async (e) => {
       e.preventDefault();
-      const text = input.value.trim(), bot = askBot(m.model3d.by);
+      const text = input.value.trim();
       if (go.disabled) return;
       form.classList.add('busy');
       paint();
       try {
-        await deliver({ text: (bot ? '@' + bot + ' ' : '') + text, about: m.id });
+        await deliver({ text, about: m.id });
         if (input.value.trim() === text) {
           input.value = words || '';
           input.blur();
@@ -1374,8 +1367,6 @@
           !(m.attachments || []).length &&
           (m.parts || []).every((p) => p.k === 'step' || p.k === 'text' && !tidy(p.text || '')))
         node.hidden = true;
-      // The other bot carried the task out; this one stood back.
-      if (m.yielded || (m.state !== 'streaming' && (m.parts || []).some((p) => p.k === 'step' && / erledigt diese Aufgabe schon/.test(p.output || '')))) node.hidden = true;
     }
     if (atts) node.append(atts);
     const note = footer(m);
@@ -1863,8 +1854,6 @@
           const willSum = node.querySelector(':scope > details.self-orientation > summary');
           if (willSum) willSum.textContent = willSum.textContent.replace(/^Wille · [^·]+/, 'Wille · ' + name + ' ').replace(/\s+$/, '');
         }
-        for (const at of list.querySelectorAll(`.at[data-bot="${safeId}"]`))
-          at.textContent = '@' + name;
       }
     }
     for (const m of S.messages.values()) {

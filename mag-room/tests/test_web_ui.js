@@ -36,15 +36,15 @@ const { document, MAG } = window;
 // which is when the page wires the attach menu.
 if (document.readyState !== 'complete') document.dispatchEvent(new window.Event('DOMContentLoaded'));
 
-const noah = '{\n  "action": "image_generate",\n  "prompt": "a red fox in the snow, watercolor, soft winter light"\n}';
-assert.strictEqual(MAG.tidy(noah), '');
-assert.strictEqual(MAG.tidy('\n' + noah + '\n'), '');
-assert.strictEqual(MAG.tidy('```json\n' + noah + '\n```'), '');
+const written = '{\n  "action": "image_generate",\n  "prompt": "a red fox in the snow, watercolor, soft winter light"\n}';
+assert.strictEqual(MAG.tidy(written), '');
+assert.strictEqual(MAG.tidy('\n' + written + '\n'), '');
+assert.strictEqual(MAG.tidy('```json\n' + written + '\n```'), '');
 assert.strictEqual(MAG.tidy('Die Zahl ist {"ok": true} und das bleibt so.'), 'Die Zahl ist {"ok": true} und das bleibt so.');
 assert.strictEqual(MAG.tidy('Ruf das so: {"action": "image_generate", "prompt": "x"} bitte.'), 'Ruf das so: {"action": "image_generate", "prompt": "x"} bitte.');
 const plain = '{\n  "ok": true,\n  "n": 1\n}';
 assert.strictEqual(MAG.tidy(plain), plain);
-assert.strictEqual(MAG.tidy('Schau:\n' + noah + '\nFertig.'), 'Schau:\nFertig.');
+assert.strictEqual(MAG.tidy('Schau:\n' + written + '\nFertig.'), 'Schau:\nFertig.');
 const plan = 'Step 1: Type search term in element 3. Step 2: Press Enter. Step 3: Look at results.';
 const scroll = 'Step 1: Scroll down to see more results...';
 assert.strictEqual(MAG.tidy('Ich schaue nach.\n' + plan + '\nFertig.'), 'Ich schaue nach.\nFertig.');
@@ -84,24 +84,26 @@ const panels = read('panels.js');
 assert(panels.includes("class: 'chip-stop'"), 'stopping a busy bot remains one tap away');
 assert(panels.includes("'/api/stop'"), 'header stop must hit backend stop endpoint');
 
-// Self-talk is one compact settings group, not separate conflicting
-// "Unbegrenzt" and "Bots untereinander" controls. Every field persists
-// through the server and applies identically to either bot.
-assert(panels.includes("text: many ? 'Bots miteinander' : 'Eigenständigkeit'"), 'one settings group: the talk between bots, or the one bot speaking by itself');
-assert(panels.includes("many ? row('Gesprächslänge'"), 'a length of talk between bots is shown only where there are several');
-assert(!/maya|GLM-5\.3|hardware_profiles|mode_switch/i.test(panels), 'one model: no backend switch and no hardware profiles in the bot sheet');
+// One model, one bot: what it does by itself is one compact settings group.
+// Every field persists through the server.
+assert(panels.includes("el('h3', { text: 'Modell' })"), 'the settings name the one model');
+assert(panels.includes("el('h3', { text: 'Eigenständigkeit' })"), 'one settings group: the bot speaking by itself');
+assert(!/Bots miteinander|Gesprächslänge|bot_rounds|S\.bots\.length > 1/.test(panels), 'nothing between several bots: no talk length, no second wording');
+assert(!/maya|GLM-5\.3|hardware_profiles|mode_switch|model_mode|waiting_gpu/i.test(panels), 'one model: no backend switch, no hardware profiles and no GPU bot in the bot sheet');
 assert(panels.includes("row('Eigenständig reden'"), 'background chat has an explicit opt-in');
 assert(panels.includes("toggle(s.auto_chat === true"), 'background chat uses persisted setting');
-assert(panels.includes("row('Gesprächslänge'"), 'there is one authoritative round-length selector');
-assert(panels.includes("[0, 'Unbegrenzt']"), 'zero means truly unlimited');
-assert(panels.includes("bot_rounds: +v"), 'selection updates the backend round limit');
 assert(!panels.includes("row('Unbegrenzt unterhalten'"), 'duplicate unlimited toggle was removed');
 assert(panels.includes("row('Selbst beenden (PASS)'"), 'voluntary stopping is a separate option');
-assert(panels.includes("toggle(s.pass_enabled !== false"), 'PASS setting is shared and persisted');
+assert(panels.includes("toggle(s.pass_enabled !== false"), 'PASS setting is persisted');
 assert(panels.includes("row('Mitlesen bekannt'"), 'room readership appears in same group');
 assert(panels.includes("toggle(s.auto_chat_visible !== false"), 'observer-awareness persists independently');
+// No @mentions: there is nobody to choose between.
+assert(!fs.existsSync(path.join(root, 'mention.js')), 'the mention suggestions are gone');
+assert(!/mention|id="mirror"/.test(index), 'the page loads no mention script and has no chip layer behind the field');
+for (const name of ['core.js', 'composer.js', 'messages.js', 'panels.js', 'speak.js'])
+  assert(!/MAG\.mentions|unwhispered/.test(read(name)), name + ': no mentions and no whispers between bots');
 
-// Both model-specific thinking variants have a real off switch. When
+// A model that can think has a real off switch. When
 // effort is enabled for the first time, the displayed "Kurz" is saved,
 // not merely a placeholder. Preserve the existing header Stop tests.
 assert(!panels.includes("id === 'lena'"), 'thinking UI must not depend on bot identity');

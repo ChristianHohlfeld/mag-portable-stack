@@ -623,26 +623,13 @@ public:
     std::thread([this, online] { guests_.netmode(online); }).detach();
   }
 
-  // Renders ~/MAG_CONTEXT.md with the current display names from bots.json so
-  // every bot VM always sees the live names set in the frontend.
+  // Renders ~/MAG_CONTEXT.md with the bot's current display name from
+  // bots.json, so its VM always sees the name set in the frontend.
   std::string render_bot_context(const Val &me) const {
     const std::string name = jstr(me, "name", jstr(me, "id"));
-    std::vector<std::string> all_names;
-    const Val bots = room_.bots();
-    for (auto &b : bots.asArr()) {
-      const std::string n = jstr(b, "name", jstr(b, "id"));
-      if (!n.empty()) all_names.push_back(n);
-    }
-    std::string roster;
-    for (size_t i = 0; i < all_names.size(); ++i) {
-      if (i > 0) roster += (i + 1 == all_names.size()) ? " und " : ", ";
-      roster += all_names[i];
-    }
     std::string doc = BOT_CONTEXT_MD;
     const std::string needle = "Du bist ein lokaler KI-Assistent im privaten Chatraum von Chris. Diese VM\ngehört dir allein.";
-    std::string intro = "Du bist " + name + ", ein lokaler KI-Assistent";
-    if (all_names.size() > 1) intro = "Du bist " + name + ", einer von " + std::to_string(all_names.size()) + " lokalen KI-Assistenten (" + roster + ")";
-    intro += " im privaten\nChatraum von Chris. Diese VM gehört dir allein.";
+    const std::string intro = "Du bist " + name + ", ein lokaler KI-Assistent im privaten\nChatraum von Chris. Diese VM gehört dir allein.";
     if (const size_t pos = doc.find(needle); pos != std::string::npos)
       doc.replace(pos, needle.size(), intro);
     return doc;

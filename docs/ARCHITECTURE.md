@@ -710,7 +710,7 @@ shrink the log to the system line plus a nudge.
 Before every model call the whole prompt is counted by the bot's server
 (`/apply-template` renders the chat template with the tool schemas,
 `/tokenize` counts it; images count by their size). The room target
-(`room_ctx` plus plugin allowance) triggers history compaction when exceeded. The retention goal
+(`MAG_ROOM_CTX_TOKENS`, 16000 by default, plus plugin allowance) triggers history compaction when exceeded. The retention goal
 is 5/6 of that target, capped at 40960 retained tokens. The safe prompt limit
 is `max(ctx / 2, ctx - 8192 - 8192)`. The room target is capped there.
 After compaction the current turn may use that safe limit if counted.

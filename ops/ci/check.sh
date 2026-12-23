@@ -10,14 +10,8 @@ scripts=(ops/deploy.sh ops/rollback.sh ops/health.sh ops/build-targets.sh ops/pr
   ops/agent-drift.sh ops/gitea-ci/bot-auth.sh ops/gitea-ci/admin-session.sh)
 for f in "${scripts[@]}"; do bash -n "$f"; done
 bash ops/ci/test-health.sh
-bash ops/ci/test-numa.sh
 python3 ops/gitea-ci/tests/test_cleanup.py
-python3 -B ops/models/tests/test_mi50_topology.py
-python3 -B ops/models/tests/test_bench_qwen.py
-python3 -B ops/models/tests/test_maya_glm53.py
-python3 -B ops/models/tests/test_maya_recovery.py
-python3 -m py_compile ops/models/bench-maya-glm53.py ops/models/make-maya-coding-prompt.py
-python3 -m py_compile ops/models/gpu-guard.py ops/idol/worker.py ops/idol/runner.py ops/idol/mesh.py ops/scene/worker.py ops/scene/scene.py ops/scene/rig.py ops/scene/face.py ops/scene/phonemes.py ops/forma/bridge.py
+python3 -m py_compile ops/idol/worker.py ops/idol/runner.py ops/idol/mesh.py ops/scene/worker.py ops/scene/scene.py ops/scene/rig.py ops/scene/face.py ops/scene/phonemes.py ops/forma/bridge.py
 # forma runs as a program of its own (GPL), sandboxed, on loopback only, never on the models' cores.
 grep -qx 'DynamicUser=yes' ops/forma/mag-forma.service
 grep -qx 'ProtectHome=true' ops/forma/mag-forma.service
@@ -43,29 +37,30 @@ grep -qx 'KillMode=process' ops/scene/mag-scene.service
 grep -Fq 'scene.cycles.device = "CPU"' ops/scene/scene.py
 grep -qx 'PrivateDevices=true' ops/scene/mag-scene.service
 grep -qx 'AllowedCPUs=28-55' ops/scene/mag-scene.service
-jq -e '.bots | to_entries | all(.value.port and (.value | if .gpu == "mi50" then .model.local_dir and .room_name else (.gpu == null and .model.path and (.numa == 0 or .numa == 1)) end))' \
-  ops/models/models.json >/dev/null
-# One model: the repository declares exactly one bot and no catalog of
-# alternatives; the installer, the audit gateway and the room follow it.
+# One model: the repository declares exactly one bot, a CPU llama.cpp server
+# with a pinned GGUF, and no catalog of alternatives; the installer, the audit
+# gateway and the room follow it.
 jq -e '(.bots | length) == 1 and (has("catalog") | not)' ops/models/models.json >/dev/null ||
   { echo 'models.json: one model, one bot (no second bot, no catalog)' >&2; exit 1; }
+jq -e '.bots[] | .port and .cpus and .threads and (.numa == 0 or .numa == 1) and
+       (.model | .path and (.url | startswith("https://")) and (.sha256 | test("^[0-9a-f]{64}$"))) and
+       (has("gpu") or has("gpu_runtime_variant") or has("hardware_profiles") or has("maya") | not)' \
+  ops/models/models.json >/dev/null || { echo 'models.json: the bot is one CPU server with a pinned GGUF' >&2; exit 1; }
 only=$(jq -r '.bots | keys[0]' ops/models/models.json); port=$(jq -r '.bots[].port' ops/models/models.json)
 grep -qx "Environment=MAG_ROOM_MODEL_PORTS=$port:0" ops/audit/systemd/mag-audit-gateway.service
 grep -qx "Environment=MAG_ROOM_MODEL_ID_0=$only" ops/audit/systemd/mag-audit-gateway.service
 ! grep -q 'MAG_ROOM_MODEL_ID_1' ops/audit/systemd/mag-audit-gateway.service
 [[ -f ops/models/mag-model-$only.conf ]]
-! grep -Eq 'maya|qwen|noah' ops/models/install-units.sh
-# Device placement is fixed by the dedicated launchers.
+# No launcher, unit, script or supervisor path of a second or a GPU model.
+if ls ops/models ops/models/tests | grep -Ei 'maya|glm|qwen|noah|mi50|gfx906|gpu|hip' ||
+   grep -rIilE 'maya|glm|qwen|noah|gfx906|hardware_profile' ops/models mag-room/native/mag_modeld.cpp; then
+  echo 'ops/models: something that does not belong to the one CPU model' >&2; exit 1
+fi
+# Device placement is fixed by the launcher: no GPU.
 if jq -r '.bots[] | (.args + (.draft.args // []))[]' ops/models/models.json | grep -Eq '^(--device|-ngl|--n-gpu-layers|--gpu-layers)'; then
-  echo 'models.json: GPU placement flags belong in the launchers' >&2; exit 1
+  echo 'models.json: the model runs on the CPU; no device flags' >&2; exit 1
 fi
 grep -Fq -- '--device none --n-gpu-layers 0' ops/models/run.sh
-# The launcher selects logical devices explicitly: one for upstream/single
-# MI50, two only for the opt-in dual-MI50 path. Full offload is mandatory.
-grep -qx 'device_names=ROCm0' ops/models/run-mi50.sh
-grep -Eq '^[[:space:]]+device_names=ROCm0,ROCm1$' ops/models/run-mi50.sh
-grep -Fq -- 'if [[ $device_ids == *,* ]]; then' ops/models/run-mi50.sh
-grep -Fq -- '--device "$device_names" --n-gpu-layers all --fit off' ops/models/run-mi50.sh
 # The bots' sites stay inside the tailnet and are read-only.
 grep -Fq 'deny all;' ops/bots/mag-bots.nginx.in
 grep -Fq 'limit_except GET { deny all; }' ops/bots/mag-bots.nginx.in

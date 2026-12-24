@@ -263,8 +263,8 @@
     };
   }
   const toggle = (on, change, disabled) => el('label', { class: 'switch' }, el('input', { type: 'checkbox', checked: !!on, disabled: !!disabled, onchange: controlChange(!!on, 'checked', change) }), el('i'));
-  const select = (value, options, change, disabled) => {
-    const node = el('select', { disabled: !!disabled, onchange: controlChange(String(value), 'value', change) }, options.map(([v, label]) => el('option', { value: v, text: label })));
+  const select = (value, options, change) => {
+    const node = el('select', { onchange: controlChange(String(value), 'value', change) }, options.map(([v, label]) => el('option', { value: v, text: label })));
     node.value = String(value);
     return node;
   };
@@ -407,19 +407,10 @@
         name.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); name.blur(); } });
         content.append(el('h3', { text: 'Verhalten' }), el('div', { class: 'card' },
           row('Name', 'Buchstaben, Ziffern, Bindestrich. Die Website folgt dem Namen (name' + zone + '), frühere Namen leiten weiter.', name),
-          // The model's actual capability decides the control. The effort
-          // dropdown never silently displays an
-          // unsaved setting: turning Thinking on saves "low" atomically.
-          ['toggle', 'effort'].includes(b.model?.thinking_control)
+          // The model's actual capability decides the control.
+          b.model?.thinking_control === 'toggle'
             ? row('Nachdenken', 'Schneller ohne; nur bei Bedarf einschalten.',
-                toggle(b.thinking, (v) => call('PUT', '/api/bot/' + id,
-                  { thinking: v, ...(v && b.model?.thinking_control === 'effort'
-                    ? { effort: b.effort || 'low' } : {}) })))
-            : null,
-          b.model?.thinking_control === 'effort'
-            ? row('Denktiefe', 'Nur bei aktiviertem Nachdenken wirksam',
-                select(b.effort || 'low', [['low', 'Kurz'], ['medium', 'Mittel'], ['high', 'Gründlich']],
-                  (v) => call('PUT', '/api/bot/' + id, { effort: v }), !b.thinking))
+                toggle(b.thinking, (v) => call('PUT', '/api/bot/' + id, { thinking: v })))
             : null,
           el('div', { class: 'set col' }, el('div', { class: 'txt' }, 'Art', el('small', { text: 'Wie dieser Bot arbeiten soll. Das ist eine Vorgabe.' })),
             el('textarea', { value: b.persona || '', placeholder: 'z. B. Antworte knapp und direkt.', onchange: (e) => call('PUT', '/api/bot/' + id, { persona: e.target.value }).then(() => MAG.toast('Gespeichert')) }))));
@@ -723,32 +714,6 @@
           cardsCard.append(el('details', { class: 'mem skill add' }, el('summary', {}, el('b', { text: 'Karte hinzufügen' })), el('div', { class: 'form' }, number, exp, holder, save)));
         }).catch(() => {});
         loadCards();
-
-        // Logins Chris typed into earlier login cards, kept sealed per site and account: shown, changed or removed here.
-        const loginsCard = el('div', { class: 'card' });
-        content.append(el('h3', { text: 'Logins' }), loginsCard,
-          el('p', { class: 'fine', text: 'Logins aus früheren Anmeldekarten, verschlüsselt im Tresor (AES-256-GCM). Neue kommen nicht mehr dazu: Du meldest dich jetzt direkt im Live-Browser der Karte an, und der Raum speichert nichts davon.' }));
-        const loadLogins = () => MAG.api('GET', '/api/vault/logins').then((out) => {
-          loginsCard.replaceChildren();
-          if (!out.logins.length) loginsCard.append(el('div', { class: 'set' }, el('div', { class: 'txt' }, el('small', { text: 'Noch keiner. Er kommt mit der ersten Anmeldekarte, die du ausfüllst.' }))));
-          for (const l of out.logins) {
-            const shown = el('code', { class: 'secret', hidden: true });
-            const user = el('input', { type: 'text', value: l.user, autocomplete: 'off', placeholder: 'Benutzer', 'aria-label': 'Benutzer' });
-            const pass = el('input', { type: 'password', autocomplete: 'new-password', placeholder: 'Neues Passwort (leer: bleibt)', 'aria-label': 'Neues Passwort' });
-            loginsCard.append(el('details', { class: 'mem skill' },
-              el('summary', {}, el('b', { text: l.site }), el('small', { text: ' · ' + (l.user || 'ohne Benutzer') + (l.saved ? ' · ' + MAG.day(l.saved * 1000) : '') })),
-              shown,
-              el('div', { class: 'form' }, user, pass),
-              el('span', { class: 'pair' },
-                el('button', { class: 'pill', text: 'Passwort zeigen', onclick: (e) => {
-                  if (!shown.hidden) { shown.hidden = true; shown.textContent = ''; return; }
-                  call('POST', '/api/vault/logins/' + l.id + '/reveal').then((v) => { shown.textContent = v.password; shown.hidden = false; setTimeout(() => { shown.hidden = true; shown.textContent = ''; }, 20000); });
-                } }),
-                el('button', { class: 'pill', text: 'Speichern', onclick: () => call('PUT', '/api/vault/logins/' + l.id, { user: user.value, password: pass.value }).then(() => { MAG.toast('Login geändert'); loadLogins(); }) }),
-                el('button', { class: 'pill danger', text: 'Löschen', onclick: () => call('DELETE', '/api/vault/logins/' + l.id).then(loadLogins) }))));
-          }
-        }).catch(() => {});
-        loadLogins();
       }
 
       // What the bot wrote down for itself: how it does recurring work.

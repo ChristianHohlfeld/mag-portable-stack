@@ -196,7 +196,7 @@
     try { await MAG.api('POST', path, body); }
     catch (x) { button.disabled = false; MAG.toast(x.message, true); }
   };
-  function buildStep(m, index, grouped = false) {
+  function buildStep(m, index) {
     const step = m.parts[index];
     // A plugin call that changes something waits here for a yes or a no (not one a restart ended).
     const ask = step.state === 'running' ? step.approval : null;
@@ -238,32 +238,15 @@
       // While it waits, the card is the browser live; afterwards the card is done and shows nothing.
       return node;
     }
-    // A browser step is the browser and nothing more: no raw input or output
-    // (the long address, the list of elements), no picture, only a failure in
-    // one line. Open, it is the bot's browser live over its realtime link (one
-    // view per bot, it goes where it is opened), to tap and type in like the
-    // card. The newest browser step of a bot stands open by itself.
+    // A browser step shows no raw input or output (the long address, the list
+    // of elements) and no picture, only a failure in one line. The browser
+    // itself is live below the group (goalBrowser).
     if (step.tool.startsWith('browser_')) {
       node.classList.add('browser-step');
       node.dataset.bot = m.from;
       const failed = step.state === 'error' ? el('div', { class: 'fail', text: (step.output || '').split('\n')[0].slice(0, 200) }) : null;
       const body = el('div', { class: 'body' }, failed);
       node.append(body);
-      if (S.you.role === 'owner' && !grouped) {
-        const slot = el('div', { class: 'live-slot' });
-        body.prepend(slot);
-        const swap = () => {
-          if (node.open && !slot.firstChild) slot.append(liveIn(m.from, 'step-' + m.from));
-          else if (!node.open) slot.replaceChildren();
-        };
-        node.addEventListener('toggle', swap);
-        if (newestBrowser(m.from) === m.id + '-' + index && !opened.has(m.id + '-' + index)) {
-          opened.add(m.id + '-' + index);
-          // The live view moves on to the newest step: the one before closes.
-          document.querySelectorAll('details.browser-step[open]').forEach((d) => { if (d.dataset.bot === m.from) d.open = false; });
-          node.open = true;
-        }
-      }
       return node;
     }
     node.append(el('div', { class: 'body' },
@@ -347,19 +330,7 @@
       note);
   }
 
-  // The newest browser step of a bot in the whole chat ("<message>-<part>"): it stands open, live.
-  // Opened once by the page; after that it is the reader's to close.
-  const opened = new Set();
   const isBrowser = (p) => p.k === 'step' && (p.tool || '').startsWith('browser_') && !['browser_login', 'browser_pay'].includes(p.tool);
-  function newestBrowser(bot) {
-    let best = '', at = '';
-    for (const m of S.messages.values()) {
-      if (m.from !== bot || m.id <= best) continue;
-      const i = (m.parts || []).reduce((found, p, j) => (isBrowser(p) ? j : found), -1);
-      if (i >= 0) { best = m.id; at = m.id + '-' + i; }
-    }
-    return at;
-  }
   const lastLines = (text) => text.replace(/\s+$/, '').split('\n').slice(-3).join('\n');
 
 
@@ -432,7 +403,7 @@
       latest));
     const body = el('div', { class: 'goal-steps' });
     info.entries.forEach(({ m: owner, i }, j) => {
-      const step = buildStep(owner, i, true);
+      const step = buildStep(owner, i);
       if (j === info.current) step.classList.add('current');
       body.append(step);
     });
@@ -469,13 +440,9 @@
     node.open = browserPrefs.get(key) ?? active;
     return node;
   }
-  function taskPartLocation(m, index) {
-    return stepsOf(m).some(({ i }) => i === index) ? groupKey(m) : '';
-  }
   function locateStep(m, index) {
     const owner = groupAnchor(m), article = nodes.get(owner.id);
-    return article?.querySelector('.goal-group .step[data-message="' + m.id + '"][data-part="' + index + '"]')
-      || nodes.get(m.id)?.querySelector('.body > .step[data-part="' + index + '"]');
+    return article?.querySelector('.goal-group .step[data-message="' + m.id + '"][data-part="' + index + '"]');
   }
   function refreshGroup(m) {
     if (!(m.parts || []).some((p) => p.k === 'step') && !m.goal_id) return;
@@ -1464,7 +1431,6 @@
   MAG.tidy = tidy;
   function buildPart(m, index) {
     const p = m.parts[index];
-    if (p.k === 'step') return buildStep(m, index);
     const node = markdown(m.role === 'bot' ? tidy(p.text) : p.text, m.state === 'streaming', m.id + ':' + index);
     node.dataset.part = index;
     return node;
@@ -1622,9 +1588,7 @@
       preserveEditors(old, node);
       // Keep what the reader opened.
       old.querySelectorAll('details[open]').forEach((d) => {
-        const twin = d.classList.contains('think') ? node.querySelector('.think')
-          : d.classList.contains('codeblock') ? node.querySelectorAll('details.codeblock')[[...old.querySelectorAll('details.codeblock')].indexOf(d)]
-          : d.classList.contains('goal-group') ? node.querySelector('.goal-group')
+        const twin = d.classList.contains('goal-group') ? node.querySelector('.goal-group')
           : d.classList.contains('goal-browser') ? node.querySelector('.goal-browser')
           : node.querySelector('details[data-part="' + d.dataset.part + '"]');
         if (twin && (!d.classList.contains('goal-group') || groupPrefs.has(d.dataset.groupkey))) twin.open = true;
@@ -1797,31 +1761,14 @@
     }
   });
   // A model's thoughts are its own: raw, often English, never shown in the chat (Chris, 2026-11-12).
-  MAG.on('step', (m, part) => {
+  MAG.on('step', (m) => {
     const node = nodes.get(m.id);
     if (!node) return;
     flush();
-    if (taskPartLocation(m, part)) {
-      const anchor = groupAnchor(m);
-      if (!nodes.get(anchor.id)?.querySelector('.goal-group')) upsert(anchor, false);
-      else refreshGroup(m);
-      return;
-    }
-    const body = node.querySelector('.body'), old = body.querySelector(':scope > [data-part="' + part + '"]'), fresh = buildStep(m, part);
-    if (old) {
-      fresh.open = old.open;
-      // The live picture is one node per bot. Move it across before the old
-      // step is dropped, so a step update does not detach it and drop the frames.
-      const live = old.querySelector('.live');
-      if (live) {
-        const slot = fresh.querySelector('.live-slot');
-        if (slot) { if (fresh.open) slot.append(live); }
-        else fresh.querySelector('.ask')?.insertBefore(live, fresh.querySelector('.ask .fine'));
-      }
-      grow(() => old.replaceWith(fresh));
-    } else grow(() => body.append(fresh));
-
-    markStreaming(node, m);
+    // Every step lives in its task group.
+    const anchor = groupAnchor(m);
+    if (!nodes.get(anchor.id)?.querySelector('.goal-group')) upsert(anchor, false);
+    else refreshGroup(m);
   });
   MAG.on('step_output', (m, part, text) => {
     const node = locateStep(m, part);

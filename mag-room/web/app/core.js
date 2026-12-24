@@ -6,8 +6,8 @@
   let token = document.querySelector('meta[name="mag-token"]')?.content || '';
   MAG.version = document.querySelector('meta[name="mag-version"]')?.content || '';
   // What the page reloads for: its own files or the voice changed (not every release does).
-  const ui = document.querySelector('meta[name="mag-ui"]')?.content || '';
-  MAG.assets = document.querySelector('meta[name="mag-assets"]')?.content || MAG.version;   // the cache key of the page's files
+  const ui = document.querySelector('meta[name="mag-assets"]')?.content || '';
+  MAG.assets = ui || MAG.version;   // the cache key of the page's files
 
   // ---- DOM helpers --------------------------------------------------------
   MAG.$ = (sel, root) => (root || document).querySelector(sel);
@@ -363,11 +363,6 @@
         while (m.parts.length <= ev.part) m.parts.push({ k: 'text', text: '' });
         m.parts[ev.part].text += ev.text;
         emit('delta', m, ev.part);
-        break;
-      case 'reasoning':
-        if (!m) break;
-        m.reasoning = (m.reasoning || '') + ev.text;
-        emit('reasoning', m);
         break;
       case 'step':
         if (!m) break;

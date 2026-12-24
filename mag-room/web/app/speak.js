@@ -183,9 +183,12 @@
 
   // ---- who speaks with which voice, how fast --------------------------------
   const RATES = [0.75, 0.85, 1, 1.15, 1.25, 1.3, 1.5, 1.75, 2];
-  const DEFAULT_VOICE = { user: 'm1', lena: 'f1' };
-  const FALLBACK_VOICES = [
-    { id: 'f1', label: 'Frau 1', model: 'F1.json' }, { id: 'm1', label: 'Mann 1', model: 'M1.json' }, { id: 'm2', label: 'Mann 2', model: 'M2.json' }];
+  // The voices of Supertonic 3: ten styles of one model; each speaks German and English.
+  const CONFIG = { models: 's3o', voices: [
+    { id: 'f1', label: 'Frau 1', model: 'F1.json' }, { id: 'f2', label: 'Frau 2', model: 'F2.json' }, { id: 'f3', label: 'Frau 3', model: 'F3.json' },
+    { id: 'f4', label: 'Frau 4', model: 'F4.json' }, { id: 'f5', label: 'Frau 5', model: 'F5.json' }, { id: 'm1', label: 'Mann 1', model: 'M1.json' },
+    { id: 'm2', label: 'Mann 2', model: 'M2.json' }, { id: 'm3', label: 'Mann 3', model: 'M3.json' }, { id: 'm4', label: 'Mann 4', model: 'M4.json' },
+    { id: 'm5', label: 'Mann 5', model: 'M5.json' }], defaults: { user: 'm1', lena: 'f1' } };
   // A speaker is a bot (by its id, which a rename does not change) or Chris.
   const speakerKey = (who) => (who === 'chris' || who === 'user' ? 'user' : 'bot:' + who);
   function prefs() { try { return JSON.parse(localStorage.getItem('mag-tts-speakers') || '{}') || {}; } catch { return {}; } }
@@ -194,11 +197,10 @@
     all[key] = { ...(all[key] || {}), ...entry };
     try { localStorage.setItem('mag-tts-speakers', JSON.stringify(all)); } catch {}
   }
-  function voiceList() { return tts.config?.voices?.length ? tts.config.voices : FALLBACK_VOICES; }
   function profile(who) {
-    const key = speakerKey(who), saved = prefs()[key] || {}, voices = voiceList();
+    const key = speakerKey(who), saved = prefs()[key] || {}, voices = CONFIG.voices;
     // A voice that was chosen from an earlier set of voices is gone: the speaker's own default takes its place.
-    const usual = tts.config?.defaults?.[key === 'user' ? 'user' : who] || DEFAULT_VOICE[key === 'user' ? 'user' : who] || 'm1';
+    const usual = CONFIG.defaults[key === 'user' ? 'user' : who] || 'm1';
     const wanted = saved.voice === 'system' || voices.some((v) => v.id === saved.voice) ? saved.voice : usual;
     const voice = wanted === 'system' ? null : (voices.find((v) => v.id === wanted) || voices.find((v) => v.id === usual) || voices[0]);
     return { key, voiceId: voice ? voice.id : 'system', voice, rate: RATES.includes(+saved.rate) ? +saved.rate : 1 };
@@ -222,16 +224,8 @@
   function setButtons() { document.querySelectorAll('.act[data-speak]').forEach(setButton); }
 
   // ---- the model (worker) -----------------------------------------------------
-  const tts = { sink:null, destination:null, config: null, configP: null, failed: new Map(), worker: null, ready: new Set(), loading: new Map(), ctx: null, seq: 0, pending: new Map(), sources: new Set(),
+  const tts = { failed: new Map(), worker: null, ready: new Set(), loading: new Map(), ctx: null, seq: 0, pending: new Map(), sources: new Set(),
                 };
-  // The voices of Supertonic 3: ten styles of one model; each speaks German and English.
-  const CONFIG = { models: 's3o', voices: [
-    { id: 'f1', label: 'Frau 1', model: 'F1.json' }, { id: 'f2', label: 'Frau 2', model: 'F2.json' }, { id: 'f3', label: 'Frau 3', model: 'F3.json' },
-    { id: 'f4', label: 'Frau 4', model: 'F4.json' }, { id: 'f5', label: 'Frau 5', model: 'F5.json' }, { id: 'm1', label: 'Mann 1', model: 'M1.json' },
-    { id: 'm2', label: 'Mann 2', model: 'M2.json' }, { id: 'm3', label: 'Mann 3', model: 'M3.json' }, { id: 'm4', label: 'Mann 4', model: 'M4.json' },
-    { id: 'm5', label: 'Mann 5', model: 'M5.json' }], defaults: { user: 'm1', lena: 'f1' } };
-  tts.config = CONFIG;
-  const loadConfig = () => Promise.resolve(CONFIG);
   function worker() {
     if (!tts.worker) {
       // The model lies in a folder of its own, so it stays in the browser when the worker changes.
@@ -719,9 +713,6 @@
     tts.sources.clear();
     // Forcefully tear down the old audio graph; a suspended Android PWA or
     // scheduled WebAudio buffer must never keep speaking after Stop.
-    try { tts.sink?.pause?.(); } catch (_) {}
-    if (tts.sink) {try { tts.sink.srcObject = null; } catch (_) {}}
-    tts.destination = null;
     const oldContext=tts.ctx; tts.ctx=null;
     if (oldContext) {try {oldContext.close?.().catch?.(()=>{});}catch(_){}}
     // Drop synthesis that is queued for the stopped playback.
@@ -796,18 +787,17 @@
     catch { return fallback(pb); }
     const start = () => modelPlay(pb).catch(() => fallback(pb));
     // The model is one for all voices (a voice is a small file the worker fetches by itself): loaded once, every voice speaks.
-    if (tts.config && pb.voice && tts.ready.size) { start(); return true; }
+    if (pb.voice && tts.ready.size) { start(); return true; }
     // Not ready (just after a reload), but every part of this one was made before and kept: it plays in its own voice.
     const tongue = (pb.lang || 'de').slice(0, 2), tempo = pb.rate ?? rateFor(pb.speaker);
-    if (tts.config && pb.voice && pb.parts.every((t) => prepared.has(asked(pb.voice.model, tempo, tongue, t)))) { start(); return true; }
+    if (pb.voice && pb.parts.every((t) => prepared.has(asked(pb.voice.model, tempo, tongue, t)))) { start(); return true; }
     // The sentence goes out now. It does not wait for the warm-up to finish;
     // the worker runs a waiting sentence before a warm-up, and the weights
     // are already downloading beside that queue.
     pb.loading = true;
     setButtons();
     start();
-    loadConfig().then((cfg) => {
-      if (!cfg) return;
+    Promise.resolve().then(() => {
       const voice = profile(who).voice || pb.voice;
       if (voice) warm(voice);
     }).catch(() => {});
@@ -890,9 +880,6 @@
     if (!advanceReadFrom(seq, 0)) { readingFrom = null; setButtons(); return false; }
     return true;
   }
-  function startReadFrom(id, rate = 1) {
-    return startFollow(id, rate);
-  }
   // The newest answers are made ready before anybody asks for them, whole,
   // while they come in and nothing else is read: the tap that most often
   // comes finds its sound there, from the first word to the last, and plays
@@ -935,7 +922,7 @@
   }
   let preparedFor = '';                 // the newest message being made ready
   function prepare(m, head = false) {
-    if (!m || current || !modelPossible || document.visibilityState !== 'visible' || !tts.config) return;
+    if (!m || current || !modelPossible || document.visibilityState !== 'visible') return;
     const who = m.role === 'user' ? 'chris' : m.from, prof = profile(who);
     if (!prof.voice || !tts.ready.size) return;
     const text = normalize((m.role === 'bot' && MAG.tidy ? MAG.tidy(m.text || '') : m.text) || '');
@@ -976,7 +963,7 @@
       let made;
       try { made = await Promise.all(sounds); } catch { done.delete(mark); return; }
       if (!made.every((r) => r?.audio && r.rate === made[0].rate)) return;
-      const meta = new TextEncoder().encode(JSON.stringify({ id, text: cut.text, parts: cut.parts, lens: made.map((r) => r.audio.length), rate: made[0].rate, model, voiceRate: rate, lang, models: tts.config?.models || '' }));
+      const meta = new TextEncoder().encode(JSON.stringify({ id, text: cut.text, parts: cut.parts, lens: made.map((r) => r.audio.length), rate: made[0].rate, model, voiceRate: rate, lang, models: CONFIG.models }));
       const head = (4 + meta.length + 1) & ~1, n = made.reduce((a, r) => a + r.audio.length, 0);
       const bytes = new Uint8Array(head + 2 * n);
       new DataView(bytes.buffer).setUint32(0, meta.length, true);
@@ -1002,7 +989,7 @@
           const bytes = new Uint8Array(await (await cache.match(k)).arrayBuffer());
           const size = new DataView(bytes.buffer).getUint32(0, true);
           const meta = JSON.parse(new TextDecoder().decode(bytes.subarray(4, 4 + size)));
-          if (meta.models !== (tts.config?.models || '')) { await cache.delete(k); continue; }
+          if (meta.models !== CONFIG.models) { await cache.delete(k); continue; }
           const head = (4 + size + 1) & ~1, pcm = new Int16Array(bytes.buffer, head, (bytes.length - head) >> 1);
           let at = 0;
           meta.parts.forEach((part, i) => {
@@ -1054,7 +1041,7 @@
     paint, stop, busy: () => !!current,
     pause: () => { if (systemOk) synth.pause?.(); try { tts.ctx?.suspend?.(); } catch (_) {} },
     resume: () => { if (systemOk) synth.resume?.(); if (tts.ctx) resume(tts.ctx); },
-    startFrom: startReadFrom,
+    startFrom: (id, rate = 1) => startFollow(id, rate),
     readingFrom: () => !!readingFrom
   };
   // Voices and tempo for the settings: [{ who, name, voice, rate }], the choices, and a setter.
@@ -1062,16 +1049,15 @@
     possible: () => modelPossible,
     rates: RATES,
     async options() {
-      await loadConfig();
-      return [...voiceList().map((v) => ({ id: v.id, label: v.label })), { id: 'system', label: 'Systemstimme' }];
+      return [...CONFIG.voices.map((v) => ({ id: v.id, label: v.label })), { id: 'system', label: 'Systemstimme' }];
     },
     // Whether the model is there, in words, for the settings (kept up to date while they are open).
     state: () => stateText(),
     of: (who) => { const p = profile(who); return { voice: p.voiceId, rate: p.rate }; },
     set(who, entry) {
       savePref(speakerKey(who), entry);
-      const v = entry.voice && voiceList().find((x) => x.id === entry.voice);
-      if (v) loadConfig().then((cfg) => cfg && warm(v));
+      const v = entry.voice && CONFIG.voices.find((x) => x.id === entry.voice);
+      if (v) Promise.resolve().then(() => warm(v));
     },
   };
   // Shortly after the page is there, the model and the voices of the bots are
@@ -1093,12 +1079,11 @@
   function warmUp() {
     // What is downloaded once must stay: the browser is asked not to clear it when space runs short.
     try { navigator.storage?.persist?.().catch(() => {}); } catch {}
-    loadConfig().then((cfg) => cfg && said.restore()).then(() => setButtons()).catch(() => {});
+    Promise.resolve().then(() => said.restore()).then(() => setButtons()).catch(() => {});
     const link = navigator.connection;
     if (link && link.saveData) return;
-    loadConfig().then((cfg) => {
-      if (!cfg) return;
-      const voices = voiceList();
+    Promise.resolve().then(() => {
+      const voices = CONFIG.voices;
       // Voices of whoever is actually in the room, by id. A renamed bot keeps
       // its id, so the display name is never assumed here.
       const ids = new Set();
@@ -1108,7 +1093,7 @@
       }
       const mine = profile('chris').voiceId;
       if (mine && mine !== 'system') ids.add(mine);
-      if (!ids.size) for (const id of Object.values(cfg.defaults || {})) if (id && id !== 'system') ids.add(id);
+      if (!ids.size) for (const id of Object.values(CONFIG.defaults)) ids.add(id);
       const used = [...new Set([...ids].map((id) => voices.find((v) => v.id === id)?.model).filter(Boolean))];
       const rest = [...new Set(voices.map((v) => v.model).filter((m) => m && !used.includes(m)))];
       if (!fetchingWeights) {
@@ -1129,9 +1114,7 @@
   // still sounds natural (0.8x to 1.3x). Returns { audio: Float32Array, rate } or null.
   MAG.voices.make = async function (text, k, seconds) {
     if (!modelPossible) return null;
-    const cfg = await loadConfig();
-    const list = voiceList().filter((v) => v.model);
-    if (!cfg || !list.length) return null;
+    const list = CONFIG.voices;
     const v = list[((k | 0) % list.length + list.length) % list.length], clean = normalize(text || '');
     if (!clean) return null;
     const lang = textLocale(clean).slice(0, 2);
@@ -1153,13 +1136,6 @@
     if (Math.abs(tempo - 1) < 0.04) return first;
     return (await say(tempo)) || first;
   };
-  let warmed = false;
-  function beginWarm() {
-    if (warmed || !modelPossible) return;
-    warmed = true;
-    warmUp();
-  }
   // As soon as the page is here, not a few seconds after the room snapshot.
-  beginWarm();
-  MAG.on('reset', beginWarm);
+  if (modelPossible) warmUp();
 })();

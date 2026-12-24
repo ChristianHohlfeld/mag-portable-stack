@@ -89,7 +89,6 @@ assert(panels.includes("'/api/stop'"), 'header stop must hit backend stop endpoi
 assert(panels.includes("el('h3', { text: 'Modell' })"), 'the settings name the one model');
 assert(panels.includes("el('h3', { text: 'Eigenständigkeit' })"), 'one settings group: the bot speaking by itself');
 assert(!/Bots miteinander|Gesprächslänge|bot_rounds|S\.bots\.length > 1/.test(panels), 'nothing between several bots: no talk length, no second wording');
-assert(!/maya|GLM-5\.3|hardware_profiles|mode_switch|model_mode|waiting_gpu/i.test(panels), 'one model: no backend switch, no hardware profiles and no GPU bot in the bot sheet');
 assert(panels.includes("row('Eigenständig reden'"), 'background chat has an explicit opt-in');
 assert(panels.includes("toggle(s.auto_chat === true"), 'background chat uses persisted setting');
 assert(!panels.includes("row('Unbegrenzt unterhalten'"), 'duplicate unlimited toggle was removed');
@@ -97,21 +96,10 @@ assert(panels.includes("row('Selbst beenden (PASS)'"), 'voluntary stopping is a 
 assert(panels.includes("toggle(s.pass_enabled !== false"), 'PASS setting is persisted');
 assert(panels.includes("row('Mitlesen bekannt'"), 'room readership appears in same group');
 assert(panels.includes("toggle(s.auto_chat_visible !== false"), 'observer-awareness persists independently');
-// No @mentions: there is nobody to choose between.
-assert(!fs.existsSync(path.join(root, 'mention.js')), 'the mention suggestions are gone');
-assert(!/mention|id="mirror"/.test(index), 'the page loads no mention script and has no chip layer behind the field');
-for (const name of ['core.js', 'composer.js', 'messages.js', 'panels.js', 'speak.js'])
-  assert(!/MAG\.mentions|unwhispered/.test(read(name)), name + ': no mentions and no whispers between bots');
-
-// A model that can think has a real off switch. When
-// effort is enabled for the first time, the displayed "Kurz" is saved,
-// not merely a placeholder. Preserve the existing header Stop tests.
+// A model that can think has a real off switch.
 assert(!panels.includes("id === 'lena'"), 'thinking UI must not depend on bot identity');
-assert(panels.includes("['toggle', 'effort'].includes(b.model?.thinking_control)"),
-       'all capable models get the off switch');
-assert(panels.includes("b.model?.thinking_control === 'effort'"), 'effort only where supported');
-assert(panels.includes("{ effort: b.effort || 'low' }"), 'enabling thinking must persist the visible default');
-assert(panels.includes("!b.thinking"), 'effort selector disabled until enabled');
+assert(panels.includes("b.model?.thinking_control === 'toggle'"), 'a model that can think gets the off switch');
+assert(!/effort|Denktiefe/.test(panels), 'no depth of thought: the one model has a switch only');
 // Execute the real private settings group in jsdom, without exposing it as a global.
 const selfProfileSource = panels.slice(panels.indexOf('  function selfProfile(bot)'), panels.indexOf('  // ---- settings: everything'));
 const profileCalls = [], profileToasts = [];
@@ -145,12 +133,6 @@ async function checkPrivateProfile() {
   assert.deepStrictEqual(profileCalls.at(-1).body, { self: { narrator: '' } });
   group.remove();
 }
-const engineSrc = fs.readFileSync(path.join(root, '..', '..', 'native', 'engine.hpp'), 'utf8');
-assert(engineSrc.includes('if (thinking) k["reasoning_effort"]'), 'off must not send effort');
-const apiSrc = fs.readFileSync(path.join(root, '..', '..', 'native', 'api.hpp'), 'utf8');
-assert(apiSrc.includes('if (v->b && jstr(b, "effort").empty()) b["effort"] = "low"'),
-       'old clients must save default effort when turning thinking on');
-
 // Keep ordinary fields usable and private credentials masked. This includes
 // the #615 privacy check without losing the prior Stop assertions.
 const browserSrc = fs.readFileSync(path.join(root, '..', '..', 'native', 'browser.cpp'), 'utf8');

@@ -44,10 +44,6 @@ int main() {
   CHECK(any_split("Ich baue das.<|tool_call>call:scene_3d{title:<|\"|>X<|\"|>}<tool_call|>", {"Ich baue das.", ""}));
   // A turn the model made up for Chris is not its answer.
   CHECK(any_split("Gern.<turn|>\n<|turn>user\nUnd jetzt?<turn|>\n<|turn>model\nWeiter.", {"Gern.\n\nWeiter.", ""}));
-  // gpt-oss
-  CHECK(any_split("<|channel|>analysis<|message|>Hm, kurz.<|end|><|start|>assistant<|channel|>final<|message|>Passt.", {"Passt.", "Hm, kurz."}));
-  CHECK(any_split("<|start|>assistant to=functions.shell<|channel|>commentary <|constrain|>json<|message|>{\"command\":\"ls\"}<|call|>", {"", ""}));
-  CHECK(any_split("Passt.<|return|>", {"Passt.", ""}));
   // Ordinary text keeps its angle brackets, and code is never markup.
   CHECK(any_split("<b>fett</b>, a < b und <em>x</em> <div>", {"<b>fett</b>, a < b und <em>x</em> <div>", ""}));
   const std::string about = "Das Template beginnt mit `<start_of_turn>user`.\n```\n<|channel>thought\n<|turn>model\n```\nSo ist das.";
@@ -61,7 +57,6 @@ int main() {
   CHECK(any_split("Ich schaue nach.\n" + plan + "\nFertig.", {"Ich schaue nach.\nFertig.", ""}));
   CHECK(any_split("Weiter im Blick.\n<thought\n" + scroll, {"Weiter im Blick.\n", "\n" + scroll}));
   CHECK(any_split("Ja.<think>still</think> Nein.", {"Ja. Nein.", "still"}));
-  CHECK(any_split("Ja.<|channel|>analysis the plan", {"Ja.", "analysis the plan"}));
 
   // ---- circles ---------------------------------------------------------------
   const std::string round = "Die neue Szene „Das große Abenteuer“ ist bereit! Ich habe eine längere Abfolge eingebaut. 🦊✨\n";

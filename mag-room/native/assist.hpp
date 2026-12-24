@@ -240,7 +240,7 @@ public:
       cards_[id] = card;
     }
     if (ask) ask(card);
-    const int64_t until = mono_ms() + std::clamp(envl("MAG_ASSIST_APPROVAL_S", 900), 2L, 86400L) * 1000;
+    const int64_t until = mono_ms() + 900 * 1000;
     std::string decision;
     {
       std::unique_lock<std::mutex> lk(mu_);

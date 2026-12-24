@@ -53,7 +53,7 @@ struct ChatCallbacks {
 };
 
 // ---- what a model wrote, made fit for the chat ------------------------------
-// Control tokens of the two model families (Gemma 4, gpt-oss). The server
+// Control tokens of the model (Gemma 4). The server
 // reads them and hands on text, thoughts and tool calls. They reach the room
 // raw when its parser gives up, when a tool call runs away (see `chat`), or
 // inside an error that quotes what the model wrote. None of them is ever text
@@ -61,8 +61,7 @@ struct ChatCallbacks {
 inline const std::vector<std::string> &control_tags() {
   static const std::vector<std::string> tags = {
       "<|channel>", "<channel|>", "<|tool_call>", "<tool_call|>", "<|tool_response>", "<tool_response|>", "<|turn>", "<turn|>",
-      "<|\"|>", "<start_of_turn>", "<end_of_turn>", "<bos>", "<eos>",
-      "<|start|>", "<|end|>", "<|message|>", "<|channel|>", "<|constrain|>", "<|return|>", "<|call|>"};
+      "<|\"|>", "<start_of_turn>", "<end_of_turn>", "<bos>", "<eos>"};
   return tags;
 }
 // Where the first control tag stands in a text, at or after `from`.
@@ -89,8 +88,7 @@ inline std::string short_error(std::string text) {
 
 // Takes a model's content as it streams and tells text from thinking. Raw
 // channel markup is read for what it means: Gemma's <|channel>thought …
-// <channel|> and gpt-oss's <|channel|>analysis<|message|> … <|end|> are
-// thoughts, and so is <thought>, <think> or <thinking>, closed or not (a
+// <channel|> is a thought, and so is <thought>, <think> or <thinking>, closed or not (a
 // partial "<thought" that is still arriving is held, never shown). A raw
 // tool call and a turn the model made up for somebody else are dropped,
 // every other tag just disappears. A line that is an English step plan
@@ -104,12 +102,12 @@ public:
     size_t i = 0;
     while (i < pend_.size()) {
       const size_t lt = pend_.find('<', i);
-      if (mode_ == HEAD && kind_ != 'h') {
-        // Gemma: the name of a channel or the role of a turn, up to the end of its line.
+      if (mode_ == HEAD) {
+        // The name of a channel or the role of a turn, up to the end of its line.
         const size_t nl = pend_.find('\n', i), end = std::min(nl, lt);
         head_ += pend_.substr(i, end == std::string::npos ? std::string::npos : end - i);
         if (end == std::string::npos && head_.size() < 40) { i = pend_.size(); break; }
-        open(false);
+        open();
         i = end == std::string::npos ? pend_.size() : end + (end == nl ? 1 : 0);
         continue;
       }
@@ -142,22 +140,20 @@ public:
     pend_.clear();
   }
   // The stream is over. The beginning of a tag that never arrived is no text.
-  // An unclosed analysis channel and a step plan held back for its newline
-  // are not text either.
+  // An unfinished head and a step plan held back for its newline are not
+  // text either.
   void flush(std::string &text, std::string &thought) {
     const std::string rest = pend_;
     pend_.clear();
-    if (mode_ == HEAD) {
-      if (lower(head_).find("analysis") != std::string::npos) thought += head_;
-      head_.clear();
-    } else if (rest.size() < 2) put(rest, text, thought);
+    if (mode_ == HEAD) head_.clear();
+    else if (rest.size() < 2) put(rest, text, thought);
     if (mode_ == TEXT) spill(text);
     else line_.clear();
   }
 
 private:
   enum Mode { TEXT, THOUGHT, DROP, HEAD } mode_ = TEXT;
-  char kind_ = 0; // of a head: 'c' Gemma channel, 't' turn role, 'h' gpt-oss message header
+  char kind_ = 0; // of a head: 'c' channel, 't' turn role
   std::string pend_, head_, line_; // line_: the text line still arriving, so a step plan can be dropped whole
   bool fence_ = false, inline_ = false; // the text is inside a code block / an inline code span
   size_t ticks_ = 0;                    // backticks in a row, so far
@@ -228,8 +224,7 @@ private:
     line_.clear();
   }
   void put(const std::string &piece, std::string &text, std::string &thought) {
-    if (mode_ == HEAD) head_ += piece; // gpt-oss: channel and recipient of the message that follows
-    else if (mode_ == THOUGHT) thought += piece;
+    if (mode_ == THOUGHT) thought += piece;
     else if (mode_ == TEXT) {
       for (const unsigned char c : piece) {
         const bool in_code = fence_ || inline_;
@@ -249,27 +244,18 @@ private:
     }
   }
   // The head is complete: what follows it?
-  void open(bool message) {
+  void open() {
     const std::string head = trim(head_);
     head_.clear();
-    if (kind_ == 'c') mode_ = THOUGHT;                                  // "thought"; no other channel is known
-    else if (kind_ == 't') mode_ = starts_with(head, "model") || starts_with(head, "assistant") ? TEXT : DROP;
-    else if (!message) mode_ = TEXT;
-    else if (head.find("to=") != std::string::npos) mode_ = DROP;      // a raw tool call
-    else mode_ = head.find("analysis") != std::string::npos ? THOUGHT : TEXT;
+    if (kind_ == 'c') mode_ = THOUGHT; // "thought"; no other channel is known
+    else mode_ = starts_with(head, "model") || starts_with(head, "assistant") ? TEXT : DROP;
   }
   void take(const std::string &tag, std::string &text, std::string &thought) {
-    if (mode_ == HEAD) { // gpt-oss, inside a header
-      if (tag == "<|message|>") return open(true);
-      if (tag == "<|channel|>" || tag == "<|constrain|>") { head_ += " "; return; }
-      open(false);
-    }
     if (tag == "<|channel>") { mode_ = HEAD; kind_ = 'c'; }
     else if (tag == "<|turn>" || tag == "<start_of_turn>") { mode_ = HEAD; kind_ = 't'; }
-    else if (tag == "<|start|>" || tag == "<|channel|>") { mode_ = HEAD; kind_ = 'h'; }
     else if (tag == "<|tool_call>" || tag == "<|tool_response>") mode_ = DROP;
     else if (tag == "<|\"|>") put("\"", text, thought);
-    else if (tag != "<|constrain|>" && tag != "<bos>" && tag != "<eos>") mode_ = TEXT; // a closing tag ends what it closed
+    else if (tag != "<bos>" && tag != "<eos>") mode_ = TEXT; // a closing tag ends what it closed
   }
 };
 
@@ -672,10 +658,10 @@ inline bool image_size(const std::string &b, long &w, long &h) {
 // Tokens of one image. Vision encoders (14 px patches merged 2x2; Gemma:
 // a fixed 256-280 tokens per image) take one token per
 // 28x28 pixels and at least 280. An image of unknown size counts as
-// MAG_ROOM_IMAGE_TOKENS (1024), every image at most MAG_ROOM_IMAGE_TOKENS_MAX.
+// 1024, every image at most 4096.
 inline long image_tokens_of(const std::string &url) {
-  const long cap = std::max(280L, envl("MAG_ROOM_IMAGE_TOKENS_MAX", 4096));
-  long tokens = std::min(cap, std::max(280L, envl("MAG_ROOM_IMAGE_TOKENS", 1024)));
+  const long cap = 4096;
+  long tokens = 1024;
   const size_t at = url.find(";base64,");
   if (starts_with(url, "data:") && at != std::string::npos) {
     long w = 0, h = 0;

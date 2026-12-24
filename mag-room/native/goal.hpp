@@ -297,8 +297,7 @@ inline void push_call(Rescue &r, const std::string &name, const std::string &arg
 
 inline Rescue rescue(const std::string &raw) {
   Rescue r;
-  if (raw.find("<|tool_call>") != std::string::npos || raw.find("<tool_call|>") != std::string::npos || raw.find("call:") != std::string::npos ||
-      raw.find("functions.") != std::string::npos)
+  if (raw.find("<|tool_call>") != std::string::npos || raw.find("<tool_call|>") != std::string::npos || raw.find("call:") != std::string::npos)
     r.markup = true;
   for (size_t p = raw.find("call:"); p != std::string::npos; p = raw.find("call:", p + 5)) {
     size_t i = p + 5;
@@ -311,20 +310,6 @@ inline Rescue rescue(const std::string &raw) {
     size_t end = 0;
     if (!balanced_object(raw, i, end)) continue; // incomplete: not a call
     const std::string args = bare_object(raw.substr(i, end - i));
-    if (!args.empty()) push_call(r, name, args);
-  }
-  // gpt-oss: to=functions.shell … {"command":"ls"}
-  for (size_t p = raw.find("functions."); p != std::string::npos; p = raw.find("functions.", p + 10)) {
-    size_t i = p + 10;
-    const size_t nb = i;
-    while (i < raw.size() && (std::isalnum((unsigned char)raw[i]) || raw[i] == '_')) ++i;
-    if (i == nb) continue;
-    const std::string name = raw.substr(nb, i - nb);
-    const size_t brace = raw.find('{', i);
-    if (brace == std::string::npos || brace - i > 800) continue;
-    size_t end = 0;
-    if (!balanced_object(raw, brace, end)) continue;
-    const std::string args = bare_object(raw.substr(brace, end - brace));
     if (!args.empty()) push_call(r, name, args);
   }
   return r;

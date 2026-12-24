@@ -607,7 +607,7 @@ static void teardown(const std::string &n, bool archive = false) {
   if (!git_user.empty()) {
     // Never delete the account or its repos (owner decides). Lock it: the
     // only credential (in the archived disk) stops working.
-    if (!gitea_lock(git_user, randomhex() + randomhex()))
+    if (!gitea_lock(git_user))
       throw std::runtime_error(
           "Could not revoke bot Git credential; registry retained");
   }

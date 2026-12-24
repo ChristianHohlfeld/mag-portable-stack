@@ -93,7 +93,7 @@ public:
     }
     server_.sin_family = AF_INET;
     server_.sin_port = htons(18783);
-    const auto host = mag::env("MAG_ROOM_BRIDGE_IP", "192.168.122.1");
+    const std::string host = "192.168.122.1";
     if (inet_pton(AF_INET, host.c_str(), &server_.sin_addr) != 1)
       throw std::runtime_error("Invalid MAG bridge IP");
   }

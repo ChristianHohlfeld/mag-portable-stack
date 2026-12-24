@@ -463,35 +463,6 @@ class RoomContract(unittest.TestCase):
         self.assertNotIn("/home/bot/www/", prompt)
         self.assertFalse({"write_file", "shell"} & {t["function"]["name"] for t in request["tools"]})
 
-    def test_thinking_capability_survives_room_only_deploy_without_modeld_restart(self):
-        """The current release has explicit model capabilities, while the
-        already-running supervisor still publishes the old status schema."""
-        with tempfile.TemporaryDirectory(prefix="mag-thinking-config-") as tmp:
-            config = pathlib.Path(tmp) / "models.json"
-            config.write_text(json.dumps({"bots": {"lena": {"thinking_control": "effort"}}}))
-            r = Room(MAG_ROOM_MODELS_CONFIG=str(config))
-            self.addCleanup(r.close)
-
-            def model():
-                return r.state()["bots"][0]["model"]
-            self.assertEqual(model()["thinking_control"], "effort")
-            # A status file emitted by an older modeld has no thinking_control.
-            status_file = pathlib.Path(r.env["MAG_MODELS_STATUS"])
-            status_file.write_text(json.dumps({"updated": time.time(), "bots": {
-                "lena": {"state": "ready", "since": 1}}}))
-            r.wait(lambda: model().get("state") == "ready" and model().get("since") == 1, "status file read")
-            self.assertEqual(model()["thinking_control"], "effort", "legacy supervisor does not remove the control")
-            # An explicit, newer modeld capability takes precedence.
-            status_file.write_text(json.dumps({"updated": time.time(), "bots": {
-                "lena": {"state": "ready", "since": 1, "thinking_control": "none"}}}))
-            r.wait(lambda: model().get("thinking_control") == "none",
-                   "explicit supervisor metadata must win")
-            # The displayed effort default is actually saved on first enable.
-            self.assertEqual(r.api("PUT", "/api/bot/lena", {"thinking": True})[0], 200)
-            saved = json.loads((pathlib.Path(r.env["MAG_ROOM_STATE"]) / "bots.json").read_text())
-            self.assertEqual(saved[0]["effort"], "low")
-            self.assertTrue(saved[0]["thinking"])
-
     def test_auto_chat_off_does_not_cancel_direct_human_answers(self):
         """Switching "Eigenständig reden" on and off ends only a turn of the
         bot's own: an answer to Chris that is still streaming is finished."""
@@ -1128,14 +1099,8 @@ class RoomContract(unittest.TestCase):
         r.start()
         self.assertEqual(r.api("GET", base + "/self"), (200, {"narrator": ""}))
 
-    def test_stock_narrator_migrates_but_custom_stays(self):
+    def test_the_stock_narrator_is_for_one_bot_and_a_custom_one_stays(self):
         r = self.room
-        previous = (
-            "Ich bin ein eigenständiger Assistent in Chris' Raum; andere Bots sind Gesprächspartner, nicht meine Auftraggeber.\n\n"
-            "Mir sind überprüfbare Aussagen, eingestandene Unsicherheit und echte Werkzeugaufrufe wichtiger als bloße Ankündigungen.\n\n"
-            "Ich bearbeite aktuelle Bitten. Ein eigenes Ziel setze ich selbst und führe es aus, statt es nur anzukündigen. "
-            "Den anderen Bot behandle ich als Gesprächspartner."
-        )
         default = r.api("GET", "/api/bot/lena/self")[1]["narrator"]
         self.assertTrue(default.startswith("Ich bin ein eigenständiger Assistent in Chris' Raum.\n\n"), default)
         self.assertIn("Ich denke kritisch und unabhängig", default)
@@ -1143,19 +1108,6 @@ class RoomContract(unittest.TestCase):
         self.assertIn("einfach, direkt und auf Augenhöhe", default)
         self.assertIn("einfachen Grundprinzipien", default)
         self.assertNotIn("Bot", default)
-        # A stock text from the time of several bots becomes today's, and the
-        # three fields it was once made of leave the record.
-        self.assertEqual(r.api("PUT", "/api/bot/lena", {"self": {"narrator": previous}})[0], 200)
-        r.stop()
-        path = r.tmp / "state" / "bots.json"
-        bots = json.loads(path.read_text())
-        bots[0]["self"].update({"who": "alt", "care": "alt", "pursue": "alt"})
-        path.write_text(json.dumps(bots))
-        r.start()
-        self.assertEqual(r.api("GET", "/api/bot/lena/self")[1]["narrator"], default)
-        stored = json.loads(path.read_text())[0]["self"]
-        for key in ("who", "care", "pursue"):
-            self.assertNotIn(key, stored)
         # A narrator Chris wrote stays as it is.
         self.assertEqual(r.api("PUT", "/api/bot/lena", {"self": {"narrator": "Eigener Text"}})[0], 200)
         r.stop()
@@ -1691,21 +1643,11 @@ class RoomContract(unittest.TestCase):
         r.wait(lambda: "Du bist Mia, ein lokaler KI-Assistent" in ctx.read_text() and "Gemma" not in ctx.read_text(),
                "renamed MAG_CONTEXT.md", 10)
 
-    def test_owner_terminal_and_files_of_a_bots_vm(self):
+    def test_owner_reads_and_deletes_the_files_of_the_bots_vm(self):
         r = self.room
-
-        def run(command, cwd=""):
-            code, raw = r.api("POST", "/api/vm/lena/run", {"command": command, "cwd": cwd})
-            self.assertEqual(code, 200, raw)
-            text, _, tail = raw.decode().rpartition("\x1e")
-            return text, json.loads(tail)
-        # A command runs as the bot in its VM; the shell's directory carries over to the next one.
-        out, tail = run("mkdir -p projekt && cd projekt && echo hallo > notiz.txt && pwd")
-        self.assertTrue(out.strip().endswith("/projekt"), out)
-        self.assertEqual(tail["exit"], 0)
-        self.assertTrue(tail["cwd"].endswith("/projekt"), tail)
-        out, tail = run("cat notiz.txt; exit 3", tail["cwd"])
-        self.assertEqual((out, tail["exit"]), ("hallo\n", 3))
+        folder = pathlib.Path(r.env["FAKE_GUEST_HOME"]) / "agent1" / "projekt"
+        folder.mkdir(parents=True)
+        (folder / "notiz.txt").write_text("hallo\n")
         # Its files: list, read, delete. Nothing outside the bot's home.
         code, listing = r.api("GET", "/api/vm/lena/files?path=projekt")
         self.assertEqual((code, [(e["name"], e["dir"], e["size"]) for e in listing["entries"]]), (200, [("notiz.txt", False, 6)]))
@@ -1715,7 +1657,7 @@ class RoomContract(unittest.TestCase):
         self.assertEqual(r.api("DELETE", "/api/vm/lena/file?path=projekt/notiz.txt")[0], 200)
         self.assertEqual(r.api("GET", "/api/vm/lena/files?path=projekt")[1]["entries"], [])
         self.assertEqual(r.api("DELETE", "/api/vm/lena/file?path=.")[0], 400)   # the home itself stays
-        self.assertEqual(r.api("POST", "/api/vm/niemand/run", {"command": "id"})[0], 404)   # no such bot
+        self.assertEqual(r.api("GET", "/api/vm/niemand/files?path=.")[0], 404)   # no such bot
 
         # A web file has TWO copies: in the VM and in the published host site.
         # A VM file deletion must revoke the public (tailnet) route immediately.
@@ -2892,7 +2834,7 @@ class RoomContract(unittest.TestCase):
     def test_a_model_that_loses_its_way_is_ended_and_leaves_no_mess(self):
         r = self.room
         state = pathlib.Path(r.env["MAG_ROOM_STATE"])
-        markup = ("<|channel>", "<channel|>", "<tool_call|>", "<|tool_call>", "<|channel|>", "<|message|>", "<|start|>", "<|end|>", "\\n")
+        markup = ("<|channel>", "<channel|>", "<tool_call|>", "<|tool_call>", "\\n")
 
         def answer(bot="lena"):
             return [m for m in r.messages() if m["from"] == bot][-1]
@@ -2931,19 +2873,17 @@ class RoomContract(unittest.TestCase):
         self.assertIn("kein gültiges JSON-Objekt", step["output"])
         self.assertEqual([c["function"]["arguments"] for x in r.lena.chats()[-1]["messages"] for c in x.get("tool_calls") or []][-1], "{}")
         self.assertEqual((r.lena.refused, len(r.api("GET", "/api/bot/lena/memory")[1]["memory"])), (0, 1))
-        # 3. Raw channel markup in an answer is read, never shown: Gemma's thoughts, gpt-oss's channels.
+        # 3. Raw channel markup in an answer is read, never shown: Gemma's thoughts.
         r.lena.delay = 0
         m = ask("lena", "<|channel>thought\nKurz überlegen.<channel|>Die Antwort ist 4.<channel|>")
         self.assertEqual((m["text"], m["reasoning"], clean(m)), ("Die Antwort ist 4.", "Kurz überlegen.", True))
-        m = ask("lena", "<|channel|>analysis<|message|>Hm.<|end|><|start|>assistant<|channel|>final<|message|>Passt so.")
-        self.assertEqual((m["text"], m["reasoning"], clean(m)), ("Passt so.", "Hm.", True))
         # Thoughts are shown as an outline without its shared indent and without empty entries, or not at all.
         m = ask("lena", {"reasoning": "*   Status: Gemma ist da.\n    *   Ziel: antworten.\n    *   \n\n\n    *   Kurz bleiben.\n", "content": "Fertig."})
         self.assertEqual((m["text"], m["reasoning"]), ("Fertig.", "*   Status: Gemma ist da.\n*   Ziel: antworten.\n\n*   Kurz bleiben."))
         m = ask("lena", {"reasoning": "*   \n    *   \n    *   \n", "content": "Nichts gedacht."})
         self.assertEqual((m["text"], "reasoning" in m), ("Nichts gedacht.", False))
         m = ask("lena", "Gern.")   # and the bot's own log holds what was shown
-        self.assertEqual([x["content"] for x in r.lena.chats()[-1]["messages"] if x["role"] == "assistant" and x["content"]][-4:-2], ["Die Antwort ist 4.", "Passt so."])
+        self.assertEqual([x["content"] for x in r.lena.chats()[-1]["messages"] if x["role"] == "assistant" and x["content"]][-3], "Die Antwort ist 4.")
         # A browser task wrote its plan into the chat, and an unclosed "<thought"
         # with the next plan. Neither is stored, and neither is streamed.
         plan = "Step 1: Type search term in element 3. Step 2: Press Enter. Step 3: Look at results."
@@ -3252,19 +3192,18 @@ class RoomContract(unittest.TestCase):
             r.idle()
             return [(p["title"], p["state"], p["output"]) for m in r.messages() if m["from"] == "lena" for p in m["parts"] if p["k"] == "step"][-len(calls):]
         steps = use(("s23_status", {}), ("s23_tap", {"x": 540, "y": 1200}), ("s23_swipe", {"x1": 500, "y1": 1600, "x2": 500, "y2": 400}),
-                    ("s23_text", {"text": "Hallo Welt"}), ("s23_key", {"key": "KEYCODE_HOME"}), ("s23_screenshot", {}))
+                    ("s23_text", {"text": "Hallo Welt"}), ("s23_key", {"key": "KEYCODE_HOME"}))
         self.assertEqual([(title, state) for title, state, _ in steps],
                          [("S23: Zustand", "ok"), ("S23: tippt auf 540, 1200", "ok"), ("S23: wischt", "ok"), ("S23: schreibt Hallo Welt", "ok"),
-                          ("S23: Taste KEYCODE_HOME", "ok"), ("S23: Bildschirmfoto", "ok")])
+                          ("S23: Taste KEYCODE_HOME", "ok")])
         self.assertIn("1080x2340", steps[0][2])
-        self.assertEqual(steps[5][2], "Bildschirmfoto aufgenommen (7 Bytes). Du siehst es nicht.")
         did = (tmp / "adb.log").read_text()
-        for what in ("input tap 540 1200", "input swipe 500 1600 500 400 120", "input text Hallo%sWelt", "input keyevent KEYCODE_HOME", "screencap -p"):
+        for what in ("input tap 540 1200", "input swipe 500 1600 500 400 120", "input text Hallo%sWelt", "input keyevent KEYCODE_HOME"):
             self.assertIn(what, did)
         # The bot has the tools; the token reaches no prompt.
         asked = r.lena.chats()[-1]
         self.assertEqual([t["function"]["name"] for t in asked["tools"] if t["function"]["name"].startswith("s23_")],
-                         ["s23_status", "s23_tap", "s23_swipe", "s23_text", "s23_key", "s23_screenshot"])
+                         ["s23_status", "s23_tap", "s23_swipe", "s23_text", "s23_key"])
         self.assertNotIn(token, json.dumps(asked))
         # The daemon is gone: the bot is told so, in words.
         daemon.kill()
@@ -3306,18 +3245,16 @@ class RoomContract(unittest.TestCase):
         note = r.api("POST", "/api/upload?name=notiz.txt", raw="Einkauf: Milch und Brot".encode())[1]
         asked = r.say("Was ist auf dem Bild?", attachments=[photo["file"], note["file"]])
         r.idle()
-        # Gemma gets the image itself, right where the message names it, and wrote down once what it shows ...
+        # Gemma gets the image itself, right where the message names it. It answers first and
+        # writes down afterwards, once, what the picture shows ...
         seen = [c["messages"][-1]["content"] for c in r.lena.chats() if isinstance(c["messages"][-1]["content"], list)]
-        self.assertTrue(seen and all((placed(parts, "tasse.png") or "").startswith("data:image/") for parts in seen), seen)
-        self.assertTrue(all(parts[0]["type"] == "text" and parts[0]["text"].endswith("[Sprecher Chris] Was ist auf dem Bild?\n") for parts in seen), seen)
-        described = [parts for parts in seen if "Beschreibe das Bild tasse.png" in text_of(parts)]
-        self.assertEqual(len(described), 1)
+        self.assertEqual(["describe" if "Beschreibe das Bild tasse.png" in text_of(parts) else "answer" for parts in seen], ["answer", "describe"])
+        answered, described = [seen[0]], [seen[1]]
+        self.assertTrue((placed(answered[0], "tasse.png") or "").startswith("data:image/"), answered)
+        self.assertTrue(answered[0][0]["type"] == "text" and answered[0][0]["text"].endswith("[Sprecher Chris] Was ist auf dem Bild?\n"), answered)
         # ... asked with the picture itself right in front of the question, not by its name alone.
-        self.assertEqual((described[0][-2]["type"], described[0][-2]["image_url"]["url"]), ("image_url", placed(described[0], "tasse.png")))
+        self.assertEqual((described[0][-2]["type"], described[0][-2]["image_url"]["url"]), ("image_url", placed(answered[0], "tasse.png")))
         self.assertIn("Beschreibe das Bild tasse.png, das direkt vor dieser Notiz steht, und nur dieses", described[0][-1]["text"])
-        answered = [parts for parts in seen if "Beschreibe das Bild" not in text_of(parts)]
-        self.assertIn("[Sprecher Chris] Was ist auf dem Bild?", text_of(answered[0]))
-        self.assertTrue(text_of(described[0]).startswith(text_of(answered[0])))  # same prefix: only a short branch is evaluated
         # The small text file is simply part of the chat.
         self.assertIn("Einkauf: Milch und Brot", text_of(answered[0]))
         stored = [m for m in r.messages() if m["id"] == asked["id"]][0]["attachments"][0]
@@ -3357,16 +3294,6 @@ class RoomContract(unittest.TestCase):
         r.api("POST", "/api/message", {"text": "der Fuchs läuft weiter", "mode": "video"})
         time.sleep(0.5)
         self.assertEqual(len(r.lena.chats()), before)
-        # A bot that thinks before every answer answers first and describes afterwards
-        # (describing would cost it a whole thinking pass per image up front).
-        self.assertEqual(r.api("PUT", "/api/bot/lena", {"thinking": True})[0], 200)
-        photo = r.api("POST", "/api/upload?name=blume.png", raw=picture(220, 30, 90))[1]   # a picture nobody has described yet
-        mark = len(r.lena.chats())
-        r.say("und das hier?", attachments=[photo["file"]])
-        r.idle()
-        order = ["describe" if "Beschreibe das Bild blume.png" in text_of(c["messages"][-1]["content"]) else "answer"
-                 for c in r.lena.chats()[mark:]]
-        self.assertEqual(order[:2], ["answer", "describe"], order)
 
     def test_a_picture_is_seen_where_it_is_said_and_never_mixed_up(self):
         # What went wrong live: a new picture came in a bundle with other
@@ -3645,12 +3572,6 @@ class RoomContract(unittest.TestCase):
         # The dictation is over; one that the service does not know is refused, not invented.
         self.assertEqual(r.api("POST", "/api/stt/live?sid=%s&seq=7" % sid, raw=b"\0\0")[0], 410)
         self.assertEqual(r.api("POST", "/api/stt/live?sid=x&seq=0", raw=b"\0\0")[0], 400)
-        if shutil.which("ffmpeg"):  # a finished recording in a container format
-            wav = b"RIFF" + (36 + len(audio)).to_bytes(4, "little") + b"WAVEfmt " + (16).to_bytes(4, "little") + (1).to_bytes(2, "little") + \
-                (1).to_bytes(2, "little") + (16000).to_bytes(4, "little") + (32000).to_bytes(4, "little") + (2).to_bytes(2, "little") + \
-                (16).to_bytes(2, "little") + b"data" + len(audio).to_bytes(4, "little") + audio
-            code, out = r.api("POST", "/api/stt", raw=wav)
-            self.assertEqual((code, out.get("text")), (200, "w1 w2 w3. w4 w5"), out)
 
     def test_pending_browser_goal_and_correction_survive_room_restart(self):
         r = Room()
@@ -3924,45 +3845,6 @@ class RoomContract(unittest.TestCase):
         self.assertIn("https://example.org/item/65", json.dumps(captured[2]["messages"]))
         self.assertEqual(goal["evidence_pages"][-1]["links"][0]["url"], "https://example.org/item/65")
         self.assertEqual(len(captured), 3)
-
-    def test_opt_in_mmproj_browser_look_and_scroll_reach_model_as_images(self):
-        browser = FakeBrowser()
-        browser.url = "https://example.org/status"
-        browser.title = "Status"
-        browser.text = "Der Seitenstatus ist erfolgreich bestätigt."
-        r = Room(MAG_ROOM_BROWSER_ADDR="127.0.0.1:%d" % browser.port,
-                 MAG_ROOM_VISION="lena", MAG_ROOM_GOAL_EYES="1")
-        self.addCleanup(r.close)
-        self.addCleanup(browser.close)
-        captured = []
-
-        def reply(body):
-            captured.append(body)
-            if len(captured) == 1:
-                return {"tool_calls": [{"name": "goal_requirements", "arguments": {
-                    "requirements": [{"id": "status", "need": "Seitenstatus nachweisen"}]}}]}
-            if len(captured) == 2:
-                return {"tool_calls": [{"name": "browser_look", "arguments": {}}]}
-            if len(captured) == 3:
-                return {"tool_calls": [{"name": "browser_scroll", "arguments": {"dy": 300}}]}
-            return {"tool_calls": [{"name": "goal_finish", "arguments": {
-                "summary": "Die Statusseite wurde überprüft.",
-                "proofs": [{"id": "status", "url": browser.url,
-                            "quote": "Seitenstatus ist erfolgreich bestätigt"}]}}]}
-
-        r.lena.reply = reply
-        r.say("Öffne https://example.org/status und prüfe den Seitenstatus")
-        r.idle()
-        goal = json.loads((pathlib.Path(r.env["MAG_ROOM_STATE"]) / "goals" / "lena.json").read_text())
-        self.assertEqual(goal["state"], "done")
-        self.assertEqual(len(captured), 4)
-        def has_image(request):
-            return any(isinstance(m.get("content"), list) and
-                       any(part.get("type") == "image_url" for part in m["content"])
-                       for m in request["messages"])
-        self.assertFalse(has_image(captured[1]))
-        self.assertTrue(has_image(captured[2]))  # browser_look screenshot
-        self.assertTrue(has_image(captured[3]))  # scroll screenshot
 
     def test_prefix_rewarms_before_first_goal_after_deploy_prompt_change(self):
         """Room-only deploy with a live llama-server may change tool schemas.
@@ -4270,28 +4152,6 @@ class RoomContract(unittest.TestCase):
         self.assertGreaterEqual(len(page["links"]), 20)
         self.assertIn("Sehr langer Seitentext", page["text"])
 
-    def test_browser_goal_step_screenshot_opt_in_still_captures_jpeg(self):
-        browser = FakeBrowser()
-        browser.url = "https://example.org/article"
-        browser.text = "Dokument ist sichtbar."
-        r = Room(MAG_ROOM_BROWSER_ADDR="127.0.0.1:%d" % browser.port,
-                 MAG_ROOM_BROWSER_STEP_SHOTS="1")
-        self.addCleanup(r.close)
-        self.addCleanup(browser.close)
-
-        def reply(body):
-            if len(r.lena.chats()) == 1:
-                return {"tool_calls": [{"name": "browser_look", "arguments": {}}]}
-            return "Ich benötige noch einen Beleg."
-
-        r.lena.reply = reply
-        r.say("Prüfe https://example.org/article")
-        r.idle()
-        self.assertGreaterEqual(browser.screenshot_requests, 1)
-        parts = [p for m in r.messages() if m.get("from") == "lena"
-                 for p in m.get("parts") or [] if p["k"] == "step"]
-        self.assertTrue(parts and parts[0].get("shot"))
-
     def test_browser_script_error_keeps_description_before_metadata_limit(self):
         browser = FakeBrowser()
         browser.url = "https://example.org/items"
@@ -4332,8 +4192,7 @@ class RoomContract(unittest.TestCase):
         browser.text = "Bestätigter Inhalt ist sichtbar."
         browser.elements = [{"n": 1, "kind": "search", "label": "Suchen", "x": 110, "y": 40}]
         browser.type_failures = 1
-        r = Room(MAG_ROOM_BROWSER_ADDR="127.0.0.1:%d" % browser.port,
-                 MAG_ROOM_GOAL_EYES="0")
+        r = Room(MAG_ROOM_BROWSER_ADDR="127.0.0.1:%d" % browser.port)
         self.addCleanup(r.close)
         self.addCleanup(browser.close)
         requests = []

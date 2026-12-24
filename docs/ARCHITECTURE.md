@@ -920,9 +920,10 @@ split changes no value: each token and each head is computed as on one card
 (checked on a whole step: 222 shared operations, 28 billion values, none
 different). Measured through Idol's line with the words and seed of earlier
 jobs (2026-12-24): a 5 s clip takes 250 s instead of 529 s (sampling 206 s
-instead of 478 s) with the hottest card at 66 °C instead of 86-90 °C; a 10 s
-clip takes 722 s instead of 1656 s (sampling 609 s instead of 1551 s) and
-reaches the first clock limit at 82 °C, no hold. A card
+instead of 478 s) with the hottest card at 66 °C, where the one card
+reached the first clock limit at 82 °C; a 10 s clip takes 722 s instead of
+1656 s (sampling 609 s instead of 1551 s) and reaches that limit as before,
+no hold. A card
 that is missing is left out and the rest makes the clip; without
 `GGML_CUDA_MGPU` everything is on one card as before.
 `mag-h3d` is stable-diffusion.cpp's server from the same

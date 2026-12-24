@@ -21,8 +21,8 @@ hand, a minor version for new features, a patch for fixes.
     value by value: none different). The shares tune themselves to what each
     card gets done.
   - Each card stays at 72 W and works about two thirds of the time: a 5 s
-    clip leaves the hottest card at 66 °C instead of 86-90 °C; a 10 s clip
-    reaches the first clock limit (82 °C) and no hold.
+    clip leaves the hottest card at 66 °C, where the one card reached the
+    first clock limit (82 °C); a 10 s clip still reaches it, no hold.
   - `mag-h3d` runs on CPUs 28-41 with 14 threads (was 28-55 with 28): its
     work is on the cards, and 42-55 are the hyperthreads next to the model.
   - The worker's "how busy is the card" is the busiest of the MI50s.

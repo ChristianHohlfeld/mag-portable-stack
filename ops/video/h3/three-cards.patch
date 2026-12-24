@@ -1,0 +1,217 @@
+diff --git a/src/core/cuda/sage_gfx906.cu b/src/core/cuda/sage_gfx906.cu
+index 6c5a1c9..5094a78 100644
+--- a/src/core/cuda/sage_gfx906.cu
++++ b/src/core/cuda/sage_gfx906.cu
+@@ -9,15 +9,37 @@
+ #include <climits>
+ #include <cstring>
+ #include "core/ggml_extensions.h"
++#include "ggml-cuda.h"
+ #include "runtime.h"
+ #include "sage_gfx906_kernels.h"
+ 
+ namespace SD_CUDA_NAMESPACE {
+     namespace sd_sage906 {
+         using namespace ::sd_sage906;
++        constexpr int MAX_CARDS = 8;
++
++        // The heads of each card when GGML_CUDA_MGPU gives this device helpers: the device
++        // itself takes the first ones. One part unless q and k have the same heads in one batch.
++        struct Heads {
++            int64_t parts[MAX_CARDS];
++            int count;
++            uint64_t kind;
++            Heads(int device, const ggml_tensor* dst) {
++                const ggml_tensor* qt = dst->src[0];
++                const ggml_tensor* kt = dst->src[1];
++                parts[0] = qt->ne[2];
++                count    = 1;
++                kind     = 0x5a6e0000u + uint64_t(qt->ne[1]) * 4099u + uint64_t(kt->ne[1]);
++                if (device >= 0 && qt->ne[3] == 1 && qt->ne[2] == kt->ne[2])
++                    count = ggml_cuda_mgpu_split(device, kind, qt->ne[1], qt->ne[2], parts, MAX_CARDS);
++                if (count > 1 && parts[0] == 0)   // the kernel on this device needs a head of its own
++                    count = 1, parts[0] = qt->ne[2];
++            }
++        };
++
+         struct Workspace {
+-            size_t q, k, q_scale, k_scale, k_mean, size;
+-            explicit Workspace(const ggml_tensor* dst) {
++            size_t q, k, q_scale, k_scale, k_mean, others, size;
++            Workspace(const ggml_tensor* dst, const Heads& heads) {
+                 const ggml_tensor* qt = dst->src[0];
+                 const ggml_tensor* kt = dst->src[1];
+                 const int64_t lq = GGML_PAD(qt->ne[1], BQ), lk = GGML_PAD(kt->ne[1], BK);
+@@ -27,6 +49,8 @@ namespace SD_CUDA_NAMESPACE {
+                 q_scale = reserve(lq * qt->ne[2] * qt->ne[3] * sizeof(float));   // one per row
+                 k_scale = reserve(lk / BK * kt->ne[2] * kt->ne[3] * sizeof(float));
+                 k_mean  = reserve(D * kt->ne[2] * kt->ne[3] * sizeof(float));
++                // for all heads: the shares move between prepare and execute
++                others  = reserve(heads.count > 1 ? size_t(qt->ne[2]) * qt->ne[1] * D * sizeof(float) : 0);
+             }
+             size_t reserve(size_t bytes) {
+                 const size_t offset = size;
+@@ -56,11 +80,56 @@ namespace SD_CUDA_NAMESPACE {
+             return true;
+         }
+ 
+-        static ggml_status prepare(ggml_backend_t, ggml_tensor* const* nodes, int, void**, size_t* workspace, void*) {
+-            *workspace = Workspace(nodes[0]).size;
++        static ggml_status prepare(ggml_backend_t backend, ggml_tensor* const* nodes, int, void**, size_t* workspace, void*) {
++            ggml_ext_gpu_context context;
++            if (!cuda_context(backend, &context))
++                return GGML_STATUS_FAILED;
++            *workspace = Workspace(nodes[0], Heads(context.device, nodes[0])).size;
+             return GGML_STATUS_SUCCESS;
+         }
+ 
++        // What one helper card does: fetch its heads of Q, K (int8) and V, attend, and
++        // put the result into the main device's workspace.
++        struct HelperJob {
++            int index;
++            const int8_t *qi, *ki;
++            const float *qs, *ks;
++            const _Float16* v;
++            float* out;
++            int lq, lk, heads;
++            float scale_log2;
++            int64_t start;
++            double seconds;
++        };
++
++        static void helper_attend(void* user_data) {
++            HelperJob& job = *static_cast<HelperJob*>(user_data);
++            const size_t q_blocks = GGML_PAD(job.lq, BQ) / BQ, k_blocks = GGML_PAD(job.lk, BK) / BK;
++            const size_t sizes[]  = {job.heads * q_blocks * BQ * D, job.heads * k_blocks * BK * D,
++                                     job.heads * q_blocks * BQ * sizeof(float), job.heads * k_blocks * sizeof(float),
++                                     size_t(job.heads) * job.lk * D * sizeof(_Float16), size_t(job.heads) * job.lq * D * sizeof(float)};
++            const void* sources[] = {job.qi, job.ki, job.qs, job.ks, job.v};
++            size_t offsets[6], total = 0;
++            for (int i = 0; i < 6; ++i) {
++                offsets[i] = total;
++                total += GGML_PAD(sizes[i], 256);
++            }
++            auto* base = static_cast<char*>(ggml_cuda_mgpu_scratch(job.index, 0, total));
++            for (int i = 0; i < 5; ++i)
++                ggml_cuda_mgpu_fetch(job.index, base + offsets[i], sources[i], sizes[i]);
++            auto stream = static_cast<CUDAStream>(ggml_cuda_mgpu_stream(job.index));
++            attend<<<dim3(q_blocks, job.heads), 256, 0, stream>>>(reinterpret_cast<const int8_t*>(base + offsets[0]),
++                                                                  reinterpret_cast<const int8_t*>(base + offsets[1]),
++                                                                  reinterpret_cast<const _Float16*>(base + offsets[4]),
++                                                                  reinterpret_cast<const float*>(base + offsets[2]),
++                                                                  reinterpret_cast<const float*>(base + offsets[3]),
++                                                                  reinterpret_cast<float*>(base + offsets[5]), job.lq, job.lk,
++                                                                  job.heads, 1, 1, job.scale_log2, job.heads);
++            GGML_ASSERT(hipStreamSynchronize(stream) == hipSuccess);
++            ggml_cuda_mgpu_send(job.index, job.out, base + offsets[5], sizes[5]);
++            job.seconds = (ggml_time_us() - job.start) * 1e-6;
++        }
++
+         static void destroy(void*, void*) {}
+ 
+         static ggml_status execute(const ggml_ext_execution_context* e, ggml_tensor* const* nodes, int, void*, void*) {
+@@ -75,7 +144,8 @@ namespace SD_CUDA_NAMESPACE {
+             const ggml_tensor* k = dst->src[1];
+             const ggml_tensor* v = dst->src[2];
+             const int lq = int(q->ne[1]), lk = int(k->ne[1]), hq = int(q->ne[2]), hk = int(k->ne[2]), batch = int(q->ne[3]);
+-            const Workspace work(dst);
++            const Heads heads(context.device, dst);
++            const Workspace work(dst, heads);
+             auto* data   = static_cast<char*>(ggml_backend_buffer_get_base(e->workspace));
+             auto stream  = static_cast<CUDAStream>(context.stream);
+             auto* qi     = reinterpret_cast<int8_t*>(data + work.q);
+@@ -87,9 +157,49 @@ namespace SD_CUDA_NAMESPACE {
+             key_mean<<<dim3(hk * batch), D, 0, stream>>>(static_cast<const float*>(k->data), km, lk);
+             quantize_rows<<<dim3(q_blocks, hq * batch), 256, 0, stream>>>(static_cast<const float*>(q->data), qi, qs, lq);
+             quantize<<<dim3(k_blocks, hk * batch), 256, 0, stream>>>(static_cast<const float*>(k->data), km, ki, ks, lk);
+-            attend<<<dim3(q_blocks, hq * batch), 256, 0, stream>>>(qi, ki, static_cast<const _Float16*>(v->data), qs, ks,
+-                                                                   static_cast<float*>(dst->data), lq, lk, hq, hq / hk, batch,
+-                                                                   params.scale * 1.4426950408889634f);
++            const float scale_log2 = params.scale * 1.4426950408889634f;
++            if (heads.count == 1) {
++                attend<<<dim3(q_blocks, hq * batch), 256, 0, stream>>>(qi, ki, static_cast<const _Float16*>(v->data), qs, ks,
++                                                                       static_cast<float*>(dst->data), lq, lk, hq, hq / hk, batch,
++                                                                       scale_log2, hq);
++                return cuda_last_error() == cuda_success ? GGML_STATUS_SUCCESS : GGML_STATUS_FAILED;
++            }
++            // The other cards read Q and K as int8 from this one, so they have to be complete.
++            if (hipStreamSynchronize(stream) != hipSuccess)
++                return GGML_STATUS_FAILED;
++            HelperJob jobs[MAX_CARDS];
++            double seconds[MAX_CARDS];
++            const int64_t start = ggml_time_us();
++            auto* others = reinterpret_cast<float*>(data + work.others);
++            int head     = int(heads.parts[0]);
++            for (int p = 1; p < heads.count; ++p) {
++                const int n = int(heads.parts[p]);
++                jobs[p]     = {p, qi + size_t(head) * q_blocks * BQ * D, ki + size_t(head) * k_blocks * BK * D,
++                               qs + size_t(head) * q_blocks * BQ, ks + size_t(head) * k_blocks,
++                               static_cast<const _Float16*>(v->data) + size_t(head) * lk * D,
++                               others + size_t(head - heads.parts[0]) * lq * D, lq, lk, n, scale_log2, start, 0.0};
++                if (n > 0)
++                    ggml_cuda_mgpu_run(p, helper_attend, &jobs[p]);
++                head += n;
++            }
++            attend<<<dim3(q_blocks, int(heads.parts[0])), 256, 0, stream>>>(qi, ki, static_cast<const _Float16*>(v->data), qs, ks,
++                                                                            static_cast<float*>(dst->data), lq, lk,
++                                                                            int(heads.parts[0]), 1, 1, scale_log2, hq);
++            if (hipStreamSynchronize(stream) != hipSuccess)
++                return GGML_STATUS_FAILED;
++            seconds[0] = (ggml_time_us() - start) * 1e-6;
++            ggml_cuda_mgpu_wait();
++            for (int p = 1; p < heads.count; ++p)
++                seconds[p] = jobs[p].seconds;
++            ggml_cuda_mgpu_learn(heads.kind, heads.parts, seconds);
++            head = int(heads.parts[0]);
++            for (int p = 1; p < heads.count; ++p) {
++                const int n = int(heads.parts[p]);
++                if (n > 0)
++                    place_heads<<<dim3((size_t(lq) * n * D + 255) / 256), 256, 0, stream>>>(jobs[p].out, static_cast<float*>(dst->data),
++                                                                                            lq, n, hq, head);
++                head += n;
++            }
+             return cuda_last_error() == cuda_success ? GGML_STATUS_SUCCESS : GGML_STATUS_FAILED;
+         }
+     }
+diff --git a/src/core/cuda/sage_gfx906_kernels.h b/src/core/cuda/sage_gfx906_kernels.h
+index c58a541..6a24cb1 100644
+--- a/src/core/cuda/sage_gfx906_kernels.h
++++ b/src/core/cuda/sage_gfx906_kernels.h
+@@ -76,7 +76,8 @@ namespace sd_sage906 {
+     // columns tx*4..tx*4+3, in O the channels tx*8..tx*8+7.
+     static __global__ void __launch_bounds__(256) attend(const int8_t* qi, const int8_t* ki, const _Float16* v,
+                                                          const float* qs, const float* ks, float* out,
+-                                                         int lq, int lk, int hq, int group, int batch, float scale_log2) {
++                                                         int lq, int lk, int hq, int group, int batch, float scale_log2,
++                                                         int out_heads) {
+         // Q and K word-major ([word][row]): a thread reads its 4 rows or keys as one
+         // 128-bit load, and the 16 lanes of a row group hit different banks.
+         __shared__ __attribute__((aligned(16))) int q_tile[WORDS * BQ];           // 8 KB
+@@ -187,16 +188,25 @@ namespace sd_sage906 {
+             }
+         }
+ 
+-        // Out: F32 [D, heads, tokens, batch]
++        // Out: F32 [D, out_heads, tokens, batch]; out_heads > hq when other cards fill in the further heads
+ #pragma unroll
+         for (int r = 0; r < 4; ++r) {
+             const int row = qb * BQ + ty * 4 + r;
+             if (row >= lq) continue;
+             const float inv = l[r] > 0.f ? 1.f / l[r] : 0.f;
+-            float* dst = out + ((size_t(b) * lq + row) * hq + head) * D + tx * 8;
++            float* dst = out + ((size_t(b) * lq + row) * out_heads + head) * D + tx * 8;
+ #pragma unroll
+             for (int c = 0; c < 8; ++c) dst[c] = o[r][c] * inv;
+         }
+     }
+ 
++    // Heads another card computed ([D, heads, tokens]) into their place in the
++    // output ([D, out_heads, tokens], from head0 on): 256 threads per block.
++    static __global__ void place_heads(const float* src, float* out, int lq, int heads, int out_heads, int head0) {
++        const size_t i = size_t(blockIdx.x) * 256 + threadIdx.x;
++        if (i >= size_t(lq) * heads * D) return;
++        const size_t row = i / (size_t(heads) * D), rest = i % (size_t(heads) * D);
++        out[(row * out_heads + head0) * D + rest] = src[i];
++    }
++
+ }

@@ -1,0 +1,740 @@
+diff --git a/include/ggml-cuda.h b/include/ggml-cuda.h
+index e149471c..fcc01727 100644
+--- a/include/ggml-cuda.h
++++ b/include/ggml-cuda.h
+@@ -49,6 +49,22 @@ GGML_BACKEND_API void ggml_backend_cuda_unregister_host_buffer(void * buffer);
+ 
+ GGML_BACKEND_API ggml_backend_reg_t ggml_backend_cuda_reg(void);
+ 
++// MAG stack: several cards for one op, GGML_CUDA_MGPU=main,helper,... (mag-mgpu.cuh).
++// Cuts n into the share of `device` (parts[0]) and of each of its helpers; returns the
++// number of parts, 1 when the device has no helpers or n_tokens is too few to share.
++// `kind` names the op: its shares follow the seconds each part took, as told by learn.
++GGML_BACKEND_API int    ggml_cuda_mgpu_split(int device, uint64_t kind, int64_t n_tokens, int64_t n, int64_t * parts, int max_parts);
++GGML_BACKEND_API void   ggml_cuda_mgpu_learn(uint64_t kind, const int64_t * parts, const double * seconds);
++// Runs fn on the thread of helper `index` (as in parts[]), its device current.
++GGML_BACKEND_API void   ggml_cuda_mgpu_run(int index, void (*fn)(void * user_data), void * user_data);
++GGML_BACKEND_API void   ggml_cuda_mgpu_wait(void);
++// For fn: memory on the helper that lives until the weights go, its stream, and
++// copies from the main device to the helper (fetch) and back (send).
++GGML_BACKEND_API void * ggml_cuda_mgpu_scratch(int index, int slot, size_t bytes);
++GGML_BACKEND_API void * ggml_cuda_mgpu_stream(int index);
++GGML_BACKEND_API void   ggml_cuda_mgpu_fetch(int index, void * dst, const void * src, size_t bytes);
++GGML_BACKEND_API void   ggml_cuda_mgpu_send(int index, void * dst, const void * src, size_t bytes);
++
+ #ifdef  __cplusplus
+ }
+ #endif
+diff --git a/src/ggml-cuda/ggml-cuda.cu b/src/ggml-cuda/ggml-cuda.cu
+index 24ebc5ed..a606b8e3 100644
+--- a/src/ggml-cuda/ggml-cuda.cu
++++ b/src/ggml-cuda/ggml-cuda.cu
+@@ -98,6 +98,7 @@ static_assert(sizeof(half) == sizeof(ggml_fp16_t), "wrong fp16 size");
+ #define GGML_LOG_WARN_ONCE(str) \
+     { static std::once_flag warn_flag; std::call_once(warn_flag, []() { GGML_LOG_WARN(str); }); }
+ 
++static void ggml_cuda_mgpu_invalidate(const void * ptr, size_t size);
+ [[noreturn]]
+ void ggml_cuda_error(const char * stmt, const char * func, const char * file, int line, const char * msg) {
+     int id = -1; // in case cudaGetDevice fails
+@@ -876,6 +877,7 @@ struct ggml_backend_cuda_buffer_context {
+ 
+ static void ggml_backend_cuda_buffer_free_buffer(ggml_backend_buffer_t buffer) {
+     ggml_backend_cuda_buffer_context * ctx = (ggml_backend_cuda_buffer_context *)buffer->context;
++    ggml_cuda_mgpu_invalidate(ctx->dev_ptr, buffer->size);
+     delete ctx;
+ }
+ 
+@@ -913,6 +915,7 @@ static enum ggml_status ggml_backend_cuda_buffer_init_tensor(ggml_backend_buffer
+ static void ggml_backend_cuda_buffer_memset_tensor(ggml_backend_buffer_t buffer, ggml_tensor * tensor, uint8_t value, size_t offset, size_t size) {
+     ggml_backend_cuda_buffer_context * ctx = (ggml_backend_cuda_buffer_context *) buffer->context;
+ 
++    ggml_cuda_mgpu_invalidate((char *) tensor->data + offset, size);
+     ggml_cuda_set_device(ctx->device);
+     CUDA_CHECK(cudaMemsetAsync((char *) tensor->data + offset, value, size, cudaStreamPerThread));
+     CUDA_CHECK(cudaStreamSynchronize(cudaStreamPerThread));
+@@ -921,6 +924,7 @@ static void ggml_backend_cuda_buffer_memset_tensor(ggml_backend_buffer_t buffer,
+ static void ggml_backend_cuda_buffer_set_tensor(ggml_backend_buffer_t buffer, ggml_tensor * tensor, const void * data, size_t offset, size_t size) {
+     ggml_backend_cuda_buffer_context * ctx = (ggml_backend_cuda_buffer_context *) buffer->context;
+ 
++    ggml_cuda_mgpu_invalidate((char *) tensor->data + offset, size);
+     ggml_cuda_set_device(ctx->device);
+     CUDA_CHECK(cudaMemcpyAsync((char *) tensor->data + offset, data, size, cudaMemcpyHostToDevice, cudaStreamPerThread));
+     CUDA_CHECK(cudaStreamSynchronize(cudaStreamPerThread));
+@@ -938,6 +942,7 @@ static void ggml_backend_cuda_buffer_set_tensor_2d(ggml_backend_buffer_t buffer,
+         size_t offset, size_t size, size_t n_copies, size_t stride_tensor, size_t stride_data) {
+     ggml_backend_cuda_buffer_context * ctx = (ggml_backend_cuda_buffer_context *) buffer->context;
+ 
++    ggml_cuda_mgpu_invalidate((char *) tensor->data + offset, n_copies == 0 ? 0 : (n_copies - 1) * stride_tensor + size);
+     ggml_cuda_set_device(ctx->device);
+     CUDA_CHECK(cudaMemcpy2DAsync(
+         (char *) tensor->data + offset, stride_tensor, data, stride_data, size, n_copies, cudaMemcpyHostToDevice, cudaStreamPerThread));
+@@ -956,6 +961,7 @@ static void ggml_backend_cuda_buffer_get_tensor_2d(ggml_backend_buffer_t buffer,
+ 
+ static bool ggml_backend_cuda_buffer_cpy_tensor(ggml_backend_buffer_t buffer, const ggml_tensor * src, ggml_tensor * dst) {
+     if (ggml_backend_buffer_is_cuda(src->buffer)) {
++        ggml_cuda_mgpu_invalidate(dst->data, ggml_nbytes(dst));
+         ggml_backend_cuda_buffer_context * src_ctx = (ggml_backend_cuda_buffer_context *)src->buffer->context;
+         ggml_backend_cuda_buffer_context * dst_ctx = (ggml_backend_cuda_buffer_context *)dst->buffer->context;
+         // compare the backing physical devices: distinct virtual devices may share one physical GPU,
+@@ -982,6 +988,7 @@ static bool ggml_backend_cuda_buffer_cpy_tensor(ggml_backend_buffer_t buffer, co
+ static void ggml_backend_cuda_buffer_clear(ggml_backend_buffer_t buffer, uint8_t value) {
+     ggml_backend_cuda_buffer_context * ctx = (ggml_backend_cuda_buffer_context *)buffer->context;
+ 
++    ggml_cuda_mgpu_invalidate(ctx->dev_ptr, buffer->size);
+     ggml_cuda_set_device(ctx->device);
+     CUDA_CHECK(cudaMemsetAsync(ctx->dev_ptr, value, buffer->size, cudaStreamPerThread));
+     CUDA_CHECK(cudaStreamSynchronize(cudaStreamPerThread));
+@@ -2961,6 +2968,7 @@ static bool ggml_backend_cuda_cpy_tensor_async(ggml_backend_t backend_src, ggml_
+         return false;
+     }
+ 
++    ggml_cuda_mgpu_invalidate(dst->data, ggml_nbytes(dst));
+     if (backend_src != backend_dst) {
+         // copy on src stream
+         // compare the backing physical devices: distinct virtual devices may share one physical GPU,
+@@ -3992,6 +4000,8 @@ static bool ggml_cuda_can_fuse(const struct ggml_cgraph *                cgraph,
+ 
+ 
+ // try and fuse nodes and return the number of nodes to skip
++#include "mag-mgpu.cuh"
++
+ static int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph, int i) {
+ 
+     if (ggml_cuda_fusion_disabled()) {
+@@ -4925,6 +4935,10 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
+                     continue;
+                 }
+ 
++                if (const int n_shared = ggml_cuda_mgpu_try_chain(cuda_ctx, cgraph, i); n_shared != 0) {
++                    i += n_shared - 1;
++                    continue;
++                }
+                 int nodes_to_skip = ggml_cuda_try_fuse(cuda_ctx, cgraph, i);
+ 
+                 if (nodes_to_skip != 0) {
+@@ -5042,7 +5056,8 @@ static enum ggml_status ggml_backend_cuda_graph_compute(ggml_backend_t backend,
+     ggml_cuda_graph_set_enabled(cuda_ctx, graph_key);
+ 
+     ggml_cuda_graph * graph = cuda_ctx->cuda_graph(graph_key);
+-    if (graph->is_enabled()) {
++    // sharing ops with other cards waits for them, which a capturing stream cannot do
++    if (graph->is_enabled() && ggml_cuda_mgpu_for(cuda_ctx->device) == nullptr) {
+         const bool graph_compatible = ggml_cuda_graph_check_compability(cgraph);
+         if (graph_compatible) {
+             const bool properties_changed = ggml_cuda_graph_update_required(cuda_ctx, cgraph);
+diff --git a/src/ggml-cuda/mag-mgpu.cuh b/src/ggml-cuda/mag-mgpu.cuh
+new file mode 100644
+index 00000000..daf47680
+--- /dev/null
++++ b/src/ggml-cuda/mag-mgpu.cuh
+@@ -0,0 +1,609 @@
++// Several cards for one op (MAG stack). Included by ggml-cuda.cu.
++//
++// GGML_CUDA_MGPU=0,1,2 names a main device and its helpers. The graph stays on
++// the main device; the big token-wise ops (runs of MUL_MAT with a weight, SCALE
++// and GLU) are cut along the tokens, and each helper computes its share with
++// the same code on its own copy of the weights. Application kernels cut their
++// own work through the ggml_cuda_mgpu_* calls in ggml-cuda.h.
++//
++// GGML_CUDA_MGPU_SHARES=0.3,0.35,0.35 sets the shares to start from (default:
++// main 0.3, the rest evenly); every kind of op then moves its own shares to
++// where all cards finish together. GGML_CUDA_MGPU_MIN_TOKENS is the smallest
++// run worth cutting.
++
++#include <condition_variable>
++#include <functional>
++#include <map>
++#include <thread>
++
++struct ggml_cuda_mgpu_helper {
++    int device = -1;
++    std::unique_ptr<ggml_backend_cuda_context> ctx;
++    std::mutex mutex;
++    std::condition_variable cv;
++    std::function<void()> job;
++    bool busy = false;
++    std::map<const char *, std::pair<void *, size_t>> replicas; // main address -> copy on this card
++    std::vector<std::pair<void *, size_t>> scratch;
++
++    // for copies between this card and the main one
++    int main_device = -1;
++    char * staging = nullptr;
++    size_t staging_size = 0;
++    cudaStream_t copy_stream_here = nullptr;
++    cudaStream_t copy_stream_main = nullptr;
++    std::vector<cudaEvent_t> copy_events_here;
++    std::vector<cudaEvent_t> copy_events_main;
++
++    void loop() {
++        ggml_cuda_set_device(device);
++        std::unique_lock<std::mutex> lock(mutex);
++        for (;;) {
++            cv.wait(lock, [&] { return busy; });
++            lock.unlock();
++            job();
++            lock.lock();
++            busy = false;
++            cv.notify_all();
++        }
++    }
++
++    void run(std::function<void()> fn) {
++        std::unique_lock<std::mutex> lock(mutex);
++        cv.wait(lock, [&] { return !busy; });
++        job  = std::move(fn);
++        busy = true;
++        cv.notify_all();
++    }
++
++    void wait() {
++        std::unique_lock<std::mutex> lock(mutex);
++        cv.wait(lock, [&] { return !busy; });
++    }
++
++    // A copy between two cards goes through the host. Reading into pinned memory on a stream
++    // of the one card while a stream of the other already writes the chunks that have
++    // arrived is nearly twice as fast as cudaMemcpy (9.7 instead of 5.5 GB/s on the MI50).
++    void transfer(void * dst, const void * src, size_t bytes, bool to_main) {
++        static const size_t chunk = 16u << 20;
++        if (bytes == 0) {
++            return;
++        }
++        const int src_device = to_main ? device : main_device;
++        const int dst_device = to_main ? main_device : device;
++        cudaStream_t & src_stream = to_main ? copy_stream_here : copy_stream_main;
++        cudaStream_t & dst_stream = to_main ? copy_stream_main : copy_stream_here;
++        std::vector<cudaEvent_t> & events = to_main ? copy_events_here : copy_events_main;
++        if (staging_size < bytes) {
++            if (staging != nullptr) {
++                CUDA_CHECK(cudaFreeHost(staging));
++            }
++            CUDA_CHECK(cudaMallocHost((void **) &staging, bytes));
++            staging_size = bytes;
++        }
++        const size_t n_chunks = (bytes + chunk - 1) / chunk;
++        ggml_cuda_set_device(src_device);
++        if (src_stream == nullptr) {
++            CUDA_CHECK(cudaStreamCreateWithFlags(&src_stream, cudaStreamNonBlocking));
++        }
++        while (events.size() < n_chunks) {
++            events.push_back(nullptr);
++            CUDA_CHECK(cudaEventCreateWithFlags(&events.back(), cudaEventDisableTiming));
++        }
++        for (size_t c = 0; c < n_chunks; ++c) {
++            const size_t offset = c * chunk;
++            CUDA_CHECK(cudaMemcpyAsync(staging + offset, (const char *) src + offset, std::min(chunk, bytes - offset), cudaMemcpyDeviceToHost, src_stream));
++            CUDA_CHECK(cudaEventRecord(events[c], src_stream));
++        }
++        for (size_t c = 0; c < n_chunks; ++c) {
++            const size_t offset = c * chunk;
++            ggml_cuda_set_device(src_device);
++            CUDA_CHECK(cudaEventSynchronize(events[c]));
++            ggml_cuda_set_device(dst_device);
++            if (dst_stream == nullptr) {
++                CUDA_CHECK(cudaStreamCreateWithFlags(&dst_stream, cudaStreamNonBlocking));
++            }
++            CUDA_CHECK(cudaMemcpyAsync((char *) dst + offset, staging + offset, std::min(chunk, bytes - offset), cudaMemcpyHostToDevice, dst_stream));
++        }
++        CUDA_CHECK(cudaStreamSynchronize(dst_stream));
++        ggml_cuda_set_device(device);
++    }
++
++    // Memory that lives until the weights go. Only on the helper's thread.
++    void * scratch_get(int slot, size_t bytes) {
++        if ((int) scratch.size() <= slot) {
++            scratch.resize(slot + 1, { nullptr, 0 });
++        }
++        auto & entry = scratch[slot];
++        if (entry.second < bytes) {
++            if (entry.first != nullptr) {
++                CUDA_CHECK(cudaFree(entry.first));
++            }
++            CUDA_CHECK(cudaMalloc(&entry.first, bytes));
++            entry.second = bytes;
++        }
++        return entry.first;
++    }
++};
++
++struct ggml_cuda_mgpu_state {
++    int main_device = -1;
++    std::vector<ggml_cuda_mgpu_helper *> helpers;
++    std::vector<double> shares; // [0] is the main device
++    std::map<uint64_t, std::vector<double>> learned; // per kind of op, only on the graph's thread
++    int64_t min_tokens = 2048;
++    std::mutex mutex;           // the replica maps
++    std::atomic<size_t> n_replicas{ 0 };
++
++    // Cuts n into one part per device; the main device takes what is left.
++    std::vector<int64_t> split(uint64_t kind, int64_t n) {
++        const std::vector<double> & now = learned.emplace(kind, shares).first->second;
++        std::vector<int64_t> parts(now.size(), 0);
++        int64_t rest = n;
++        for (size_t p = 1; p < now.size(); ++p) {
++            parts[p] = (int64_t) ((double) n * now[p] + 0.5);
++            rest -= parts[p];
++        }
++        parts[0] = rest;
++        return parts;
++    }
++
++    // A helper pays for its copies and a card may be slowed down by its heat or by other
++    // work, so the shares follow what each card got done per second.
++    void learn(uint64_t kind, const int64_t * parts, const double * seconds) {
++        std::vector<double> & now = learned.emplace(kind, shares).first->second;
++        std::vector<double> rate(now.size());
++        double sum = 0.0;
++        for (size_t p = 0; p < now.size(); ++p) {
++            if (parts[p] <= 0 || seconds[p] <= 0.0) {
++                return;
++            }
++            rate[p] = (double) parts[p] / seconds[p];
++            sum += rate[p];
++        }
++        double total = 0.0;
++        for (size_t p = 0; p < now.size(); ++p) {
++            now[p] = std::max(0.05, 0.7 * now[p] + 0.3 * rate[p] / sum);
++            total += now[p];
++        }
++        for (double & share : now) {
++            share /= total;
++        }
++    }
++};
++
++static std::atomic<ggml_cuda_mgpu_state *> ggml_cuda_mgpu_active{ nullptr };
++
++static std::vector<double> ggml_cuda_mgpu_parse(const char * text) {
++    std::vector<double> values;
++    for (const char * p = text; p != nullptr && *p != '\0';) {
++        char * end = nullptr;
++        const double value = strtod(p, &end);
++        if (end == p) {
++            return {};
++        }
++        values.push_back(value);
++        p = *end == ',' ? end + 1 : end;
++        if (*end != ',' && *end != '\0') {
++            return {};
++        }
++    }
++    return values;
++}
++
++static ggml_cuda_mgpu_state * ggml_cuda_mgpu_create() {
++    const char * env = getenv("GGML_CUDA_MGPU");
++    if (env == nullptr || *env == '\0') {
++        return nullptr;
++    }
++    // A card that is not there (its link has failed before) is left out: the rest goes on.
++    std::vector<double> devices;
++    const int n_devices = ggml_cuda_info().device_count;
++    for (double device : ggml_cuda_mgpu_parse(env)) {
++        if (device >= 0 && device < n_devices && device == (int) device && std::find(devices.begin(), devices.end(), device) == devices.end()) {
++            devices.push_back(device);
++        } else {
++            GGML_LOG_WARN("%s: GGML_CUDA_MGPU='%s': leaving out device %g (%d devices)\n", __func__, env, device, n_devices);
++        }
++    }
++    if (devices.size() < 2) {
++        GGML_LOG_WARN("%s: GGML_CUDA_MGPU='%s' leaves one card\n", __func__, env);
++        return nullptr;
++    }
++    auto * state = new ggml_cuda_mgpu_state; // lives as long as the process
++    state->main_device = (int) devices[0];
++    state->shares.assign(devices.size(), (1.0 - 0.3) / double(devices.size() - 1));
++    state->shares[0] = 0.3;
++    if (const char * shares_env = getenv("GGML_CUDA_MGPU_SHARES")) {
++        const std::vector<double> shares = ggml_cuda_mgpu_parse(shares_env);
++        double sum = 0.0;
++        for (double share : shares) {
++            sum += share > 0.0 ? share : 1e9;
++        }
++        if (shares.size() == devices.size() && sum > 0.0 && sum < 1e9) {
++            for (size_t p = 0; p < shares.size(); ++p) {
++                state->shares[p] = shares[p] / sum;
++            }
++        } else {
++            GGML_LOG_WARN("%s: ignoring GGML_CUDA_MGPU_SHARES='%s'\n", __func__, shares_env);
++        }
++    }
++    if (const char * min_env = getenv("GGML_CUDA_MGPU_MIN_TOKENS")) {
++        state->min_tokens = std::max(64, atoi(min_env));
++    }
++    for (size_t p = 1; p < devices.size(); ++p) {
++        auto * helper = new ggml_cuda_mgpu_helper;
++        helper->device = (int) devices[p];
++        helper->main_device = state->main_device;
++        helper->ctx.reset(new ggml_backend_cuda_context(helper->device));
++        std::thread([helper] { helper->loop(); }).detach();
++        state->helpers.push_back(helper);
++    }
++    GGML_LOG_INFO("%s: device %d shares its big ops with %d more device(s)\n", __func__, state->main_device, (int) state->helpers.size());
++    ggml_cuda_mgpu_active.store(state);
++    return state;
++}
++
++// The state when `device` is the main device of GGML_CUDA_MGPU, else nullptr.
++static ggml_cuda_mgpu_state * ggml_cuda_mgpu_for(int device) {
++    static ggml_cuda_mgpu_state * state = ggml_cuda_mgpu_create();
++    return state != nullptr && state->main_device == device ? state : nullptr;
++}
++
++// The helper's copy of a weight of the main device. Only on the helper's thread.
++static void * ggml_cuda_mgpu_replica(ggml_cuda_mgpu_state & state, ggml_cuda_mgpu_helper & helper, const ggml_tensor * weight) {
++    const char * key  = (const char *) weight->data;
++    const size_t size = ggml_backend_buffer_get_alloc_size(weight->buffer, weight); // with the padding MMQ reads
++    void * stale = nullptr;
++    {
++        std::lock_guard<std::mutex> lock(state.mutex);
++        auto it = helper.replicas.find(key);
++        if (it != helper.replicas.end()) {
++            if (it->second.second == size) {
++                return it->second.first;
++            }
++            stale = it->second.first;
++            helper.replicas.erase(it);
++            state.n_replicas--;
++        }
++    }
++    if (stale != nullptr) {
++        CUDA_CHECK(cudaFree(stale));
++    }
++    void * copy = nullptr;
++    CUDA_CHECK(cudaMalloc(&copy, size));
++    helper.transfer(copy, key, size, false);
++    std::lock_guard<std::mutex> lock(state.mutex);
++    helper.replicas[key] = { copy, size };
++    state.n_replicas++;
++    return copy;
++}
++
++// Memory of the main device is being written or freed: drop the copies of it.
++static void ggml_cuda_mgpu_invalidate(const void * ptr, size_t size) {
++    ggml_cuda_mgpu_state * state = ggml_cuda_mgpu_active.load();
++    if (state == nullptr || state->n_replicas.load() == 0 || ptr == nullptr || size == 0) {
++        return;
++    }
++    const char * first = (const char *) ptr;
++    for (ggml_cuda_mgpu_helper * helper : state->helpers) {
++        std::vector<void *> stale;
++        bool none_left = false;
++        {
++            std::lock_guard<std::mutex> lock(state->mutex);
++            auto it = helper->replicas.lower_bound(first);
++            if (it != helper->replicas.begin()) {
++                auto before = std::prev(it);
++                if (before->first + before->second.second > first) {
++                    it = before;
++                }
++            }
++            while (it != helper->replicas.end() && it->first < first + size) {
++                stale.push_back(it->second.first);
++                it = helper->replicas.erase(it);
++                state->n_replicas--;
++            }
++            none_left = helper->replicas.empty();
++        }
++        if (stale.empty()) {
++            continue;
++        }
++        helper->run([helper, stale, none_left] {
++            for (void * copy : stale) {
++                CUDA_CHECK(cudaFree(copy));
++            }
++            if (none_left) { // the model is gone: give the working memory back too
++                for (auto & entry : helper->scratch) {
++                    if (entry.first != nullptr) {
++                        CUDA_CHECK(cudaFree(entry.first));
++                    }
++                }
++                helper->scratch.clear();
++            }
++        });
++        helper->wait();
++    }
++}
++
++struct ggml_cuda_mgpu_link {
++    ggml_tensor * tensor;
++    int dim;         // the token dimension
++    size_t bytes;    // per token
++    bool exec;       // false: the chain input or a reshape of the link before
++};
++
++// The dimension that counts the tokens of a contiguous F32 tensor: its last one.
++static int ggml_cuda_mgpu_token_dim(const ggml_tensor * t) {
++    if (t == nullptr || t->type != GGML_TYPE_F32 || t->data == nullptr || !ggml_is_contiguous(t)) {
++        return -1;
++    }
++    int dim = GGML_MAX_DIMS - 1;
++    while (dim > 1 && t->ne[dim] == 1) {
++        dim--;
++    }
++    return dim;
++}
++
++static ggml_tensor ggml_cuda_mgpu_slice(const ggml_cuda_mgpu_link & link, int64_t n_tokens, void * data) {
++    ggml_tensor slice = *link.tensor;
++    slice.ne[link.dim] = n_tokens;
++    for (int d = link.dim + 1; d < GGML_MAX_DIMS; ++d) {
++        slice.nb[d] = slice.nb[d - 1] * slice.ne[d - 1];
++    }
++    slice.data      = data;
++    slice.view_src  = nullptr;
++    slice.view_offs = 0;
++    return slice;
++}
++
++// Runs the chain on one device for n_tokens tokens; data[k] is where link k lives there.
++static void ggml_cuda_mgpu_chain_forward(ggml_backend_cuda_context & ctx, const std::vector<ggml_cuda_mgpu_link> & links,
++        int64_t n_tokens, const std::vector<void *> & data, const std::function<void *(const ggml_tensor *)> & weight_data) {
++    std::vector<ggml_tensor> slices(links.size());
++    std::vector<ggml_tensor> weights(links.size());
++    for (size_t k = 0; k < links.size(); ++k) {
++        slices[k] = ggml_cuda_mgpu_slice(links[k], n_tokens, data[k]);
++        if (!links[k].exec) {
++            continue;
++        }
++        ggml_tensor & node = slices[k];
++        if (node.op == GGML_OP_MUL_MAT) {
++            weights[k]      = *node.src[0];
++            weights[k].data = weight_data(node.src[0]);
++            node.src[0]     = &weights[k];
++            node.src[1]     = &slices[k - 1];
++        } else {
++            node.src[0] = &slices[k - 1];
++        }
++        const bool ok = ggml_cuda_compute_forward(ctx, &node);
++        GGML_ASSERT(ok);
++    }
++}
++
++static bool ggml_cuda_mgpu_clash(const ggml_cuda_mgpu_link & a, const ggml_cuda_mgpu_link & b, int64_t n_tokens) {
++    const char * a0 = (const char *) a.tensor->data;
++    const char * b0 = (const char *) b.tensor->data;
++    if (a0 == b0 && a.bytes == b.bytes) {
++        return false; // the same tokens at the same place
++    }
++    return a0 < b0 + b.bytes * n_tokens && b0 < a0 + a.bytes * n_tokens;
++}
++
++// A run of token-wise ops starting at node i, shared between the devices.
++// Returns the number of nodes it computed (0: not such a run).
++static int ggml_cuda_mgpu_try_chain(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph, int i) {
++    ggml_tensor * first = cgraph->nodes[i];
++    if (first->op != GGML_OP_MUL_MAT && first->op != GGML_OP_SCALE) {
++        return 0;
++    }
++    ggml_cuda_mgpu_state * state = ggml_cuda_mgpu_for(cuda_ctx->device);
++    if (state == nullptr || !cuda_ctx->stream_context().concurrent_events.empty()) {
++        return 0;
++    }
++    ggml_tensor * input = first->op == GGML_OP_MUL_MAT ? first->src[1] : first->src[0];
++    const int input_dim = ggml_cuda_mgpu_token_dim(input);
++    if (input_dim < 0 || input->ne[input_dim] < state->min_tokens) {
++        return 0;
++    }
++    const int64_t n_tokens = input->ne[input_dim];
++    const ggml_backend_buffer_type_t buft = ggml_backend_cuda_buffer_type(cuda_ctx->device);
++    if (input->buffer == nullptr || input->buffer->buft != buft) {
++        return 0;
++    }
++
++    std::vector<ggml_cuda_mgpu_link> links;
++    links.push_back({ input, input_dim, ggml_nbytes(input) / n_tokens, false });
++    int n_nodes   = 0; // nodes of the graph in the chain
++    int n_keep    = 0; // ... up to the last one that computes
++    bool has_work = false;
++    for (int j = i; j < cgraph->n_nodes; ++j) {
++        ggml_tensor * node = cgraph->nodes[j];
++        ggml_tensor * tail = links.back().tensor;
++        const int dim = ggml_cuda_mgpu_token_dim(node);
++        if (dim < 0 || node->ne[dim] != n_tokens || node->buffer == nullptr || node->buffer->buft != buft) {
++            break;
++        }
++        if (j > i && (ggml_node_get_use_count(cgraph, j - 1) != 1 || (tail->flags & GGML_TENSOR_FLAG_OUTPUT) != 0)) {
++            break; // somebody else reads the link before: it has to be whole on the main device
++        }
++        bool exec = true;
++        if (node->op == GGML_OP_RESHAPE || node->op == GGML_OP_VIEW) {
++            if (j == i || node->src[0] != tail || node->data != tail->data || ggml_nbytes(node) != ggml_nbytes(tail)) {
++                break;
++            }
++            exec = false;
++        } else if ((node->flags & GGML_TENSOR_FLAG_COMPUTE) == 0) {
++            break;
++        } else if (node->op == GGML_OP_SCALE) {
++            if (node->src[0] != tail) {
++                break;
++            }
++        } else if (node->op == GGML_OP_GLU) {
++            const ggml_glu_op op = ggml_get_glu_op(node);
++            if (node->src[0] != tail || node->src[1] != nullptr || dim != 1 || links.back().dim != 1 ||
++                    (op != GGML_GLU_OP_REGLU && op != GGML_GLU_OP_GEGLU && op != GGML_GLU_OP_SWIGLU)) {
++                break;
++            }
++        } else if (node->op == GGML_OP_MUL_MAT) {
++            const ggml_tensor * weight = node->src[0];
++            if (node->src[1] != tail || dim != 1 || links.back().dim != 1 || weight->op != GGML_OP_NONE || weight->view_src != nullptr ||
++                    weight->data == nullptr || weight->buffer == nullptr || weight->buffer->buft != buft ||
++                    ggml_backend_buffer_get_usage(weight->buffer) == GGML_BACKEND_BUFFER_USAGE_COMPUTE ||
++                    ggml_n_dims(weight) > 2 || !ggml_is_contiguous(weight)) {
++                break;
++            }
++            has_work = has_work || ggml_nelements(weight) >= 1024 * 1024;
++        } else {
++            break;
++        }
++        links.push_back({ node, dim, ggml_nbytes(node) / n_tokens, exec });
++        n_nodes++;
++        if (exec) {
++            n_keep = n_nodes;
++        }
++    }
++    if (!has_work || n_keep == 0) {
++        return 0;
++    }
++    links.resize(1 + n_keep);
++
++    uint64_t kind = links.size();
++    for (const auto & link : links) {
++        kind = kind * 1000003u + link.bytes;
++    }
++    const std::vector<int64_t> parts = state->split(kind, n_tokens);
++    std::vector<double> seconds(parts.size(), 0.0);
++    const ggml_cuda_mgpu_link & in  = links.front();
++    const ggml_cuda_mgpu_link & out = links.back();
++    bool in_clash  = false; // the main device's work may write where a helper still has to read its input
++    bool out_clash = false; // a helper's result may land where the main device still reads
++    for (size_t k = 1; k < links.size(); ++k) {
++        in_clash = in_clash || ggml_cuda_mgpu_clash(links[k], in, n_tokens);
++    }
++    for (size_t k = 0; k + 1 < links.size(); ++k) {
++        out_clash = out_clash || ggml_cuda_mgpu_clash(out, links[k], n_tokens);
++    }
++
++    std::mutex gate_mutex;
++    std::condition_variable gate_cv;
++    int n_loaded      = 0;
++    bool main_is_done = false;
++
++    CUDA_CHECK(cudaStreamSynchronize(cuda_ctx->stream())); // the input is complete before another card reads it
++    const int64_t t_start = ggml_time_us();
++
++    int64_t token = parts[0];
++    for (size_t p = 1; p < parts.size(); ++p) {
++        ggml_cuda_mgpu_helper * helper = state->helpers[p - 1];
++        const int64_t t0 = token;
++        const int64_t n  = parts[p];
++        token += n;
++        helper->run([&, helper, p, t0, n] {
++            // a link that works in place on the main device does so here too
++            const auto in_place = [&](size_t k) {
++                return k > 0 && links[k].tensor->data == links[k - 1].tensor->data && links[k].bytes == links[k - 1].bytes;
++            };
++            size_t total = 0;
++            for (size_t k = 0; k < links.size(); ++k) {
++                total += in_place(k) ? 0 : GGML_PAD(links[k].bytes * n, 256);
++            }
++            char * arena = (char *) helper->scratch_get(0, total);
++            std::vector<void *> data(links.size());
++            size_t offset = 0;
++            for (size_t k = 0; k < links.size(); ++k) {
++                if (in_place(k)) {
++                    data[k] = data[k - 1];
++                    continue;
++                }
++                data[k] = arena + offset;
++                offset += GGML_PAD(links[k].bytes * n, 256);
++            }
++            helper->transfer(data[0], (const char *) in.tensor->data + t0 * in.bytes, n * in.bytes, false);
++            {
++                std::lock_guard<std::mutex> lock(gate_mutex);
++                n_loaded++;
++            }
++            gate_cv.notify_all();
++            ggml_cuda_mgpu_chain_forward(*helper->ctx, links, n, data,
++                [&](const ggml_tensor * weight) { return ggml_cuda_mgpu_replica(*state, *helper, weight); });
++            CUDA_CHECK(cudaStreamSynchronize(helper->ctx->stream()));
++            if (out_clash) {
++                std::unique_lock<std::mutex> lock(gate_mutex);
++                gate_cv.wait(lock, [&] { return main_is_done; });
++            }
++            helper->transfer((char *) out.tensor->data + t0 * out.bytes, data.back(), n * out.bytes, true);
++            seconds[p] = (ggml_time_us() - t_start) * 1e-6;
++        });
++    }
++
++    if (in_clash) {
++        std::unique_lock<std::mutex> lock(gate_mutex);
++        gate_cv.wait(lock, [&] { return n_loaded == (int) parts.size() - 1; });
++    }
++    if (parts[0] > 0) {
++        std::vector<void *> data(links.size());
++        for (size_t k = 0; k < links.size(); ++k) {
++            data[k] = links[k].tensor->data;
++        }
++        ggml_cuda_mgpu_chain_forward(*cuda_ctx, links, parts[0], data, [](const ggml_tensor * weight) { return weight->data; });
++    }
++    CUDA_CHECK(cudaStreamSynchronize(cuda_ctx->stream()));
++    seconds[0] = (ggml_time_us() - t_start) * 1e-6;
++    if (out_clash) {
++        {
++            std::lock_guard<std::mutex> lock(gate_mutex);
++            main_is_done = true;
++        }
++        gate_cv.notify_all();
++    }
++    for (ggml_cuda_mgpu_helper * helper : state->helpers) {
++        helper->wait();
++    }
++    state->learn(kind, parts.data(), seconds.data());
++    return n_keep;
++}
++
++// The calls for application kernels (ggml-cuda.h).
++
++int ggml_cuda_mgpu_split(int device, uint64_t kind, int64_t n_tokens, int64_t n, int64_t * parts, int max_parts) {
++    ggml_cuda_mgpu_state * state = ggml_cuda_mgpu_for(device);
++    if (state == nullptr || n_tokens < state->min_tokens || (int) state->shares.size() > max_parts) {
++        if (max_parts > 0) {
++            parts[0] = n;
++        }
++        return 1;
++    }
++    const std::vector<int64_t> split = state->split(kind, n);
++    std::copy(split.begin(), split.end(), parts);
++    return (int) split.size();
++}
++
++void ggml_cuda_mgpu_learn(uint64_t kind, const int64_t * parts, const double * seconds) {
++    ggml_cuda_mgpu_active.load()->learn(kind, parts, seconds);
++}
++
++void ggml_cuda_mgpu_run(int index, void (*fn)(void * user_data), void * user_data) {
++    ggml_cuda_mgpu_active.load()->helpers[index - 1]->run([fn, user_data] { fn(user_data); });
++}
++
++void ggml_cuda_mgpu_wait(void) {
++    for (ggml_cuda_mgpu_helper * helper : ggml_cuda_mgpu_active.load()->helpers) {
++        helper->wait();
++    }
++}
++
++void * ggml_cuda_mgpu_scratch(int index, int slot, size_t bytes) {
++    return ggml_cuda_mgpu_active.load()->helpers[index - 1]->scratch_get(1 + slot, bytes);
++}
++
++void ggml_cuda_mgpu_fetch(int index, void * dst, const void * src, size_t bytes) {
++    ggml_cuda_mgpu_active.load()->helpers[index - 1]->transfer(dst, src, bytes, false);
++}
++
++void ggml_cuda_mgpu_send(int index, void * dst, const void * src, size_t bytes) {
++    ggml_cuda_mgpu_active.load()->helpers[index - 1]->transfer(dst, src, bytes, true);
++}
++
++void * ggml_cuda_mgpu_stream(int index) {
++    return ggml_cuda_mgpu_active.load()->helpers[index - 1]->ctx->stream();
++}

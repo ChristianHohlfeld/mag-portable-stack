@@ -42,6 +42,7 @@ from pathlib import Path
 BASE = Path(os.environ.get("MAG_IDOL_BASE", os.path.expanduser("~/idol-mi50")))
 WEIGHTS = Path(os.environ.get("MAG_H3_WEIGHTS", str(BASE / "weights/hyperflow-h3")))
 CLI = Path(os.environ.get("MAG_H3_CLI", str(BASE / "h3/sd-cli-hip")))          # HIP for gfx906
+CARDS = os.environ.get("MAG_H3_CARDS", "0,1,2")       # the first holds the graph, the others take their share
 ROCM = BASE / "rocm-6.3.4/current"                                            # unpacked by ops/video/h3/rocm.sh
 STEPS, FPS = 4, 24
 SIGMAS = "1.0,0.962575793,0.755781889,0.312497854,0.0"   # Video Rebirth's pre-shifted 4-step schedule
@@ -495,7 +496,9 @@ def main():
         # One path: ggml's HIP backend for gfx906 (int8 dp4a matrix products,
         # fused flash attention) against the unpacked ROCm 6.3.4.
         (job / "h3state").mkdir(exist_ok=True)   # the sampler's state after every step: resumed from there
-        env = dict(os.environ, HIP_VISIBLE_DEVICES="0", ROCR_VISIBLE_DEVICES="0", SD_STATE_DIR=str(job / "h3state"),
+        # All three MI50 make the clip, as in h3d (mag-h3d.service).
+        env = dict(os.environ, HIP_VISIBLE_DEVICES=CARDS, ROCR_VISIBLE_DEVICES=CARDS, GGML_CUDA_MGPU=CARDS,
+                   SD_STATE_DIR=str(job / "h3state"),
                    LD_LIBRARY_PATH=str(ROCM / "lib") + ":" + os.environ.get("LD_LIBRARY_PATH", ""))
         code, _ = run(job, command, env)
         if code != 0 or not (job / "h3.part.webm").is_file():

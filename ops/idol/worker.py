@@ -221,15 +221,18 @@ def mi50_devices():
 
 
 def gpu_busy_percent():
-    """How busy the MI50 is, 0-100, or None when the driver does not say.
-    amdgpu publishes gpu_busy_percent on the card. A held stage can leave the
-    card busy (work already queued), which this only reports."""
+    """How busy the busiest MI50 is, 0-100, or None when the driver does not
+    say (a video is made by all of them). amdgpu publishes gpu_busy_percent
+    on the card. A held stage can leave the card busy (work already queued),
+    which this only reports."""
+    busiest = None
     for dev in mi50_devices():
         try:
-            return float((dev / "gpu_busy_percent").read_text().strip())
+            busy = float((dev / "gpu_busy_percent").read_text().strip())
         except (OSError, ValueError):
             continue
-    return None
+        busiest = busy if busiest is None else max(busiest, busy)
+    return busiest
 
 
 def set_clocks(mode):

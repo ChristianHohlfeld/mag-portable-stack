@@ -6,7 +6,8 @@
 # ggml's HIP backend for gfx906, against the ROCm unpacked by rocm.sh (its
 # int8 dp4a matrix kernels, the gfx906 counterpart of the workflow's INT8 path,
 # and its fused rope/modulate kernels), with our own attention for gfx906
-# (gfx906-kernels.patch) -> ~/idol-mi50/h3/sd-cli-hip and h3d (the server).
+# (gfx906-kernels.patch), on all three MI50 at once (three-cards*.patch)
+# -> ~/idol-mi50/h3/sd-cli-hip and h3d (the server).
 set -e
 HERE=$(dirname "$(readlink -f "$0")")
 BASE=${MAG_IDOL_BASE:-$HOME/idol-mi50}/h3
@@ -37,6 +38,13 @@ git apply "$HERE/sample-state.patch"
 git apply "$HERE/h3-tokenizer.patch"
 # ...and in ggml: Conv3d (the VAE) as gfx906's own implicit GEMM with v_dot2_f32_f16.
 git -C ggml apply "$HERE/gfx906-ggml.patch"
+# ...and one clip on several cards (GGML_CUDA_MGPU=0,1,2): the graph stays on the
+# first card, which hands the other two their share of every big step, the matrix
+# products by tokens (in ggml) and the attention by heads (in our kernel). Each
+# card holds its own copy of the weights it multiplies with, the shares follow what
+# each card gets done, and every value is the one a single card computes.
+git -C ggml apply "$HERE/three-cards-ggml.patch"
+git apply "$HERE/three-cards.patch"
 CPU="-DGGML_NATIVE=OFF -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON"
 ROCM=$(readlink -f "${MAG_IDOL_BASE:-$HOME/idol-mi50}/rocm-6.3.4/current")
 [ -x "$ROCM/lib/llvm/bin/clang++" ] || { echo 'ROCm missing: run rocm.sh first' >&2; exit 2; }

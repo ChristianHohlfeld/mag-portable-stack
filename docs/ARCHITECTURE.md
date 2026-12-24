@@ -69,7 +69,7 @@ lives and what happens on a restart. Installation is in
 | `mag-model-fetch@<bot>-<kind>.service` | `/usr/local/lib/mag-models/fetch.sh` | | `chris` | 28-55 |
 | `mag-browser-webrtc.service` | `/opt/mag-stack/current/bin/mag-browser-webrtc` (Go) | 127.0.0.1:18784, UDP :18783 | `magbot` | any |
 | `mag-idol.service` | `ops/idol/worker.py` | 127.0.0.1:8793 | `chris` | 28-55 |
-| `mag-h3d.service` | `~/idol-mi50/h3/h3d` (the owner's build; keeps H3 loaded between videos) | 127.0.0.1:8796 | `chris` | 28-55 |
+| `mag-h3d.service` | `~/idol-mi50/h3/h3d` (the owner's build; keeps H3 loaded between videos) | 127.0.0.1:8796 | `chris` | 28-41 |
 | `mag-scene.service` | `ops/scene/worker.py` | 127.0.0.1:8795 | `magbot` | 28-55 |
 | `mag-forma.service` | `ops/forma/bridge.py` (runs `/opt/mag-forma/current/bin/forma-mcp`) | 127.0.0.1:8797 | dynamic | 28-55 |
 | `mag-stt.service` | `/opt/mag-stt/bin/mag-stt` | 127.0.0.1:8194 | `magbot` | 28-55 |
@@ -161,6 +161,7 @@ everything else runs on CPUs 28-55.
 | 0-13, memory of node 0 | free, kept for the model |
 | 28-55 | the room, mag-modeld, downloads, mag-idol, mag-scene (Blender), mag-stt, SAM 2 and depth estimation, every bot VM's vCPUs and its QEMU emulator thread (`vcpupin`/`emulatorpin` at spawn), VM saves, builds and deploys |
 | 28-41, memory of node 0 | backups (`numactl --physcpubind=28-41 --membind=0`, 15 % CPU quota) |
+| 28-41 | `mag-h3d` (the cards do its work; not on the hyperthreads next to the model) |
 
 `mag-cpu-tune.service` runs before the models: performance governor,
 uncore frequency fixed at its maximum, energy bias 0, C1E disabled.
@@ -902,10 +903,29 @@ along k, v_dot2_f32_f16 instead of conversions and scalar FMAs); parts that wait
 (`taeh3`, MIT, pinned in `ops/video/h3/fetch.sh`: seconds instead of the VAE's
 minutes, a little softer; the VAE still encodes a first frame, the sound has
 its own VAE); ffmpeg writes H.264 with AAC.
-A clip is made by `mag-h3d` (stable-diffusion.cpp's server from the same
-build, `127.0.0.1:8796`, cores 28-55, its own 64 GB limit): it keeps H3 loaded
+A clip is made by all three MI50 at once (`three-cards-ggml.patch`,
+`three-cards.patch`, `GGML_CUDA_MGPU=0,1,2`). The graph stays on the first
+card, the one of Idol's line and its lock. Each big step of a block is cut
+there: a run of matrix products with their scalings and activation along the
+tokens (in ggml's HIP backend, with ggml's own code on every card), the
+attention along its heads (in our kernel). The other two cards keep their own
+copy of the weights they multiply with, made when a weight is first used and
+dropped when the first card's memory is written or freed, so nothing stays
+on them after a clip. What crosses between two cards goes through pinned host memory,
+read on a stream of the one card while a stream of the other already writes
+(9.7 GB/s instead of the 5.5 GB/s of a plain copy). Every kind of step keeps
+its own shares and moves them to where the three cards finish together, so a
+card that is slower (its copies, its heat, other work on it) gets less. The
+split changes no value: each token and each head is computed as on one card
+(checked on a whole step: 222 shared operations, 28 billion values, none
+different). A 5 s clip samples in 210 s instead of 478 s, with the cards at
+about 70 °C instead of 86-90 °C, because each works two thirds of the time. A card
+that is missing is left out and the rest makes the clip; without
+`GGML_CUDA_MGPU` everything is on one card as before.
+`mag-h3d` is stable-diffusion.cpp's server from the same
+build (`127.0.0.1:8796`, cores 28-41, its own 64 GB limit): it keeps H3 loaded
 between clips (`models/load` with the recipe `minimax-h3-fl2va` or
-`-ref2va`; the weights in RAM, on the card only while a clip is made inside
+`-ref2va`; the weights in RAM, on the cards only while a clip is made inside
 Idol's video stage, which holds the MI50's lock), and every other GPU stage,
 once the card is its own, has it unload the model, so 3D and pictures have
 the whole card. Where h3d does not answer, sd-cli makes the clip. The h3d job

@@ -304,7 +304,11 @@ or 10 s), from words alone, from a picture as
 its first frame or with the picture as who is in it ("Figur", ref2va). On
 gfx906 it is the same model as GGUF in stable-diffusion.cpp, one native
 path: HIP on ROCm 6.3.4 (unpacked for the owner, never installed into the
-system; `ops/idol/h3gen.py`, `ops/video/h3`); no Vulkan, no ComfyUI. "Video erzeugen" in the
+system; `ops/idol/h3gen.py`, `ops/video/h3`); no Vulkan, no ComfyUI. A clip is
+made by all three MI50 at once (`GGML_CUDA_MGPU=0,1,2`,
+`ops/video/h3/three-cards*.patch`): the first card, the one of Idol's line,
+holds the graph and hands the other two their share of every big step, with
+the same values as one card alone; each stays at 72 W. "Video erzeugen" in the
 plus menu takes a picture from the gallery or the camera, or words alone; a
 bot's `video_generate` names the picture as the chat shows it or none. An H3
 video goes on ("Fortsetzen", `video_generate` with `continue`): a new part

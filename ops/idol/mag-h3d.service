@@ -1,5 +1,5 @@
 [Unit]
-Description=MAG h3d: HyperFlow H3 Flash kept loaded between video clips (stable-diffusion.cpp server, HIP on the MI50)
+Description=MAG h3d: HyperFlow H3 Flash kept loaded between video clips (stable-diffusion.cpp server, HIP on the three MI50)
 # Built and fetched by the owner (ops/video/h3, licensed to him personally).
 ConditionPathExists=/home/chris/idol-mi50/h3/h3d
 ConditionPathExists=/home/chris/idol-mi50/rocm-6.3.4/current
@@ -10,21 +10,28 @@ User=chris
 Group=chris
 SupplementaryGroups=render video
 WorkingDirectory=/home/chris/idol-mi50/h3
-# Never the models' cores; its own memory limit, apart from mag-idol's jobs.
-AllowedCPUs=28-55
+# Never the models' cores, and not the hyperthreads next to the model either
+# (42-55): the cards do the work, each has one thread here that waits for it.
+# Its own memory limit, apart from mag-idol's jobs.
+AllowedCPUs=28-41
 MemoryMax=64G
 Environment=LD_LIBRARY_PATH=/home/chris/idol-mi50/rocm-6.3.4/current/lib
-Environment=HIP_VISIBLE_DEVICES=0
+# A clip is made by all three MI50 (ops/video/h3/three-cards*.patch): the first
+# is the one of Idol's line and holds the graph, the other two take their share of
+# every big step. A card that is missing is left out, the clip is made by the rest.
+Environment=HIP_VISIBLE_DEVICES=0,1,2
+Environment=GGML_CUDA_MGPU=0,1,2
 # Where the clip being made keeps its sampler state (resumable after a restart).
 Environment=SD_STATE_DIR_FILE=/var/lib/mag-idol/jobs/.h3d-state-dir
 # The weights as the server's model folder: hard links (same file system,
 # nothing copied); the server refuses links that lead out of its folder.
 # "-": before the weights are there, it starts with an empty folder.
 ExecStartPre=-/bin/sh -c 'W=/home/chris/idol-mi50/weights/hyperflow-h3; M=/home/chris/idol-mi50/h3/models; mkdir -p $M/diffusion_models $M/text_encoders $M/vae && ln -f $W/fl2va.gguf $M/diffusion_models/fl2va.gguf && ln -f $W/ref2va.gguf $M/diffusion_models/ref2va.gguf && ln -f $W/text_encoder.gguf $M/text_encoders/text_encoder.gguf && ln -f $W/video_vae.safetensors $M/vae/video_vae.safetensors && ln -f $W/audio_vae.safetensors $M/vae/audio_vae.safetensors; [ -f $W/taeh3.safetensors ] && ln -f $W/taeh3.safetensors $M/vae/taeh3.safetensors'
-# Weights stay in RAM between clips (--offload-to-cpu); the card is used only
+# Weights stay in RAM between clips (--offload-to-cpu); the cards are used only
 # while a clip is made inside Idol's video stage, which holds the MI50's lock,
-# and the other GPU stages unload the model before they use the card.
-ExecStart=/home/chris/idol-mi50/h3/h3d --listen-ip 127.0.0.1 --listen-port 8796 --model-dir /home/chris/idol-mi50/h3/models --offload-to-cpu --sage-attn -t 28
+# and the other GPU stages unload the model before they use the card (the
+# copies on the other two cards go with it).
+ExecStart=/home/chris/idol-mi50/h3/h3d --listen-ip 127.0.0.1 --listen-port 8796 --model-dir /home/chris/idol-mi50/h3/models --offload-to-cpu --sage-attn -t 14
 Restart=on-failure
 RestartSec=10
 

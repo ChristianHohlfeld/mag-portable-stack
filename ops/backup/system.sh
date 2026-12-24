@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The whole of mag in one restic repository: everything needed to bring the
-# system back on new hardware (system-restore.sh). Root; weekly
-# (mag-backup-system.timer) and when Chris asks (settings, a bot's backup tool).
+# system back on new hardware (system-restore.sh). Root; only when Chris asks
+# (settings, a bot's backup tool): no timer.
 #
 #   system.sh [--with-models]
 #

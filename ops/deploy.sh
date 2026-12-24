@@ -227,7 +227,7 @@ for unit in "$SOURCE"/ops/backup/units/*.service; do
 done
 # The backup Chris asks for (settings or chat) runs where the backup is installed.
 [[ ! -e $UNITS/mag-backup-daily.service ]] || install -m 0644 "$SOURCE/ops/backup/units/mag-backup-chat.service" \
-  "$SOURCE/ops/backup/units/mag-backup-system.service" "$SOURCE/ops/backup/units/mag-backup-system.timer" $UNITS/
+  "$SOURCE/ops/backup/units/mag-backup-system.service" $UNITS/
 # Load model unit updates even if an independent layer later fails or times out.
 bash "$RELEASE/ops/models/install-units.sh"
 systemctl enable mag-120.service mag-browser-webrtc.service >/dev/null 2>&1 || :
@@ -286,8 +286,6 @@ soft bash "$SOURCE/ops/bots/install.sh"
 soft systemctl enable --now mag-stack-check.timer
 # Every bot VM is saved each night (magbot save-all; the last four per bot).
 soft systemctl enable --now mag-bot-saves.timer
-# The whole system, weekly (ops/backup/system.sh; a disk at /mnt/mag-backup is used by itself).
-[[ ! -e $UNITS/mag-backup-system.timer ]] || soft systemctl enable --now mag-backup-system.timer
 soft bash "$SOURCE/ops/boot/ensure-boot.sh"
 MAG_RELEASE_ID="$RELEASE_ID" MAG_RELEASE_PREVIOUS_FILE="$BACKUP/previous-release" \
   soft bash "$SOURCE/ops/prune-releases.sh"

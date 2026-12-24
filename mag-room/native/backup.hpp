@@ -4,7 +4,7 @@
 // (mag-bot-saves@chat.service, magbot save-all). Both run in the background
 // as units of their own; this only starts them and tells how they went.
 // The whole system (ops/backup/system.sh: everything for new hardware) is
-// a backup of its own, weekly and on request (mag-backup-system.service).
+// a backup of its own, on request only (mag-backup-system.service).
 #pragma once
 #include "room.hpp"
 #include "vm.hpp"

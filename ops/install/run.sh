@@ -307,7 +307,7 @@ p_check() {
 MAG is installed. https://$MAG_DOMAIN from a device of the tailnet.
  - The model downloads now (about 16 GB): /usr/local/lib/mag-models/mag-modeld status
  - Bot VMs: each bot's sheet shows its own VM.
- - Backups: nightly room/Gitea, nightly VM saves, weekly whole system
+ - Backups: nightly room/Gitea, nightly VM saves; the whole system on request
    (connect a disk at /mnt/mag-backup or set MAG_SYSTEM_REPO, docs/OPERATIONS.md).
 EOF
 }

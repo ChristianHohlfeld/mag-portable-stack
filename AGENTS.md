@@ -202,8 +202,8 @@ settings, or a bot's `backup` tool when Chris asks in the chat. It starts
 or VM images) and `mag-bot-saves@chat.service` (a save of every bot VM) in
 the background; restoring stays Chris's (a bot's sheet, `ops/backup/restore.sh`).
 The whole system has a backup of its own for new hardware (`ops/backup/system.sh`,
-weekly Sunday 05:00, "Gesamtsystem sichern" in the settings, a bot's `backup`
-with scope system): restic of the root file system with a description of the
+on request only: "Gesamtsystem sichern" in the settings, a bot's `backup`
+with scope system; no timer): restic of the root file system with a description of the
 host (packages, disks, libvirt definitions, a consistent Gitea database, the
 model manifest) and a fresh save of every VM; models only with `--with-models`
 and never onto mag's own disk. It goes to `MAG_SYSTEM_REPO`

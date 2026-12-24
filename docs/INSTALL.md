@@ -123,7 +123,7 @@ records of `MAG_DOMAIN` and `*.MAG_BOTS_ZONE` pointed at the new address.
 | `deploy` | `ops/deploy.sh`: the release, nginx, the model supervisor (models download now), all services, timers, boot |
 | `bots` | Waits for the room to provision one dedicated golden-image VM per bot |
 | `funnel` | Gitea over Tailscale Funnel |
-| `backup` | `ops/backup/install.sh`: nightly room/Gitea, the timers; VM saves and the weekly whole-system backup come with `deploy` |
+| `backup` | `ops/backup/install.sh`: nightly room/Gitea, the timers; VM saves and the whole-system backup on request come with `deploy` |
 | `check` | `ops/health.sh`, boot enablement, where to look next |
 
 ## What stays by hand

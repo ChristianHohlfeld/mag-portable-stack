@@ -203,8 +203,8 @@ in `/var/lib/mag-backup/system-meta` (packages, disks, users, libvirt
 definitions, a consistent Gitea database, the model manifest). Models and
 weights only with `--with-models`, and never onto mag's own disk.
 
-- When: weekly, Sunday 05:00 (`mag-backup-system.timer`); "Gesamtsystem
-  sichern" in the settings; a bot's `backup` tool with scope `system`.
+- When: on request only, no timer: "Gesamtsystem sichern" in the settings;
+  a bot's `backup` tool with scope `system`.
 - Where, the first that applies: `MAG_SYSTEM_REPO` in
   `/etc/mag-backup/system.env` (any restic repository; a remote one with
   `RESTIC_PASSWORD_FILE`), a disk mounted at `/mnt/mag-backup`, else

@@ -8,6 +8,12 @@ hand, a minor version for new features, a patch for fixes.
 
 ## Unreleased
 
+- The whole-system backup runs on request only (Chris, 2026-12-24: "Alte
+  Backups löschen"): `mag-backup-system.timer` is gone, so the weekly copy
+  of about 70 GiB onto mag's own disk does not come back. "Gesamtsystem
+  sichern" in the settings and a bot's `backup` with scope `system` work as
+  before. Daily data backups, the monitor, the restore test and the nightly
+  VM saves are unchanged.
 - Fewer parts (Chris, 2026-12-24: "Keine Sicherungen und keine Archive mehr",
   "Komplexität reduziert"), host side:
   - The Gitea Actions runner is gone (`ops/runners`, `.gitea/workflows`,

@@ -375,7 +375,7 @@ cacheable (`tools.hpp`). With a VM: `shell`, `write_file`, `browser_open`,
 `browser_scroll`, `browser_back`, `share_file`. For every bot: `web_search`,
 `remember`, `consent`, `routine`, `skill`, `backup`,
 `models_3d`, `image_generate`, `photo_to_3d`, `video_generate`, `scene_3d`. The phone tools `s23_status`,
-`s23_screenshot`, `s23_tap`, `s23_swipe`, `s23_text`, `s23_key` are offered
+`s23_tap`, `s23_swipe`, `s23_text`, `s23_key` are offered
 only while Chris runs the phone's control daemon. Plugin tools follow as
 `mcp__<server>__<tool>`.
 

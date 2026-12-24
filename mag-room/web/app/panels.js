@@ -301,7 +301,7 @@
         if (m.detail && m.state !== 'downloading') add('Hinweis', m.detail);
         if (m.draft) add('Drafter (MTP)', m.draft.active ? 'aktiv' : m.draft.ok ? 'bereit, aktiv nach Neustart' : 'nicht vorhanden');
         if (m.mmproj && !b.vision) add('Bilder sehen', m.mmproj.ok ? 'bereit, aktiv nach Neustart' : m.mmproj.total ? 'wird geladen ' + Math.floor(((m.mmproj.bytes || 0) / m.mmproj.total) * 100) + ' %' : 'nicht vorhanden');
-        else add('Bilder', b.vision ? 'sieht sie selbst' : 'liest ihre Beschreibung');
+        else add('Bilder', b.vision ? 'sieht sie selbst' : 'sieht sie nicht');
         if (m.state === 'ready') {
           const [activity, phase] = chipState(b);
           if (activity === 'busy') {

@@ -21,5 +21,5 @@ The controller is deterministic given its evidence inputs. Its state is persiste
 - Auto-Talk is independent of task recovery and is not disabled by it. Active owner tasks still have scheduler priority.
 - No artificial inference timeout for autonomous CPU conversation or active browser goals. Existing per-tool execution limits still protect host resources.
 - No automatic completion from novelty, state hashes or shell exit status. Explicit user-task completion still needs the existing verified proof.
-- MAG_ROOM_RECOVERY_TOLERANCE: 8 by default (4–32 base, adaptive expansion up to 64).
+- Recovery tolerance: 8 (adaptive expansion up to 64).
 - MAG_ROOM_GOAL_RETRY_BASE_S: 30 seconds by default; repeated unproductive cycles increase delay up to 300 seconds (or the explicitly configured larger base).

@@ -35,6 +35,22 @@ hand, a minor version for new features, a patch for fixes.
     nothing retired is kept. The documents say so, name one model, the 72 W
     power cap of the MI50 and every unit of the host, and point to
     `.github/workflows/ci.yml` for the checks.
+- Fewer parts, room and page (2026-12-24):
+  - Room: no stored logins (nothing could store one), no screenshots of
+    browser steps or for a goal, no `read_image` tool and no written
+    descriptions for a bot without eyes (the bot sees its pictures; a picture
+    is described once after the answer, for the page and for scenes), no
+    gpt-oss markup, no depth of thought (`effort`), no `s23_screenshot`, no
+    routes without a caller (`POST /api/vm/<bot>/run`, `POST /api/stt`,
+    `GET /api/version`), no branches that needed a second bot, no migrations
+    that have run. Switches nobody set are fixed values now
+    (`MAG_ROOM_MAX_STEPS`, `MAG_ROOM_RUN_BUDGET_S`, `MAG_ROOM_TOOL_TIMEOUT_S`,
+    `MAG_ROOM_MAX_TOKENS`, `MAG_ROOM_GOAL_TEMP`/`_TOP_P`/`_TOP_K`,
+    `MAG_ROOM_IMAGE_TOKENS`, `MAG_ROOM_RECOVERY_TOLERANCE`,
+    `MAG_ASSIST_APPROVAL_S`, `MAG_MCP_TIMEOUT_S` and others).
+  - Page: no highlight library (it was loaded and never called), no logins
+    card, no depth-of-thought select, no step path outside a group, no dead
+    CSS, no exports nobody reads, no guards for what every browser has.
 - One model (Chris, 2026-12-23): the room has one bot, "Gemma", and the host
   one model server, original Gemma 4 26B-A4B-it QAT UD-Q4_K_XL on the CPU
   (NUMA0, :8191, MTP, vision; internal ID `lena`, which the Kern training's

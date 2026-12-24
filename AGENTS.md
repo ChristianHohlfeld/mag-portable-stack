@@ -457,8 +457,6 @@ that holds them. An error in the chat is one short line, never a server's
 quote of what a model wrote. A tool call a model writes into its text as JSON (a
 scene for `scene_3d`, `{"name": …, "arguments": …}`) is no call: the room
 takes it out of the text and tells the bot once to make the call for real.
-Code in an answer longer than 12 lines is folded like a step (its first lines
-as a preview, Kopieren in its head).
 In a turn Chris asked for, continue tools only on a successful tool result,
 distinct progress and [[MAG:WEITER]]; otherwise remain idle. An open browser goal does
 not need that marker: the next human message continues it, and inside the

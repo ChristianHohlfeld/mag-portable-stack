@@ -48,9 +48,9 @@ def test_unit_refresh():
         bots = json.loads((ROOT / "ops/models/models.json").read_text())["bots"]
         assert list(bots) == ["lena"], bots.keys()
         spec = bots["lena"]
-        assert spec["cpus"] == "0-13" and spec["numa"] == 0 and "gpu" not in spec
+        assert spec["cpus"] == "14-27" and spec["numa"] == 1 and "gpu" not in spec
         dropin = units / "mag-model@lena.service.d/20-cpu-numa.conf"
-        assert dropin.read_text() == "[Service]\nCPUAffinity=0-13\nAllowedCPUs=0-13\nAllowedMemoryNodes=0\n"
+        assert dropin.read_text() == "[Service]\nCPUAffinity=14-27\nAllowedCPUs=14-27\nAllowedMemoryNodes=1\n"
         installed = sorted(p.name for p in units.iterdir())
         assert installed == ["mag-model-cpu-build.service", "mag-model-fetch@.service",
                              "mag-model@.service", "mag-model@lena.service.d", "mag-modeld.service"], installed

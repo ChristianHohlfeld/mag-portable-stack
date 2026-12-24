@@ -48,8 +48,10 @@ output; read only the configuration needed for a specific operation.
 
 One model, one bot (Chris, 2026-12-23): `ops/models/models.json` declares
 exactly one CPU-only llama.cpp server, NVIDIA Nemotron 3.5 Lightning 30B-A3B
-Q4_K_M with its MTP drafter on NUMA0 (cores 0-13, :8191; since 2026-12-24, on
-Chris's order, in place of Gemma 4). It reads text only: the bot does not see
+Q4_K_M with its MTP drafter on NUMA1 (cores 14-27, :8191; since 2026-12-24, on
+Chris's order, in place of Gemma 4). It runs on the second socket because all
+four memory channels are populated there and two on the first: generation is
+about 1.5 times as fast (measured). It reads text only: the bot does not see
 pictures. Its state is a hybrid (state-space layers beside attention), so the
 launcher keeps the server's context checkpoints and never `--cache-reuse`
 (`ops/models/run.sh` says why). The room shows it as "Nemotron"; its internal
@@ -58,7 +60,7 @@ ID stays `lena` (unit `mag-model@lena.service`, slot, gateway model ID). Keep th
 `mag-model@lena.service` while a training holds the host. Do not add a second
 bot, a second model server, a catalog of alternatives or a model switch
 (`ops/ci/check.sh` refuses them): a different model replaces this one.
-Cores 14-27 stay free for it; nothing else moves onto the physical cores 0-27.
+Cores 0-13 stay free for it; nothing else moves onto the physical cores 0-27.
 
 Retired on 2026-12-23: Noah (DaisyRose 27B), Ultron (Qwen 3.8 27B on an
 MI50), the Qwen4 catalog entry and the GLM-5.3/Maya switch. Their code is gone

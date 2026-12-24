@@ -8,8 +8,8 @@
   "bots": {
     "lena": {
       "label": "Nemotron 3.5 Lightning 30B-A3B · Q4_K_M",
-      "numa": 0,
-      "cpus": "0-13",
+      "numa": 1,
+      "cpus": "14-27",
       "threads": 14,
       "port": 8191,
       "ctx": 65536,

@@ -38,7 +38,7 @@ Read next:
 | Component | What it is | Where |
 | --- | --- | --- |
 | Room | `magroom` (C++17): page, API, event stream, conversation engine, tools; unit `mag-120.service` | `mag-room/native`, `mag-room/web` |
-| Nemotron (the one model; internal ID `lena`) | NVIDIA Nemotron 3.5 Lightning 30B-A3B Q4_K_M with its drafter (MTP), text only, llama.cpp, CPU only, NUMA0, cores 0-13, port 8191 | `ops/models` |
+| Nemotron (the one model; internal ID `lena`) | NVIDIA Nemotron 3.5 Lightning 30B-A3B Q4_K_M with its drafter (MTP), text only, llama.cpp, CPU only, NUMA1, cores 14-27, port 8191 | `ops/models` |
 | Model supervisor | `mag-modeld`: download, size and SHA256 check, start of `mag-model@<bot>.service`, `/run/mag-models/status.json` | `mag-room/native/mag_modeld.cpp`, `ops/models` |
 | Audit layer | `mag-audit-gateway` (only path to the models, full log), `mag-audit-webproxy` (mitmproxy, every web access), nft rules | `mag-room/native/mag_audit_gateway.cpp`, `ops/audit` |
 | Bot VMs | `magbot`: spawn, reset, save, restore of one KVM guest per bot from a golden image | `mag-room/native/vm.cpp`, `ops/vm`, `ops/mag-agents.nft` |

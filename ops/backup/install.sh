@@ -8,7 +8,7 @@ for cmd in restic jq flock sqlite3 numactl nice ionice systemctl; do
  command -v "$cmd" >/dev/null || { echo "Missing dependency: $cmd" >&2; exit 1; }
 done
 numactl -H | grep -Eq '^available: 2 nodes \(0-1\)' || {
- echo 'NUMA node 1 must exist; refuse to bind to node 0' >&2; exit 1;
+ echo 'two NUMA nodes expected: backups bind to node 0, away from the model on node 1' >&2; exit 1;
 }
 [[ ! -e /etc/mag-backup || ( -d /etc/mag-backup && ! -L /etc/mag-backup ) ]] || exit 1
 install -d -m 0700 -o root -g root /etc/mag-backup /var/lib/mag-backup/work /var/backups/mag-full

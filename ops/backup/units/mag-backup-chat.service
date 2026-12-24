@@ -6,12 +6,12 @@ Type=oneshot
 User=root
 Group=root
 UMask=0077
-CPUAffinity=42-55
+CPUAffinity=28-41
 NUMAPolicy=bind
-NUMAMask=1
+NUMAMask=0
 Nice=19
 IOSchedulingClass=idle
-# Allow future IQ3 residency on NUMA node 1 without backup contention.
+# The model lives on NUMA node 1 (cores 14-27): backups stay on node 0.
 # Keep restic bounded to a fraction of one core and sacrifice backup first
 # on memory pressure; no dependency/Conflicts with any LLM unit.
 CPUQuota=15%
@@ -23,7 +23,7 @@ MemorySwapMax=0
 OOMScoreAdjust=500
 Environment=GOMAXPROCS=1
 Environment=HOME=/root
-ExecStart=/usr/bin/numactl --physcpubind=42-55 --membind=1 /usr/local/lib/mag-backup/backup.sh manual
+ExecStart=/usr/bin/numactl --physcpubind=28-41 --membind=0 /usr/local/lib/mag-backup/backup.sh manual
 TimeoutStartSec=infinity
 NoNewPrivileges=yes
 PrivateTmp=yes

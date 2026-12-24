@@ -300,9 +300,9 @@ secret ever reaches it, `ops/security/secrets-scan.sh` finds where and
 
 ## CPU and the MI50
 
-- Cores 0-13 are the model's, 14-27 stay free for it. Everything else runs on CPUs 28-55:
+- Cores 14-27 are the model's, 0-13 stay free for it. Everything else runs on CPUs 28-55:
   builds (`taskset -c 28-55`), deploys, one-off jobs, workers, VMs. Backups
-  use 42-55.
+  use 28-41.
 - Start any ad hoc heavy command with `taskset -c 28-55`.
 - The MI50 belongs to `mag-idol` alone. Its power cap stays at 72 W:
   `ops/idol/power-cap.sh` only lowers it. Nothing may raise it, and no bot

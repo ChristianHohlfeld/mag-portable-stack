@@ -8,6 +8,12 @@ hand, a minor version for new features, a patch for fixes.
 
 ## Unreleased
 
+- The model runs on the second processor (Chris, 2026-12-24): cores 14-27 with
+  the memory of NUMA node 1 instead of cores 0-13 and node 0. The first
+  socket has DIMMs in two of its four memory channels, the second in all
+  four, and generation is bound by memory bandwidth: measured on this host,
+  the same model writes about 1.5 times as fast there. Cores 0-13 are now
+  the ones kept free; backups moved to the mirror side (CPUs 28-41, node 0).
 - The one model is NVIDIA Nemotron 3.5 Lightning 30B-A3B (Q4_K_M, bartowski
   GGUF, with its MTP drafter) in place of Gemma 4 (Chris, 2026-12-24). Same
   bot ID `lena`, port and cores; the room shows it as "Nemotron".

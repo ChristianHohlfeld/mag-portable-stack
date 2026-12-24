@@ -17,7 +17,7 @@ install_unit() {
 for unit in mag-modeld.service mag-model@.service mag-model-fetch@.service mag-model-cpu-build.service; do
   install_unit "$unit" "$units/$unit"
 done
-# One model (ops/models/models.json): Nemotron 3.5 Lightning on NUMA node 0, internal id lena.
+# One model (ops/models/models.json): Nemotron 3.5 Lightning on NUMA node 1, internal id lena.
 # The launcher sets a NUMA policy, but a runtime may widen sched affinity.
 # A cgroup cpuset is the hard boundary, including every worker thread.
 install_unit mag-model-lena.conf "$units/mag-model@lena.service.d/20-cpu-numa.conf"

@@ -52,6 +52,9 @@ printf '%s draft=%s mmproj=%s\n' "$("$(dirname "$CONF")/mag-modeld" --config "$C
 # Physical cores of one socket only; the hyperthread siblings 28-55 stay free
 # for builds, VMs and Idol. Memory is bound to the same node before the
 # weights are read (load-mode mlock: private, node-local, never swapped).
+# The socket is the second one (node 1, cores 14-27): all four of its memory
+# channels hold DIMMs, the first socket has two (A and B), and generation is
+# bound by memory bandwidth (measured 2026-12-24: about 1.5 times as fast).
 # One slot, no host prompt cache: the slot holds exactly the room's prompt
 # log. The model is a hybrid (state-space layers beside attention): its state
 # cannot be cut back token by token, so the server keeps context checkpoints

@@ -43,7 +43,7 @@ lives and what happens on a restart. Installation is in
  magroom  127.0.0.1:8766 (page, API, event stream)        CPUs 28-55
    │       192.168.122.1:8767 (bridge for the bot VMs)
    │
-   ├─► mag-audit-gateway 127.0.0.1:8080 ───► llama-server lena :8191  NUMA0, cores 0-13 (Nemotron 3.5)
+   ├─► mag-audit-gateway 127.0.0.1:8080 ───► llama-server lena :8191  NUMA1, cores 14-27 (Nemotron 3.5)
    ├─► /run/mag-models/status.json, /var/lib/mag-models/control/ ◄── mag-modeld
    ├─► mag-idol    127.0.0.1:8793  one queue on the MI50 (3D, pictures, videos)
    ├─► mag-scene   127.0.0.1:8795  Blender on the CPU
@@ -65,7 +65,7 @@ lives and what happens on a restart. Installation is in
 | `mag-audit-webproxy.service` | mitmproxy in `/opt/mag-audit/venv` | :8888 (audited), :8889 (CONNECT only) | `mag-audit` | any |
 | `mag-audit-nft.service` | `nft -f /etc/nftables.d/mag-audit.nft` | | root | |
 | `mag-modeld.service` | `/usr/local/lib/mag-models/mag-modeld` | | root | 28-55 |
-| `mag-model@lena.service` | `/usr/local/lib/mag-models/run.sh lena` | 127.0.0.1:8191 | `chris` | 0-13 |
+| `mag-model@lena.service` | `/usr/local/lib/mag-models/run.sh lena` | 127.0.0.1:8191 | `chris` | 14-27 |
 | `mag-model-fetch@<bot>-<kind>.service` | `/usr/local/lib/mag-models/fetch.sh` | | `chris` | 28-55 |
 | `mag-browser-webrtc.service` | `/opt/mag-stack/current/bin/mag-browser-webrtc` (Go) | 127.0.0.1:18784, UDP :18783 | `magbot` | any |
 | `mag-idol.service` | `ops/idol/worker.py` | 127.0.0.1:8793 | `chris` | 28-55 |
@@ -157,10 +157,10 @@ everything else runs on CPUs 28-55.
 
 | CPUs | What |
 | --- | --- |
-| 0-13, memory of node 0 | Lena's llama-server (`numactl --physcpubind --membind` in `ops/models/run.sh`) |
-| 14-27, memory of node 1 | free, kept for the model |
+| 14-27, memory of node 1 | Lena's llama-server (`numactl --physcpubind --membind` in `ops/models/run.sh`). The second socket has DIMMs in all four memory channels, the first in two: generation is about 1.5 times as fast here |
+| 0-13, memory of node 0 | free, kept for the model |
 | 28-55 | the room, mag-modeld, downloads, mag-idol, mag-scene (Blender), mag-stt, SAM 2 and depth estimation, every bot VM's vCPUs and its QEMU emulator thread (`vcpupin`/`emulatorpin` at spawn), VM saves, builds and deploys |
-| 42-55, memory of node 1 | backups (`numactl --physcpubind=42-55 --membind=1`, 15 % CPU quota) |
+| 28-41, memory of node 0 | backups (`numactl --physcpubind=28-41 --membind=0`, 15 % CPU quota) |
 
 `mag-cpu-tune.service` runs before the models: performance governor,
 uncore frequency fixed at its maximum, energy bias 0, C1E disabled.
@@ -1152,7 +1152,7 @@ copy.
 | `mag-backup-monitor.timer` | hourly | unhealthy when the last success is older than 26 h |
 
 The state is `/var/lib/mag-backup/status.json`. Backup jobs run on CPUs
-42-55 with NUMA node 1 memory, nice 19, idle I/O and a 15 % CPU quota.
+28-41 with NUMA node 0 memory, nice 19, idle I/O and a 15 % CPU quota.
 
 **Backup on request.** "Jetzt alles sichern" in the settings, or a bot's
 `backup` tool (`start`, `status`), calls `POST /api/backup`. The room runs

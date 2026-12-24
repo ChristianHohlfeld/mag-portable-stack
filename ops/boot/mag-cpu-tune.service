@@ -11,7 +11,6 @@
 #   ~25 % (measured 2026-10-21).
 #   Cores still scale dynamically.
 # Runs before the models so their load and first prefill are tuned too.
-# cpu-perf.service only sets the governor later and keeps these limits.
 [Unit]
 Description=MAG CPU tuning for local LLM inference
 After=systemd-modules-load.service

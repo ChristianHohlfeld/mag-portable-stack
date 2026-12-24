@@ -44,13 +44,13 @@ Read next:
 | Bot VMs | `magbot`: spawn, reset, save, restore of one KVM guest per bot from a golden image | `mag-room/native/vm.cpp`, `ops/vm`, `ops/mag-agents.nft` |
 | VM live link | `mag-browser` in each VM, `mag-browser-webrtc` on the host: browser picture and terminal over UDP/WebRTC | `mag-room/native/browser.cpp`, `mag-room/webrtc` |
 | Bot sites | `<name>.bot.stardenburg.de` (tailnet only), uploaded through `mag-bots-publish` | `ops/bots` |
-| MI50 queue | `mag-idol`: photo to 3D (TripoSG, Idol), pictures (FLUX.2 klein 4B), videos with sound (HyperFlow H3 Flash); one job at a time, 78 W | `ops/idol`, `ops/imagegen`, `ops/video/h3` |
+| MI50 queue | `mag-idol`: photo to 3D (TripoSG, Idol), pictures (FLUX.2 klein 4B), videos with sound (HyperFlow H3 Flash); one job at a time, 72 W | `ops/idol`, `ops/imagegen`, `ops/video/h3` |
 | Scenes | `mag-scene`: pinned Blender on the CPU, rigging, recorded and worked-out motion, films | `ops/scene` |
 | forma | `mag-forma`: forma (B-rep CAD) built from its pinned source, its MCP server over HTTP on 127.0.0.1:8797 for the room's plugins | `ops/forma` |
 | Dictation | `mag-stt`: transcribe.cpp with German Parakeet TDT, CPU only | `mag-room/native/mag_stt.cpp`, `ops/stt` |
 | Reading aloud | Supertonic 3 in the browser alone (onnxruntime-web, WebGPU or WASM), fetched by the browser from Hugging Face and jsDelivr | `mag-room/web/app/speak.js`, `mag-room/web/app/tts-worker.js` |
 | Ingress | Tailscale, nginx with whois `auth_request`, Let's Encrypt via lego DNS-01 | `ops/private-access`, `ops/nginx`, `ops/tailscale` |
-| Gitea and CI | Gitea 28.1.0, Actions runner on the host, pull mirror of GitHub, Git access for the VMs | `ops/gitea`, `ops/gitea-ci`, `ops/runners` |
+| Gitea | Gitea 28.1.0, Git access for the VMs | `ops/gitea`, `ops/gitea-ci` |
 | Backups | restic archives (daily, before each deploy, on request), nightly VM saves | `ops/backup`, `ops/vm` |
 | Health and boot | `mag-stack-check.timer`, CPU tuning, boot enablement | `ops/health.sh`, `ops/boot` |
 | Phone tools | `s23ctl`, Chris's own control daemon for his phone; the room only talks to it while it runs | `devices/s23` |
@@ -69,14 +69,14 @@ Read next:
 | `ops/models` | `models.json`, model units, launcher, downloader, runtime build |
 | `ops/audit` | audit gateway unit, web proxy, nft rules, VM proxy setup |
 | `ops/vm` | golden image build, VM save units |
-| `ops/spawnbot`, `ops/despawnbot`, `ops/magbot-*`, `ops/firewall.sh`, `ops/mag-agents.nft`, `ops/agent-drift.sh` | VM wrappers and isolation |
+| `ops/magbot-*`, `ops/firewall.sh`, `ops/mag-agents.nft`, `ops/agent-drift.sh` | VM wrappers and isolation |
 | `ops/bots` | bot sites: publisher, nginx vhost, wildcard certificate |
 | `ops/idol`, `ops/imagegen`, `ops/video` | MI50 worker and weight fetchers |
 | `ops/scene` | scene worker, Blender scripts, motions, face landmarker |
 | `ops/forma` | forma: pinned source build, MCP bridge for the room's plugins |
 | `ops/stt` | speech to text |
 | `ops/private-access`, `ops/nginx`, `ops/tailscale`, `ops/trust` | ingress, TLS, Tailscale, trust roots |
-| `ops/gitea`, `ops/gitea-ci`, `ops/runners` | Gitea, its public vhost, the Actions runner |
+| `ops/gitea`, `ops/gitea-ci` | Gitea, its public vhost, the bots' accounts |
 | `ops/backup` | backup, restore, maintenance, units |
 | `ops/boot`, `ops/health.sh` | boot enablement, CPU tuning, health check |
 | `ops/security` | journal secret scan and purge |
@@ -116,28 +116,14 @@ drains and never waits for a model. Details in
 
 ## Tests
 
-These are the steps CI runs (`.github/workflows/ci.yml`):
+CI runs the steps in `.github/workflows/ci.yml` on every pull request and
+push to `main`; that file is the list. A second job scans the history for
+secrets with gitleaks. The two you run by hand most:
 
 ```bash
 bash ops/ci/check.sh                          # static checks
-python3 ops/models/tests/test_modeld.py       # model supervisor
-python3 ops/idol/tests/test_worker.py         # MI50 jobs survive restarts
-python3 ops/idol/tests/test_unwrap.py
-python3 ops/idol/tests/test_surface.py
-python3 ops/idol/tests/test_photo.py
-node mag-room/tests/test_tts_text.js            # text written as it is spoken
-python3 ops/scene/tests/test_rig.py           # scenes
-python3 ops/scene/tests/test_motion.py
-python3 ops/scene/tests/test_animal.py
-python3 ops/scene/tests/test_worker.py
-python3 ops/forma/tests/test_bridge.py      # forma MCP bridge (MAG_FORMA_TEST_MCP=<forma-mcp> also models a real cube)
-python3 devices/s23/tests/test_s23ctl.py      # phone control daemon
-./build/test-reply-filter                 # room
-./build/test-model-text
-python3 mag-room/tests/test_native.py
+python3 mag-room/tests/test_native.py         # the room, with a fake model and a fake VM
 ```
-
-A separate CI job scans the history for secrets with gitleaks.
 
 ## Third-party models, data and libraries
 
@@ -163,7 +149,6 @@ recorded here, read the upstream model card before relying on it.
 | xterm.js 5.5.0, fit addon 0.10.0 | VM terminal | MIT (`mag-room/web/static/xterm-LICENSE.txt`) |
 | marked 12.0.2 | Markdown | MIT (file header) |
 | DOMPurify 3.1.6 | HTML sanitising | Apache-2.0 or MPL-2.0 (file header) |
-| highlight.js 11.10.0 | code highlighting | BSD-3-Clause (file header) |
 | Inter | font | SIL OFL 1.1 (`mag-room/web/static/Inter-OFL-LICENSE.txt`) |
 
 PartField is not used: its licence forbids commercial use. Motion data may

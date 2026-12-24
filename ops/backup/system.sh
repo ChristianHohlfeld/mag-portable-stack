@@ -7,7 +7,7 @@
 #
 # What goes in: the root file system (configuration, services, /usr/local,
 # /opt, /var/lib with room, Gitea, Idol and scene jobs, /home with the venvs
-# and runtimes, /root), the golden image, the archived VMs and the newest
+# and runtimes, /root), the golden image and the newest
 # save of every bot VM (made fresh here: a running VM's disk is never copied
 # as it is), and a description of the host in /var/lib/mag-backup/system-meta
 # (packages, apt sources, disks, libvirt definitions, a consistent copy of
@@ -123,7 +123,6 @@ cat > "$excludes" <<EOF
 /var/lib/docker
 /var/backups/mag-system
 /var/backups/mag-full
-/var/backups/mag-restic
 /var/lib/mag-backup/work
 /var/lib/libvirt/images/magbot/bots/*/root.qcow2
 /var/lib/libvirt/images/magbot/bots/*/root.save-overlay.qcow2

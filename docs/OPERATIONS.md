@@ -46,11 +46,8 @@ A turn the restart cut off: if nothing of the answer could be seen yet, the
 bot answers after the restart; an answer that was cut off in view stays as it
 is ("Gestoppt"). An open browser goal (`goals/<bot>.json`) is kept across
 that restart; Trash and Stop end it. While it is open the model is sampled
-at temperature 0.3 (`MAG_ROOM_GOAL_TEMP`, `MAG_ROOM_GOAL_TOP_P`,
-`MAG_ROOM_GOAL_TOP_K`). On this **CPU-only dual-Xeon host**, browser
-images are **not** sent to the LLM by default: the screenshot stays on the
-chat step card. `MAG_ROOM_GOAL_EYES=1` opts into slower BF16 mmproj image
-prefill and keeps each image once in the prompt log. Goal reminders are
+at temperature 0.3, and no picture of the page is sent to it (the image
+prefill was too costly on the CPU). Goal reminders are
 persisted once per task revision, not reinserted as an ephemeral tail;
 `cache_prompt=true`, one slot and NUMA pinning remain unchanged.
 
@@ -82,7 +79,7 @@ rolled back; the copy taken before that deploy stays in
 ## Models
 
 ```bash
-/usr/local/lib/mag-models/mag-modeld status                 # both bots, as JSON
+/usr/local/lib/mag-models/mag-modeld status                 # the model, as JSON
 sudo /usr/local/lib/mag-models/mag-modeld ctl lena restart  # start | stop | restart | freeze | thaw
 ```
 
@@ -106,11 +103,9 @@ addressing; the supervisor knows one kind of server, llama.cpp on the CPU.
 
 What was there before (2026-12-23: Noah/DaisyRose, Ultron/Qwen, the Qwen4
 catalog, the GLM/Maya switch, the room's talk between bots) is gone from the
-repository and was moved off the live paths of the host, nothing deleted:
-weights to `/home/chris/models/_abgeloest`, configuration and state of the
-old model layers and the room to `/var/lib/mag-archiv/abgeloest-20261223`
-(with a list of what came from where), the VMs of retired bots and their
-saves to `/var/lib/libvirt/images/magbot/archive/`.
+repository and from the host. On Chris's order of 2026-12-24 nothing of it
+was kept: the retired weights, the configuration and state of the old model
+layers, and the VMs of the retired bots with their saves are deleted.
 
 To run a different model, replace the spec of `lena` in the repository and
 install it with `MAG_REPLACE_MODEL_CONFIG=lena` (stop the model first with
@@ -180,7 +175,7 @@ cat /var/lib/mag-backup/status.json
 ```
 
 **Restore** (`/usr/local/lib/mag-backup/restore.sh`, also in
-`ops/backup/restore.sh`). Parts: `room`, `gitea`, `pages`, `cron`,
+`ops/backup/restore.sh`). Parts: `room`, `gitea`, `cron`,
 `tailscale`, `config`, `all`. Always restore into a staging folder first:
 
 ```bash
@@ -188,7 +183,7 @@ sudo /usr/local/lib/mag-backup/restore.sh --part room --target /var/tmp/mag-rest
 ```
 
 `--snapshot` takes `latest`, a restic snapshot id, or an archive name of
-kind `daily`, `deploy` or `clear`. A live restore writes to `/` and needs
+kind `daily`, `deploy` or `manual`. A live restore writes to `/` and needs
 the affected service stopped first (`mag-120` for `room`, `gitea` for
 `gitea`, `tailscaled` for `tailscale`):
 
@@ -202,8 +197,8 @@ sudo systemctl start mag-120
 
 `ops/backup/system.sh` backs up all of mag for a restore on another machine:
 the root file system (configuration, services, `/usr/local`, `/opt`,
-`/var/lib`, `/home` with venvs and runtimes, `/root`), the golden image, the
-VM archive and a fresh save of every bot VM, plus a description of the host
+`/var/lib`, `/home` with venvs and runtimes, `/root`), the golden image and
+a fresh save of every bot VM, plus a description of the host
 in `/var/lib/mag-backup/system-meta` (packages, disks, users, libvirt
 definitions, a consistent Gitea database, the model manifest). Models and
 weights only with `--with-models`, and never onto mag's own disk.
@@ -252,7 +247,7 @@ minute or a forma bridge that does not answer is named in the last line
 | `journalctl -u mag-bots-publish` | bot site uploads |
 | `journalctl -u 'mag-bot-saves@*'`, `-u 'magbot-save-*'`, `-u 'magbot-restore-*'` | VM saves and restores |
 | `journalctl -u 'mag-backup-*'` | backups |
-| `journalctl -u nginx`, `-u tailscaled`, `-u gitea`, `-u mag-gitea-runner` | ingress, Gitea, CI |
+| `journalctl -u nginx`, `-u tailscaled`, `-u gitea` | ingress, Gitea |
 
 The audit log is below `/var/log/mag-audit` (members of
 `mag-audit-readers`):
@@ -307,9 +302,9 @@ secret ever reaches it, `ops/security/secrets-scan.sh` finds where and
 
 - Cores 0-13 are the model's, 14-27 stay free for it. Everything else runs on CPUs 28-55:
   builds (`taskset -c 28-55`), deploys, one-off jobs, workers, VMs. Backups
-  and the CI runner use 42-55.
+  use 42-55.
 - Start any ad hoc heavy command with `taskset -c 28-55`.
-- The MI50 belongs to `mag-idol` alone. Its power cap stays at 78 W:
+- The MI50 belongs to `mag-idol` alone. Its power cap stays at 72 W:
   `ops/idol/power-cap.sh` only lowers it. Nothing may raise it, and no bot
   model and no scene uses the card. Heat is handled by the clocks
   (`ops/idol/gpu-clock.sh`): sclk levels 0-2 from 82 °C, only the lowest
@@ -324,7 +319,7 @@ secret ever reaches it, `ops/security/secrets-scan.sh` finds where and
 | --- | --- | --- |
 | `/var/lib/magbot/room` | messages, files, prompt logs, bots, settings, skills, plugins, `access.json`, `goals/<bot>.json` (an open browser task, outside the prompt log) | yes |
 | `/var/lib/mag-models` | verification stamps, control verbs, prefix slot files | no |
-| `/home/chris/models` | GGUF model files | no, never deleted |
+| `/home/chris/models` | GGUF model files | no |
 | `/var/lib/mag-idol/jobs` | MI50 jobs, one folder each | no |
 | `/home/chris/idol-mi50` | Idol, TripoSG and video environments and weights | no |
 | `/var/lib/mag-scene/jobs` | scenes and films | no |
@@ -336,12 +331,11 @@ secret ever reaches it, `ops/security/secrets-scan.sh` finds where and
 | `/var/backups/mag-stack/<id>` | rollback copy per release | no |
 | `/var/backups/mag-full` | backup archives | n/a |
 | `/opt/mag-scene`, `/opt/mag-stt`, `/opt/mag-audit` | installed layers | no |
-| `/var/lib/mag-archiv`, `/home/chris/models/_abgeloest` | what was retired: old model layers, room state, weights; nothing runs from here | no |
 | `/etc/mag-acme`, `/etc/mag-nginx`, `/etc/nginx`, `/etc/magbot`, `/etc/mag-audit` | configuration | yes |
 
 ## Never
 
-- delete a model file, including retired ones;
+- delete a model file of the running system without Chris's order;
 - start, stop or enable `mag-model@*.service` by hand or from a deploy; use
   `mag-modeld ctl`;
 - start a second download of a file another process has open;

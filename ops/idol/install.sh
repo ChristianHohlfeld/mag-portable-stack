@@ -90,8 +90,7 @@ fi
 # A video with its sound (h3gen.py): HyperFlow H3 Flash, licensed to the
 # owner personally, so nothing here fetches or builds it. The owner runs
 # ops/video/h3/fetch.sh and ops/video/h3/build.sh; until both are done the
-# worker refuses a video in words. (Wan 2.2 made the videos before; its
-# environment and weights stay where they are, unused.)
+# worker refuses a video in words.
 install -d -o "$MAG_OWNER" -g "$MAG_OWNER" -m 0700 /var/lib/mag-idol/jobs /var/lib/mag-idol/tmp
 mag_render /opt/mag-stack/current/ops/idol/mag-idol.tmpfiles.conf > /etc/tmpfiles.d/mag-idol.conf
 systemd-tmpfiles --create /etc/tmpfiles.d/mag-idol.conf

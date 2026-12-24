@@ -4,21 +4,19 @@ set -euo pipefail
 HERE=$(cd -- "$(dirname -- "$0")" && pwd)
 source "$HERE/common.sh"
 check_root
-part=all; target=''; apply=0; snapshot=latest; repo=local; use_lock=1
+part=all; target=''; apply=0; snapshot=latest; use_lock=1
 while (( $# )); do
  case "$1" in
  --part) part="$2"; shift 2;;
  --target) target="$2"; shift 2;;
  --snapshot) snapshot="$2"; shift 2;;
- --repo) repo="$2"; shift 2;;
  --apply) apply=1; shift;;
  --no-lock) use_lock=0; shift;;
  *) echo "Unknown argument $1" >&2; exit 2;;
  esac
 done
 case "$part" in room|gitea|cron|tailscale|config|all) ;; *) exit 2;; esac
-case "$repo" in local) ;; offsite) echo 'S3 offsite was removed; only --repo local exists' >&2; exit 2;; *) exit 2;; esac
-[[ "$snapshot" == latest || "$snapshot" =~ ^[a-f0-9]{8,64}$ || "$snapshot" =~ ^[0-9]{8}T[0-9]+Z-(daily|deploy|clear)$ ]] || exit 2
+[[ "$snapshot" == latest || "$snapshot" =~ ^[a-f0-9]{8,64}$ || "$snapshot" =~ ^[0-9]{8}T[0-9]+Z-(daily|deploy|manual)$ ]] || exit 2
 [[ $use_lock == 0 ]] || backup_lock
 # Never restore to / without an explicit apply; staging is mandatory.
 if [[ $apply == 0 ]]; then
@@ -28,23 +26,21 @@ else
 fi
 scratch=$(mktemp -d "$MAG_BACKUP_WORK/restore.XXXXXXXX")
 trap 'rm -rf -- "$scratch"' EXIT
-if [[ "$repo" == local ]]; then
-  root="${MAG_BACKUP_ROOT:-/var/backups/mag-full}"
-  if [[ ! -f "${RESTIC_REPOSITORY:-}/config" ]]; then
-    chosen=""
-    if [[ "$snapshot" != latest && -d "$root/$snapshot/repo" && -f "$root/$snapshot/VERIFIED" ]]; then
-      chosen="$root/$snapshot"
-      snapshot=latest
-    else
-      while IFS= read -r id; do
-        [[ -f "$root/$id/VERIFIED" && -d "$root/$id/repo" ]] || continue
-        chosen="$root/$id"
-      done < <(find "$root" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' 2>/dev/null | LC_ALL=C sort)
-    fi
-    [[ -n "$chosen" ]] || { echo 'No verified full backup' >&2; exit 1; }
-    export RESTIC_REPOSITORY="$chosen/repo"
-    echo "Restoring independent archive $(basename "$chosen")"
+root="$MAG_BACKUP_ROOT"
+if [[ ! -f "${RESTIC_REPOSITORY:-}/config" ]]; then
+  chosen=""
+  if [[ "$snapshot" != latest && -d "$root/$snapshot/repo" && -f "$root/$snapshot/VERIFIED" ]]; then
+    chosen="$root/$snapshot"
+    snapshot=latest
+  else
+    while IFS= read -r id; do
+      [[ -f "$root/$id/VERIFIED" && -d "$root/$id/repo" ]] || continue
+      chosen="$root/$id"
+    done < <(find "$root" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' 2>/dev/null | LC_ALL=C sort)
   fi
+  [[ -n "$chosen" ]] || { echo 'No verified full backup' >&2; exit 1; }
+  export RESTIC_REPOSITORY="$chosen/repo"
+  echo "Restoring independent archive $(basename "$chosen")"
 fi
 mkdir -p "$scratch/recovered"
 restic restore "$snapshot" --target "$scratch/recovered"
@@ -56,8 +52,8 @@ case "$part" in
  gitea) paths=(var/lib/gitea etc/gitea);;
  cron) paths=(etc/crontab etc/cron.d etc/cron.hourly etc/cron.daily etc/cron.weekly etc/cron.monthly var/spool/cron/crontabs);;
  tailscale) paths=(var/lib/tailscale);;
- config) paths=(etc/mag-acme etc/mag-nginx etc/nginx etc/magbot etc/default/mag-room etc/mag-stack etc/mag-audit var/lib/mag-audit etc/systemd/system var/lib/mag-deploy var/lib/mag-private-cutover opt/mag-stack etc/crontab etc/cron.d etc/cron.hourly etc/cron.daily etc/cron.weekly etc/cron.monthly var/spool/cron/crontabs);;
- all) paths=(var/lib/magbot/room var/lib/gitea etc/gitea etc/mag-acme etc/mag-nginx etc/nginx etc/magbot etc/default/mag-room etc/mag-stack etc/mag-audit var/lib/mag-audit etc/systemd/system var/lib/mag-deploy var/lib/mag-private-cutover opt/mag-stack etc/crontab etc/cron.d etc/cron.hourly etc/cron.daily etc/cron.weekly etc/cron.monthly var/spool/cron/crontabs var/lib/tailscale);;
+ config) paths=(etc/mag-acme etc/mag-nginx etc/nginx etc/magbot etc/default/mag-room etc/mag-stack etc/mag-audit var/lib/mag-audit etc/systemd/system opt/mag-stack etc/crontab etc/cron.d etc/cron.hourly etc/cron.daily etc/cron.weekly etc/cron.monthly var/spool/cron/crontabs);;
+ all) paths=(var/lib/magbot/room var/lib/gitea etc/gitea etc/mag-acme etc/mag-nginx etc/nginx etc/magbot etc/default/mag-room etc/mag-stack etc/mag-audit var/lib/mag-audit etc/systemd/system opt/mag-stack etc/crontab etc/cron.d etc/cron.hourly etc/cron.daily etc/cron.weekly etc/cron.monthly var/spool/cron/crontabs var/lib/tailscale);;
 esac
 destination="${target:-/}"
 # Preflight EVERY service prerequisite before copying ANY live path, so a

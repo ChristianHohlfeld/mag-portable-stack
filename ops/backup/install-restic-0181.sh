@@ -20,4 +20,4 @@ chmod 0755 "$tmp/restic"
 install -m 0755 -o root -g root "$tmp/restic" /usr/local/bin/.mag-restic-next
 mv -f /usr/local/bin/.mag-restic-next /usr/local/bin/restic
 /usr/local/bin/restic version
-echo 'Pinned restic 0.18.1 installed; next run migrate-passwordless.sh.'
+echo 'Pinned restic 0.18.1 installed.'

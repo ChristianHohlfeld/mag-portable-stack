@@ -237,7 +237,7 @@ def main():
         # Clocks first. Immediate throttle up, but no downward transition
         # near 88 C: a hysteresis latch prevents 1 Hz low/lowest oscillation.
         # Restoration requires a separate cool dwell at each lower level.
-        # The fixed 78 W cap must never be written.
+        # The fixed 72 W cap must never be written.
         (tmp / "temp").write_text("83")
         assert wait_clocks(lambda c: c[:2] == ("manual", "0 1 2"), "low sclk levels")[2] == "78000000\n"
         warm = order()

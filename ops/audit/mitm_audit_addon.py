@@ -11,20 +11,156 @@ Start (siehe mag-audit-webproxy.service):
   mitmdump -s /opt/mag-stack/current/ops/audit/mitm_audit_addon.py ...
 """
 import hashlib
+import ipaddress
 import json
 import os
 import socket
-import sys
+import threading
 import time
+from datetime import datetime, timezone
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from mag_audit_gateway import AuditWriter, REDACTOR, LOG_DIR, redact_headers  # noqa: E402
+LOG_DIR = os.environ.get("MAG_AUDIT_LOG_DIR", "/var/log/mag-audit")
+SECRETS_FILE = os.environ.get("MAG_AUDIT_SECRETS_FILE", "/etc/mag-audit/secrets.list")
+REDACT_HEADERS = {"authorization", "proxy-authorization", "cookie", "set-cookie",
+                  "x-api-key", "api-key", "x-auth-token", "x-subscription-token",
+                  "x-goog-api-key", "openai-organization"}
 
+
+# --------------------------------------------------------------------------- secrets
+class Redactor:
+    def __init__(self, path):
+        self.path = path
+        self.mtime = None
+        self.pairs = []  # (wert, name), längste zuerst
+        self.lock = threading.Lock()
+        self.reload()
+
+    def reload(self):
+        try:
+            st = os.stat(self.path)
+        except FileNotFoundError:
+            self.pairs, self.mtime = [], None
+            return
+        if st.st_mtime == self.mtime:
+            return
+        pairs = []
+        with open(self.path, encoding="utf-8") as fh:
+            for line in fh:
+                line = line.rstrip("\n")
+                if not line or line.lstrip().startswith("#") or "=" not in line:
+                    continue
+                name, value = line.split("=", 1)
+                if len(value) >= 6:  # sehr kurze Werte würden zu viel maskieren
+                    pairs.append((value, name.strip()))
+        pairs.sort(key=lambda p: len(p[0]), reverse=True)
+        with self.lock:
+            self.pairs, self.mtime = pairs, st.st_mtime
+
+    def text(self, s):
+        if not s or not self.pairs:
+            return s
+        for value, name in self.pairs:
+            if value in s:
+                s = s.replace(value, f"[SECRET:{name}]")
+        return s
+
+    def obj(self, o):
+        if isinstance(o, str):
+            return self.text(o)
+        if isinstance(o, list):
+            return [self.obj(x) for x in o]
+        if isinstance(o, dict):
+            return {self.text(k) if isinstance(k, str) else k: self.obj(v) for k, v in o.items()}
+        return o
+
+
+REDACTOR = Redactor(SECRETS_FILE)
+
+
+def redact_headers(headers):
+    out = {}
+    for k, v in headers.items():
+        out[k] = "[REDACTED]" if k.lower() in REDACT_HEADERS else REDACTOR.text(v)
+    return out
+
+
+# --------------------------------------------------------------------------- writer
+class AuditWriter:
+    """Tagesdateien /var/log/mag-audit/YYYY/MM/DD/<name> mit SHA-256-Hash-Kette (eine Kette pro Datei/Prozess)."""
+
+    def __init__(self, base, name="events.jsonl"):
+        self.base = base
+        self.name = name
+        self.lock = threading.Lock()
+        self.cur_path = None
+        self.fh = None
+        self.prev = None
+
+    def _open_for(self, now):
+        path = os.path.join(self.base, now.strftime("%Y"), now.strftime("%m"),
+                            now.strftime("%d"), self.name)
+        if path == self.cur_path:
+            return
+        if self.fh:
+            self.fh.close()
+        os.makedirs(os.path.dirname(path), mode=0o2750, exist_ok=True)
+        prev = None
+        if os.path.exists(path):
+            prev = self._last_hash(path)
+        if prev is None:
+            prev = self._previous_day_hash(now)
+        self.fh = open(path, "a", encoding="utf-8")
+        os.chmod(path, 0o640)
+        self.cur_path, self.prev = path, prev or ("0" * 64)
+
+    @staticmethod
+    def _last_hash(path):
+        try:
+            with open(path, "rb") as fh:
+                fh.seek(0, 2)
+                size = fh.tell()
+                fh.seek(max(0, size - 1024 * 1024))
+                lines = fh.read().splitlines()
+            for line in reversed(lines):
+                try:
+                    return json.loads(line)["hash"]
+                except Exception:
+                    continue
+        except FileNotFoundError:
+            pass
+        return None
+
+    def _previous_day_hash(self, now):
+        # Kette über Tagesgrenzen: letzten Hash der jüngsten älteren Datei suchen.
+        best = None
+        for root, _dirs, files in os.walk(self.base):
+            if self.name in files:
+                p = os.path.join(root, self.name)
+                if best is None or p > best:
+                    best = p
+        return self._last_hash(best) if best else None
+
+    def write(self, record):
+        now = datetime.now(timezone.utc)
+        record = REDACTOR.obj(record)
+        with self.lock:
+            self._open_for(now)
+            record["ts"] = now.isoformat(timespec="milliseconds")
+            record["prev_hash"] = self.prev
+            body = json.dumps(record, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+            h = hashlib.sha256((self.prev + body).encode("utf-8")).hexdigest()
+            line = body[:-1] + f',"hash":"{h}"}}\n'
+            self.fh.write(line)
+            self.fh.flush()
+            os.fsync(self.fh.fileno())
+            self.prev = h
+
+
+# --------------------------------------------------------------------------- web proxy
 INLINE_MAX = int(os.environ.get("MAG_AUDIT_INLINE_MAX", str(2 * 1024 * 1024)))
 BLOB_MAX = int(os.environ.get("MAG_AUDIT_BLOB_MAX", str(200 * 1024 * 1024)))
 BLOB_DIR = os.path.join(LOG_DIR, "blobs")
 # Zuordnung Client-IP oder Netz -> Agent-Name, z.B. "10.88.0.11=agent1,10.88.0.0/24=agent1,127.0.0.1=host"
-import ipaddress  # noqa: E402
 CLIENT_MAP, CLIENT_NETS = {}, []
 for _kv in filter(None, os.environ.get("MAG_AUDIT_CLIENT_MAP", "").split(",")):
     _k, _v = _kv.split("=", 1)
@@ -180,7 +316,6 @@ class BrowserPassthrough:
             return
         host, port = data.server.address
         try:
-            import ipaddress
             if ipaddress.ip_address(host).version == 4:
                 return
         except ValueError:

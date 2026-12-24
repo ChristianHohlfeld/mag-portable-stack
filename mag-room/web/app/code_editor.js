@@ -225,5 +225,5 @@
     return iframe;
   }
 
-  MAG.codeEditor = { draft, editor, html, language, previewable, frame };
+  MAG.codeEditor = { editor, html, language, previewable, frame };
 })();

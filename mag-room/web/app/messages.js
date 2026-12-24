@@ -20,8 +20,8 @@
 
   // ---- markdown -----------------------------------------------------------
   if (window.marked) marked.setOptions({ gfm: true, breaks: true });
-  // `live`: the text is still being written. Long code is then left plain
-  // and coloured once at the end, so a phone keeps up with the stream.
+  // `live`: the text is still being written. Code is then a plain block and
+  // becomes an editor once at the end, so a phone keeps up with the stream.
   function markdown(text, live, scope = '') {
     if (!window.marked || !window.DOMPurify) return el('div', { class: 'md', text });
     const html = DOMPurify.sanitize(marked.parse(text || ''), { FORBID_TAGS: ['style', 'form', 'input', 'iframe', 'object', 'embed'], FORBID_ATTR: ['style', 'onerror', 'onclick'] });
@@ -476,9 +476,9 @@
     let parsed;
     try { parsed = new URL(url, location.href); } catch { return ''; }
     if (parsed.protocol !== 'https:') return '';
-    const zone = String(S.zone || 'bot.stardenburg.de').toLowerCase();
+    const zone = String(S.zone || '').toLowerCase();
     const host = parsed.hostname.toLowerCase();
-    if (!host.endsWith('.' + zone)) return '';
+    if (!zone || !host.endsWith('.' + zone)) return '';
     const slug = host.slice(0, -(zone.length + 1));
     if (!slug || slug.includes('.')) return '';
     const bot = (S.bots || []).find((b) => b.id === slug || String(b.name || '').toLowerCase() === slug ||
@@ -898,7 +898,7 @@
     const m3 = m.model3d, card = el('div', { class: 'm3 image ' + m3.state });
     const running = m3.state === 'queued' || m3.state === 'running';
     const video = m3.kind === 'video', h3 = video && m3.model === 'h3';
-    const model = (h3 ? 'KI-generiert · MiniMax H3 · mit Ton' : video ? 'Wan 2.2' : 'FLUX.2 klein')   // Wan: videos from before H3
+    const model = (h3 ? 'KI-generiert · MiniMax H3 · mit Ton' : video ? 'Video' : 'FLUX.2 klein')
       + (h3 && m3.continues ? ' · fortgesetzt, ' + (m3.total_seconds || '') + ' s' : '');
     const sub = m3.state === 'done' ? (m3.took ? model + ' · ' + MAG.dur(m3.took * 1000) : model)
       : m3.state === 'error' ? (m3.error || 'Fehler') : m3.state === 'cancelled' ? 'Abgebrochen' : m3.state === 'queued' ? waiting(m3) : m3.stage || 'Malt';

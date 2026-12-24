@@ -514,14 +514,14 @@
       wake();
     };
     canvas.addEventListener('wheel', wheel, { passive: false });
-    const resize = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(draw);
-    resize?.observe(canvas);
-    const intersection = 'IntersectionObserver' in window ? new IntersectionObserver((entries) => {
+    const resize = new ResizeObserver(draw);
+    resize.observe(canvas);
+    const intersection = new IntersectionObserver((entries) => {
       if (disposed) return;
       visible = entries[entries.length - 1].isIntersecting;
       if (visible) wake();
-    }) : null;
-    intersection?.observe(canvas);
+    });
+    intersection.observe(canvas);
     const onLost = (e) => {
       e.preventDefault(); lost = true;
       if (frame) cancelAnimationFrame(frame);
@@ -540,8 +540,8 @@
     cleanup.push(() => {
       if (frame) cancelAnimationFrame(frame);
       frame = 0;
-      resize?.disconnect();
-      intersection?.disconnect();
+      resize.disconnect();
+      intersection.disconnect();
       canvas.removeEventListener('wheel', wheel);
       canvas.removeEventListener('webglcontextlost', onLost);
       canvas.removeEventListener('webglcontextrestored', onRestored);
@@ -565,16 +565,16 @@
   // DOM removal also catches sheet close, chat reset, filter rerenders and
   // replacements outside this module. A synchronous DOM move is not removal.
   const records = new Map();
-  const watcher = 'IntersectionObserver' in window ? new IntersectionObserver((entries) => {
+  const watcher = new IntersectionObserver((entries) => {
     for (const entry of entries) {
       if (!entry.isIntersecting) continue;
       watcher.unobserve(entry.target);
       const record = records.get(entry.target);
       if (record) boot(entry.target, record);
     }
-  }, { rootMargin: '300px' }) : null;
+  }, { rootMargin: '300px' });
   function drop(canvas) {
-    watcher?.unobserve(canvas);
+    watcher.unobserve(canvas);
     const record = records.get(canvas);
     if (!record) return;
     records.delete(canvas);
@@ -612,9 +612,7 @@
   const sweep = () => {
     for (const canvas of records.keys()) if (!canvas.isConnected) drop(canvas);
   };
-  if ('MutationObserver' in window) {
-    new MutationObserver(sweep).observe(document.documentElement, { childList: true, subtree: true });
-  }
+  new MutationObserver(sweep).observe(document.documentElement, { childList: true, subtree: true });
 
   MAG.viewer3d = {
     reset(canvas) { canvas._viewer?.reset(); },
@@ -632,7 +630,7 @@
         if (records.get(canvas) !== record) return;
         if (!canvas.isConnected) return drop(canvas);
         record.stage = canvas.closest('.stage');
-        if (now || !watcher) boot(canvas, record);
+        if (now) boot(canvas, record);
         else watcher.observe(canvas);
       });
     },

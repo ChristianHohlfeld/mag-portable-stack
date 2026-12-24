@@ -17,16 +17,16 @@
   const fallback = (f) => el('span', { class: 'ico-big' }, MAG.icon(f.group === 'Szenen' ? 'film' : MODEL.test(f.name) ? 'cube' : 'file'), el('b', { text: ext(f) }));
   const badge = (f) => f.kind === 'video' ? 'play' : f.kind === 'audio' ? 'speak' : MODEL.test(f.name) ? (f.group === 'Szenen' ? 'film' : 'cube') : null;
   // The first lines of a file whose content is text (a text file, a document), loaded when the tile comes into view.
-  const reader = 'IntersectionObserver' in window ? new IntersectionObserver((seen) => {
+  const reader = new IntersectionObserver((seen) => {
     for (const e of seen) if (e.isIntersecting) { reader.unobserve(e.target); e.target._load?.(); }
-  }, { rootMargin: '200px' }) : null;
+  }, { rootMargin: '200px' });
   function excerpt(f) {
     const box = el('span', { class: 'excerpt' }, el('b', { text: ext(f) }));
     box._load = () => MAG.api('GET', '/api/file/' + encodeURIComponent(f.file) + '/excerpt').then((out) => {
       const text = (out.text || '').trim();
       box.replaceWith(text ? el('span', { class: 'excerpt' }, el('b', { text: ext(f) }), el('span', { class: 'lines', text: text.slice(0, 600) })) : fallback(f));
     }, () => box.replaceWith(fallback(f)));
-    if (reader) reader.observe(box); else box._load();
+    reader.observe(box);
     return box;
   }
   function glbLiveTile(f, picture) {
@@ -127,6 +127,5 @@
     });
   }
 
-  MAG.chatFiles = open;
   $('#files')?.addEventListener('click', open);
 })();

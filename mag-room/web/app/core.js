@@ -255,8 +255,6 @@
         try { session.playbackState = phase === 'playing' ? 'playing' :
           phase === 'paused' ? 'paused' : 'none'; } catch (_) {}
       }
-      document.dispatchEvent(new CustomEvent('mag-audio-state', {
-        detail: {state:phase,owner:focus?.kind || ''} }));
     };
     const release = owner => {
       if (focus && focus.owner !== owner) return;
@@ -330,8 +328,7 @@
         session.setActionHandler('play',resumeFocus);
       } catch (_) {}
     }
-    return {claim,release,stop,pause,resume:resumeFocus,
-      get state(){return phase},get owner(){return focus?.owner}};
+    return {claim,release,stop,pause};
   })());
   // The timeline and the bot sheet describe the same server state.
   MAG.goalStatus = (goal) => {

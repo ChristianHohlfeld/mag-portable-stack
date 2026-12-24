@@ -16,7 +16,7 @@
   const { MAG } = window, S = MAG.state;
   const synth = window.speechSynthesis;
   const systemOk = !!synth && typeof window.SpeechSynthesisUtterance === 'function';
-  const AudioCtx = window.AudioContext || window.webkitAudioContext;
+  const AudioCtx = window.AudioContext;
   const modelPossible = typeof Worker === 'function' && !!AudioCtx && typeof fetch === 'function';
   const GOOD_VOICE = /natural|premium|siri|enhanced|neural|online/i;
   const ROBOT_VOICE = /espeak|mbrola|festival|flite|pico|ekho/i;

@@ -12,7 +12,7 @@
   const { MAG } = window, { $ } = MAG;
   const WARM_MS = 60000, GAP_MS = 160;
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-  const can = () => !!(navigator.mediaDevices?.getUserMedia && window.AudioWorkletNode && (window.AudioContext || window.webkitAudioContext));
+  const can = () => !!(navigator.mediaDevices?.getUserMedia && window.AudioWorkletNode && window.AudioContext);
   let input, button;
   let ctx = null, stream = null, source = null, node = null, module = null; // the audio path, kept while warm
   let asked = null;      // a getUserMedia that is under way
@@ -95,7 +95,7 @@
           break;
         } catch (err) {
           // A lost answer is asked for again with the same number; the server hears nothing twice.
-          if (err.fatal || ++failures > 4 || s.discarded) throw err;
+          if (err.fatal || ++failures > 4) throw err;
           await sleep(300 * failures);
         }
       }
@@ -112,7 +112,7 @@
     paint();
     try {
       // The audio context has to start inside the tap (iOS); the microphone may already be on its way.
-      ctx ||= new (window.AudioContext || window.webkitAudioContext)({ latencyHint: 'interactive' });
+      ctx ||= new AudioContext({ latencyHint: 'interactive' });
       const running = ctx.state === 'running' ? null : ctx.resume();
       module ||= ctx.audioWorklet.addModule('/app/capture.js?v=' + encodeURIComponent(MAG.assets)).catch((err) => { module = null; throw err; });
       const [media] = await Promise.all([ask(), module, running]);
@@ -134,18 +134,16 @@
         meter();
       };
       node.port.postMessage('start');
-      s.pumping = pump(s).catch((err) => { if (current === s && !s.discarded) { MAG.toast(why(err), true); void stop({ failed: true }); } });
+      s.pumping = pump(s).catch((err) => { if (current === s) { MAG.toast(why(err), true); void stop({ failed: true }); } });
     } catch (err) {
       if (current === s) { current = null; paint(); release(); MAG.toast(why(err), true); }
     }
   }
 
-  // Ends the dictation and waits for its last words. `discard` drops them
-  // (the message was sent, or the text was edited by hand meanwhile).
+  // Ends the dictation and waits for its last words.
   function stop(opts) {
     const s = current;
     if (!s) return Promise.resolve();
-    if (opts?.discard) { s.detached = true; s.discarded = true; }
     if (s.stopping) return s.stopping;
     s.stopping = (async () => {
       paint();
@@ -156,7 +154,7 @@
         await Promise.race([flushed, sleep(300)]);
       }
       s.stopped = true;
-      if (s.discarded || opts?.failed || !s.pumping) MAG.fetch('/api/stt/live?sid=' + s.id, { method: 'DELETE' }).catch(() => {});
+      if (opts?.failed || !s.pumping) MAG.fetch('/api/stt/live?sid=' + s.id, { method: 'DELETE' }).catch(() => {});
       else await Promise.race([s.pumping, sleep(15000)]);
       if (current === s) current = null;
       paint();
@@ -172,7 +170,6 @@
     active: () => !!current,
     // For the composer: the text is complete before it is sent.
     finish: () => stop(),
-    discard: () => stop({ discard: true }),
   };
 
   document.addEventListener('DOMContentLoaded', () => {

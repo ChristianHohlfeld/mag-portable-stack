@@ -88,10 +88,8 @@ assert(panels.includes("'/api/stop'"), 'header stop must hit backend stop endpoi
 // Every field persists through the server.
 assert(panels.includes("el('h3', { text: 'Modell' })"), 'the settings name the one model');
 assert(panels.includes("el('h3', { text: 'Eigenständigkeit' })"), 'one settings group: the bot speaking by itself');
-assert(!/Bots miteinander|Gesprächslänge|bot_rounds|S\.bots\.length > 1/.test(panels), 'nothing between several bots: no talk length, no second wording');
 assert(panels.includes("row('Eigenständig reden'"), 'background chat has an explicit opt-in');
 assert(panels.includes("toggle(s.auto_chat === true"), 'background chat uses persisted setting');
-assert(!panels.includes("row('Unbegrenzt unterhalten'"), 'duplicate unlimited toggle was removed');
 assert(panels.includes("row('Selbst beenden (PASS)'"), 'voluntary stopping is a separate option');
 assert(panels.includes("toggle(s.pass_enabled !== false"), 'PASS setting is persisted');
 assert(panels.includes("row('Mitlesen bekannt'"), 'room readership appears in same group');

@@ -249,7 +249,7 @@
       } else audio.volume = Math.max(0, Math.min(1, value));
     }
     function audioGraph() {
-      const Context = window.AudioContext || window.webkitAudioContext;
+      const Context = window.AudioContext;
       if (!Context || audioContext) return;
       try {
         audioContext = new Context();
@@ -555,7 +555,7 @@
     function watchMic() {
       window.addEventListener('pagehide', leave);
       document.addEventListener('visibilitychange', hidden);
-      if (window.MutationObserver && document.body) {
+      if (document.body) {
         observer = new MutationObserver(() => { if (!box.isConnected) leave(); });
         observer.observe(document.body, { childList: true, subtree: true });
       }
@@ -677,5 +677,5 @@
     return box;
   }
 
-  MAG.voiceover = { player, supportedMime, formatOf, micError, latest, LANES };
+  MAG.voiceover = { player, latest };
 })();

@@ -108,6 +108,6 @@
 
   window.MAG.screenAwake = {
     supported, enabled: () => enabled, active: () => !!held && !held.released,
-    set, request,
+    set,
   };
 })();

@@ -14,18 +14,20 @@ hand, a minor version for new features, a patch for fixes.
   share of every big step: the matrix products by tokens, the attention by
   heads (`ops/video/h3/three-cards-ggml.patch`, `three-cards.patch`,
   `GGML_CUDA_MGPU=0,1,2` in `mag-h3d.service` and for sd-cli).
-  - Measured with the same clip (5 s, 864x480, four steps, same seed): sampling
-    210 s instead of 478 s, the whole generation 241 s instead of 517 s.
+  - Measured as jobs of Idol's line with the words and seed of jobs made
+    before: a 5 s clip (864x480) takes 250 s instead of 529 s, a 10 s clip
+    (640x640, from a picture) 722 s instead of 1656 s.
   - The values are the ones a single card computes (a whole step compared
     value by value: none different). The shares tune themselves to what each
     card gets done.
-  - Each card stays at 72 W and works about two thirds of the time: about
-    70 °C in the test instead of 86-90 °C, so the clock limits and holds of
-    the heat guard are no longer reached by a clip.
+  - Each card stays at 72 W and works about two thirds of the time: a 5 s
+    clip leaves the hottest card at 66 °C instead of 86-90 °C; a 10 s clip
+    reaches the first clock limit (82 °C) and no hold.
   - `mag-h3d` runs on CPUs 28-41 with 14 threads (was 28-55 with 28): its
     work is on the cards, and 42-55 are the hyperthreads next to the model.
   - The worker's "how busy is the card" is the busiest of the MI50s.
-  - `ops/video/h3/build.sh` has to be run once on the host for the new h3d.
+  - `ops/video/h3/build.sh` has to be run once on the host for the new h3d
+    (done on mag).
 
 - The model runs on the second processor (Chris, 2026-12-24): cores 14-27 with
   the memory of NUMA node 1 instead of cores 0-13 and node 0. The first

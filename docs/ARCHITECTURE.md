@@ -910,16 +910,19 @@ there: a run of matrix products with their scalings and activation along the
 tokens (in ggml's HIP backend, with ggml's own code on every card), the
 attention along its heads (in our kernel). The other two cards keep their own
 copy of the weights they multiply with, made when a weight is first used and
-dropped when the first card's memory is written or freed, so nothing stays
-on them after a clip. What crosses between two cards goes through pinned host memory,
+dropped when the first card's memory is written or freed, so they are gone
+after a clip. What crosses between two cards goes through pinned host memory,
 read on a stream of the one card while a stream of the other already writes
 (9.7 GB/s instead of the 5.5 GB/s of a plain copy). Every kind of step keeps
 its own shares and moves them to where the three cards finish together, so a
 card that is slower (its copies, its heat, other work on it) gets less. The
 split changes no value: each token and each head is computed as on one card
 (checked on a whole step: 222 shared operations, 28 billion values, none
-different). A 5 s clip samples in 210 s instead of 478 s, with the cards at
-about 70 °C instead of 86-90 °C, because each works two thirds of the time. A card
+different). Measured through Idol's line with the words and seed of earlier
+jobs (2026-12-24): a 5 s clip takes 250 s instead of 529 s (sampling 206 s
+instead of 478 s) with the hottest card at 66 °C instead of 86-90 °C; a 10 s
+clip takes 722 s instead of 1656 s (sampling 609 s instead of 1551 s) and
+reaches the first clock limit at 82 °C, no hold. A card
 that is missing is left out and the rest makes the clip; without
 `GGML_CUDA_MGPU` everything is on one card as before.
 `mag-h3d` is stable-diffusion.cpp's server from the same

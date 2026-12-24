@@ -72,8 +72,7 @@ static Val cfg() {
            {"max_bot_ram_gib", 24},
            {"max_bot_disk_gib", 32},
            {"disk_bytes_sec", 40000000},
-           {"disk_iops_sec", 400},
-           {"keep_saves", 4}})
+           {"disk_iops_sec", 400}})
     v[p.first] = p.second;
   v["network"] = "default";
   v["base_url"] = "";
@@ -1034,8 +1033,7 @@ static void keep_newest(const std::string &n) {
     if (e.is_directory() && !fs::is_symlink(e) && e.path().filename().string()[0] != '.' && fs::exists(e.path() / "META.json"))
       all.push_back(e.path());
   std::sort(all.begin(), all.end());
-  const size_t keep = (size_t)std::max(1L, num(cfg(), "keep_saves"));
-  for (size_t i = 0; i + keep < all.size(); ++i) {
+  for (size_t i = 0; i + 1 < all.size(); ++i) {
     std::cout << "Removed old save " << all[i].filename().string() << '\n';
     fs::remove_all(all[i]);
   }

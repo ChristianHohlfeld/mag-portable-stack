@@ -130,8 +130,8 @@ sudo magbot doctor                          # KVM present, number of bots
   `/var/lib/libvirt/images/magbot/saves/<vm>/<stamp>-<kind>/` (compressed
   overlay and `META.json`). Kinds: `daily` (`mag-bot-saves.timer`, 04:15),
   `manual` (sheet or CLI), `chat` (backup on request),
-  `vor-wiederherstellung` (the disk a restore replaced). The newest four are
-  kept per VM. A save needs the overlay's size plus 30 GiB free.
+  `vor-wiederherstellung` (the disk a restore replaced). Only the newest is
+  kept per VM (after a restore: the disk it replaced). A save needs the overlay's size plus 30 GiB free.
 - **Restore** from the sheet is the normal way: the room ends the bot's
   turn, keeps it out of the chat until the VM is back, and repeats the
   restore after its own restart. On the command line `<SAVE_ID>` is a

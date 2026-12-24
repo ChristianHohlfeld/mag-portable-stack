@@ -759,8 +759,8 @@ a `META.json`. A running VM keeps running: an external disk-only snapshot
 (file systems frozen through the guest agent where it answers) makes the
 overlay read-only for the copy, and a shallow block commit takes what was
 written meanwhile back into it. A save that was cut off is settled at the
-next save or restore. The newest four saves per VM are kept
-(`keep_saves`); there must be at least the overlay's size plus 30 GiB free.
+next save or restore. Only the newest save per VM is kept (after a restore
+that is the disk it replaced); there must be at least the overlay's size plus 30 GiB free.
 
 - `mag-bot-saves.timer` runs `mag-bot-saves@daily.service`
   (`magbot save-all daily`) every night at 04:15 Europe/Berlin.

@@ -284,7 +284,7 @@ soft env MAG_MODELD_BIN="$RELEASE/bin/mag-modeld" bash "$RELEASE/ops/models/inst
 # The bots' sites (<name>.bot.stardenburg.de): vhost and publisher.
 soft bash "$SOURCE/ops/bots/install.sh"
 soft systemctl enable --now mag-stack-check.timer
-# Every bot VM is saved each night (magbot save-all; the last four per bot).
+# Every bot VM is saved each night (magbot save-all; the newest stays).
 soft systemctl enable --now mag-bot-saves.timer
 soft bash "$SOURCE/ops/boot/ensure-boot.sh"
 MAG_RELEASE_ID="$RELEASE_ID" MAG_RELEASE_PREVIOUS_FILE="$BACKUP/previous-release" \

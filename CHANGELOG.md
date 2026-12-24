@@ -8,6 +8,10 @@ hand, a minor version for new features, a patch for fixes.
 
 ## Unreleased
 
+- One save per bot VM (Chris, 2026-12-24: Claude decides): each new save
+  removes the older ones, the switch `keep_saves` is gone. The nightly save
+  stays, so there is always one state of the VM to go back to, about 9 GiB
+  instead of 36.
 - The whole-system backup runs on request only (Chris, 2026-12-24: "Alte
   Backups löschen"): `mag-backup-system.timer` is gone, so the weekly copy
   of about 70 GiB onto mag's own disk does not come back. "Gesamtsystem

@@ -52,16 +52,19 @@ printf '%s draft=%s mmproj=%s\n' "$("$(dirname "$CONF")/mag-modeld" --config "$C
 # Physical cores of one socket only; the hyperthread siblings 28-55 stay free
 # for builds, VMs and Idol. Memory is bound to the same node before the
 # weights are read (load-mode mlock: private, node-local, never swapped).
-# One slot, no host prompt cache, no context checkpoints, full-size SWA cache:
-# the slot holds exactly the room's prompt log, and the server can roll it
-# back or shift it (--cache-reuse) instead of evaluating it again. Batch 512
-# keeps Stop responsive during a long prompt evaluation.
+# One slot, no host prompt cache: the slot holds exactly the room's prompt
+# log. The model is a hybrid (state-space layers beside attention): its state
+# cannot be cut back token by token, so the server keeps context checkpoints
+# (its default) and goes back to one when the log's tail changed. No
+# --cache-reuse: shifting a kept tail is not possible with such a state, and
+# the server then went on from a checkpoint of the old log. Batch 512 keeps
+# Stop responsive during a long prompt evaluation.
 exec numactl --physcpubind="$cpus" --membind="$node" "$BIN" \
   --model "$model" --alias "$bot" --host 127.0.0.1 --port "$port" \
   --ctx-size "$ctx" --parallel 1 --threads "$threads" --threads-batch "$threads" --numa numactl \
   --load-mode mlock --lazy-mode off --device none --n-gpu-layers 0 \
   --jinja --reasoning-format auto \
-  --cache-ram 0 --ctx-checkpoints 0 --swa-full --cache-reuse 256 \
+  --cache-ram 0 \
   --batch-size 512 --ubatch-size 512 \
   "${extra[@]}" "${draft_args[@]}" "${vision_args[@]}" \
   --slots --slot-save-path "$SLOTS" --no-ui

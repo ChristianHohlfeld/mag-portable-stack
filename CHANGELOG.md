@@ -8,6 +8,18 @@ hand, a minor version for new features, a patch for fixes.
 
 ## Unreleased
 
+- The one model is NVIDIA Nemotron 3.5 Lightning 30B-A3B (Q4_K_M, bartowski
+  GGUF, with its MTP drafter) in place of Gemma 4 (Chris, 2026-12-24). Same
+  bot ID `lena`, port and cores; the room shows it as "Nemotron".
+  - It reads text only: the bot no longer sees pictures in the chat.
+  - Its state is a hybrid of state-space layers and attention. The launcher
+    therefore keeps the server's context checkpoints and drops
+    `--cache-reuse`: with it the server went on from a checkpoint of the old
+    log after a cut. After a cut the room restores the saved system prefix,
+    so only the kept tail is read again.
+  - What the room reads when markup arrives raw is this model's: ChatML
+    turns, `<tool_call>` with `<function=…>` and `<parameter=…>`, `<think>`.
+    Gemma's channel and tool-call tokens are no longer known.
 - One save per bot VM (Chris, 2026-12-24: Claude decides): each new save
   removes the older ones, the switch `keep_saves` is gone. The nightly save
   stays, so there is always one state of the VM to go back to, about 9 GiB

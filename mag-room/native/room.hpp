@@ -829,7 +829,7 @@ private:
       bots_ = Val::array();
       // One model, one bot (ops/models/models.json). Its internal id stays
       // "lena": the model unit, its slot and the saved messages carry it.
-      bots_.push(default_bot("lena", "Gemma"));
+      bots_.push(default_bot("lena", "Nemotron"));
       changed = true;
     }
     for (auto &b : *bots_.arr) {

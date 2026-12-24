@@ -2834,7 +2834,7 @@ class RoomContract(unittest.TestCase):
     def test_a_model_that_loses_its_way_is_ended_and_leaves_no_mess(self):
         r = self.room
         state = pathlib.Path(r.env["MAG_ROOM_STATE"])
-        markup = ("<|channel>", "<channel|>", "<tool_call|>", "<|tool_call>", "\\n")
+        markup = ("<|im_start|>", "<|im_end|>", "<tool_call>", "</tool_call>", "\\n")
 
         def answer(bot="lena"):
             return [m for m in r.messages() if m["from"] == bot][-1]
@@ -2849,13 +2849,12 @@ class RoomContract(unittest.TestCase):
             r.say(text)
             r.idle(40)
             return answer(bot)
-        # 1. A tool call runs away (Gemma, 2026-11-11): the model closes a string
-        #    with a plain quote, the server keeps reading it as that string,
-        #    and the model writes its markup and its answer again and again
-        #    until its tokens run out. The room ends the generation at the
-        #    first tag, calls what was meant, and the log stays readable.
-        circle = "\\n<|channel>thought\\n<channel|>Die neue Szene ist bereit! Ich habe eine längere Abfolge eingebaut. 🦊✨|"
-        away = '{"fact":"Chris mag längere Szenen\\"}<tool_call|><tool_call|>' + circle * 80
+        # 1. A tool call runs away: behind its arguments the model writes
+        #    its markup and its answer again and again until its tokens run
+        #    out. The room ends the generation at the first tag, calls what
+        #    was meant, and the log stays readable.
+        circle = "\\n<|im_start|>assistant\\nDie neue Szene ist bereit! Ich habe eine längere Abfolge eingebaut. 🦊✨|"
+        away = '{"fact":"Chris mag längere Szenen"}</tool_call><|im_end|>' + circle * 80
         r.lena.delay = 0.004
         m = ask("lena", {"content": "", "raw_tool_calls": [{"name": "remember", "arguments": away}]}, "Notiert.")
         step = [p for p in m["parts"] if p["k"] == "step"][0]
@@ -2873,9 +2872,9 @@ class RoomContract(unittest.TestCase):
         self.assertIn("kein gültiges JSON-Objekt", step["output"])
         self.assertEqual([c["function"]["arguments"] for x in r.lena.chats()[-1]["messages"] for c in x.get("tool_calls") or []][-1], "{}")
         self.assertEqual((r.lena.refused, len(r.api("GET", "/api/bot/lena/memory")[1]["memory"])), (0, 1))
-        # 3. Raw channel markup in an answer is read, never shown: Gemma's thoughts.
+        # 3. Raw markup in an answer is read, never shown: the model's thoughts.
         r.lena.delay = 0
-        m = ask("lena", "<|channel>thought\nKurz überlegen.<channel|>Die Antwort ist 4.<channel|>")
+        m = ask("lena", "<think>\nKurz überlegen.</think>Die Antwort ist 4.<|im_end|>")
         self.assertEqual((m["text"], m["reasoning"], clean(m)), ("Die Antwort ist 4.", "Kurz überlegen.", True))
         # Thoughts are shown as an outline without its shared indent and without empty entries, or not at all.
         m = ask("lena", {"reasoning": "*   Status: Gemma ist da.\n    *   Ziel: antworten.\n    *   \n\n\n    *   Kurz bleiben.\n", "content": "Fertig."})
@@ -2920,7 +2919,7 @@ class RoomContract(unittest.TestCase):
         self.assertEqual((m["state"], m["text"], m.get("reasoning", "")), ("error", "", ""))
         self.assertIn("beim Nachdenken im Kreis gedreht", m["error"])
         # 6. A server error that quotes what the model wrote is one short line in the chat.
-        m = ask("lena", {"http_error": "Failed to parse input at pos 0: <|channel>thought\\n<channel|>" + "Die neue Szene ist bereit!\\n" * 200})
+        m = ask("lena", {"http_error": "Failed to parse input at pos 0: <|im_start|>assistant\\n" + "Die neue Szene ist bereit!\\n" * 200})
         self.assertEqual((m["state"], m["error"], clean(m)), ("error", "Failed to parse input at pos 0:", True))
         # 7. A log and a message from before all this: the log is repaired when
         #    it is read (the server would refuse every request), the message's
@@ -3696,7 +3695,7 @@ class RoomContract(unittest.TestCase):
             if i == 0:
                 return {"content": "", "tool_calls": [{"name": "browser_open", "arguments": {"url": "https://www.amazon.de/s?k=schrumpfschlauch"}}]}
             if i == 1:
-                return {"content": "", "reasoning": "<|tool_call>call:browser_click{n:28}<tool_call|>"}
+                return {"content": "", "reasoning": "<tool_call>\n<function=browser_click>\n<parameter=n>\n28\n</parameter>\n</function>\n</tool_call>"}
             if i < 5:
                 return {"content": "", "tool_calls": [{"name": "browser_scroll", "arguments": {"dy": 700}}]}
             if i == 5:

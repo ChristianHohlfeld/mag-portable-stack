@@ -66,7 +66,7 @@ inline bool is_pass(const std::string &text) {
   return core == "pass" || core == "(pass)" || core == "[pass]";
 }
 
-// A reply that is only a participant name ("Gemma", "[Gemma]", "**Chris:**"):
+// A reply that is only a participant name ("Nemotron", "[Nemotron]", "**Chris:**"):
 // the model echoed a transcript label and stopped. Never real content.
 inline bool name_only(const std::string &text, const std::vector<std::string> &names) {
   std::string core;
@@ -147,8 +147,8 @@ inline bool maybe_speaker_tag(const std::string &partial) {
   return false;
 }
 
-// While streaming: could this still end up as a bare name ("Ge", "[Gemma",
-// "Gemma (gpt-o")? Then hold the bubble; it may turn out to be silent.
+// While streaming: could this still end up as a bare name ("Ne", "[Nemotron",
+// "Nemotron (ne")? Then hold the bubble; it may turn out to be silent.
 inline bool maybe_name_only(const std::string &partial, const std::vector<std::string> &names) {
   const std::string c = lower(bare_token(partial));
   if (c.empty()) return true;

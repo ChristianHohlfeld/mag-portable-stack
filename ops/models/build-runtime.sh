@@ -38,7 +38,7 @@ fi
 git -C "$SRC" fetch -q --no-tags origin "$REV"
 git -C "$SRC" checkout -q --force --detach "$REV"
 [[ $(git -C "$SRC" rev-parse HEAD) == "$REV" ]] || exit 4
-for arch in GEMMA4 OPENAI_MOE; do
+for arch in NEMOTRON_H_MOE; do
   grep -Fq "LLM_ARCH_$arch" "$SRC/src/llama-arch.cpp" || { echo "runtime lacks $arch" >&2; exit 4; }
 done
 git -C "$SRC" apply "$PATCH"

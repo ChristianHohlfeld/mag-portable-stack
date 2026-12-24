@@ -53,15 +53,14 @@ struct ChatCallbacks {
 };
 
 // ---- what a model wrote, made fit for the chat ------------------------------
-// Control tokens of the model (Gemma 4). The server
-// reads them and hands on text, thoughts and tool calls. They reach the room
-// raw when its parser gives up, when a tool call runs away (see `chat`), or
-// inside an error that quotes what the model wrote. None of them is ever text
-// for the chat.
+// Control tokens of the model (Nemotron 3.5: ChatML turns, tool calls and
+// tool results in tags of their own). The server reads them and hands on
+// text, thoughts and tool calls. They reach the room raw when its parser
+// gives up, when a tool call runs away (see `chat`), or inside an error that
+// quotes what the model wrote. None of them is ever text for the chat.
 inline const std::vector<std::string> &control_tags() {
   static const std::vector<std::string> tags = {
-      "<|channel>", "<channel|>", "<|tool_call>", "<tool_call|>", "<|tool_response>", "<tool_response|>", "<|turn>", "<turn|>",
-      "<|\"|>", "<start_of_turn>", "<end_of_turn>", "<bos>", "<eos>"};
+      "<|im_start|>", "<|im_end|>", "<tool_call>", "</tool_call>", "<tool_response>", "</tool_response>", "<|endoftext|>"};
   return tags;
 }
 // Where the first control tag stands in a text, at or after `from`.
@@ -87,11 +86,10 @@ inline std::string short_error(std::string text) {
 }
 
 // Takes a model's content as it streams and tells text from thinking. Raw
-// channel markup is read for what it means: Gemma's <|channel>thought …
-// <channel|> is a thought, and so is <thought>, <think> or <thinking>, closed or not (a
-// partial "<thought" that is still arriving is held, never shown). A raw
-// tool call and a turn the model made up for somebody else are dropped,
-// every other tag just disappears. A line that is an English step plan
+// markup is read for what it means: <think>, <thought> or <thinking> is a
+// thought, closed or not (a partial "<thought" that is still arriving is
+// held, never shown). A raw tool call, a tool result and a turn the model
+// made up for somebody else are dropped, every other tag just disappears. A line that is an English step plan
 // ("Step 1: …") is the same kind of note: the step card already shows the
 // action, so the line is not text. Inside code (a fenced block, an inline
 // span) nothing is markup: a bot may well explain a prompt format.
@@ -103,7 +101,7 @@ public:
     while (i < pend_.size()) {
       const size_t lt = pend_.find('<', i);
       if (mode_ == HEAD) {
-        // The name of a channel or the role of a turn, up to the end of its line.
+        // The role of a turn, up to the end of its line.
         const size_t nl = pend_.find('\n', i), end = std::min(nl, lt);
         head_ += pend_.substr(i, end == std::string::npos ? std::string::npos : end - i);
         if (end == std::string::npos && head_.size() < 40) { i = pend_.size(); break; }
@@ -125,7 +123,7 @@ public:
       if (tag.empty() && (partial || th == 1)) { pend_.erase(0, lt); return; } // the rest of the tag is still to come
       if (!tag.empty()) {
         i = lt + tag.size();
-        take(tag, text, thought);
+        take(tag);
         continue;
       }
       if (th == 2 || th == 3) {
@@ -153,7 +151,6 @@ public:
 
 private:
   enum Mode { TEXT, THOUGHT, DROP, HEAD } mode_ = TEXT;
-  char kind_ = 0; // of a head: 'c' channel, 't' turn role
   std::string pend_, head_, line_; // line_: the text line still arriving, so a step plan can be dropped whole
   bool fence_ = false, inline_ = false; // the text is inside a code block / an inline code span
   size_t ticks_ = 0;                    // backticks in a row, so far
@@ -247,19 +244,16 @@ private:
   void open() {
     const std::string head = trim(head_);
     head_.clear();
-    if (kind_ == 'c') mode_ = THOUGHT; // "thought"; no other channel is known
-    else mode_ = starts_with(head, "model") || starts_with(head, "assistant") ? TEXT : DROP;
+    mode_ = starts_with(head, "assistant") ? TEXT : DROP;
   }
-  void take(const std::string &tag, std::string &text, std::string &thought) {
-    if (tag == "<|channel>") { mode_ = HEAD; kind_ = 'c'; }
-    else if (tag == "<|turn>" || tag == "<start_of_turn>") { mode_ = HEAD; kind_ = 't'; }
-    else if (tag == "<|tool_call>" || tag == "<|tool_response>") mode_ = DROP;
-    else if (tag == "<|\"|>") put("\"", text, thought);
-    else if (tag != "<bos>" && tag != "<eos>") mode_ = TEXT; // a closing tag ends what it closed
+  void take(const std::string &tag) {
+    if (tag == "<|im_start|>") mode_ = HEAD;
+    else if (tag == "<tool_call>" || tag == "<tool_response>") mode_ = DROP;
+    else if (tag != "<|endoftext|>") mode_ = TEXT; // a closing tag ends what it closed
   }
 };
 
-// A model's thoughts as text for the chat. Gemma thinks in an indented
+// A model's thoughts as text for the chat. A model may think in an indented
 // outline: every line a sub-item, the headings left out, the first line
 // already stripped of its indent by the server, and now and then an item
 // with nothing behind its bullet. Rendered as it comes that is a list inside
@@ -343,11 +337,9 @@ inline bool in_code(const std::string &s) {
 
 // The arguments of a tool call as a JSON object. A call that ran away
 // carries, behind what was meant, the model's raw markup and whatever it
-// wrote after it: that is cut off, and a string the model closed with a plain
-// quote where its own quote token belonged (the server then escapes the
-// quote and reads on) is closed. What is no JSON object after that is "{}",
-// and the call is marked: such arguments must never enter a prompt log, the
-// server refuses every later request that contains them.
+// wrote after it: that is cut off. What is no JSON object after that is
+// "{}", and the call is marked: such arguments must never enter a prompt
+// log, the server refuses every later request that contains them.
 inline void mend(ToolCall &call) {
   std::string text = call.arguments;
   const size_t tag = find_tag(text);
@@ -355,13 +347,6 @@ inline void mend(ToolCall &call) {
   text = trim(text);
   if (text.empty()) text = "{}";
   if (jparse(text).isObj()) { call.arguments = text; return; }
-  // …\"} : the escaped quote was the end of the string, and only closers follow it.
-  const size_t quote = text.rfind("\\\"");
-  if (quote != std::string::npos && text.find_first_not_of("}] \n\t", quote + 2) == std::string::npos) {
-    std::string closed = text;
-    closed.erase(quote, 1);
-    if (jparse(closed).isObj()) { call.arguments = closed; return; }
-  }
   call.arguments = "{}";
   call.valid = false;
 }
@@ -655,7 +640,7 @@ inline bool image_size(const std::string &b, long &w, long &h) {
   }
   return false;
 }
-// Tokens of one image. Vision encoders (14 px patches merged 2x2; Gemma:
+// Tokens of one image. Vision encoders (14 px patches merged 2x2; some
 // a fixed 256-280 tokens per image) take one token per
 // 28x28 pixels and at least 280. An image of unknown size counts as
 // 1024, every image at most 4096.

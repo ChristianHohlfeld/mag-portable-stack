@@ -45,7 +45,7 @@ the golden image, the bot VMs, Idol, Funnel and backups, downloads no model
 ## What the server must have
 
 - Ubuntu 24.04 (noble), x86_64, KVM (`/dev/kvm`).
-- Two NUMA nodes and 56 logical CPUs: cores 0-13 run the model (Gemma 4), 14-27 stay free for it, 28-55
+- Two NUMA nodes and 56 logical CPUs: cores 0-13 run the model (Nemotron 3.5 Lightning), 14-27 stay free for it, 28-55
   everything else (`ops/models/models.json`). Other layouts need that file
   and the CPU sets adapted.
 - Memory for the model (about 17 GB) plus the bot VM and the 64

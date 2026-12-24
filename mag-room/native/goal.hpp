@@ -186,102 +186,22 @@ inline bool plan_complete(const Val &g) {
 }
 
 // ---- raw tool-call markup ---------------------------------------------------
-// Gemma writes `<|tool_call>call:browser_click{n:28}<tool_call|>` into its
-// thoughts. The cleaner drops that. Args may use bare keys (`n:28`) or JSON.
+// The model writes a call as
+//   <tool_call>
+//   <function=browser_click>
+//   <parameter=n>
+//   28
+//   </parameter>
+//   </function>
+//   </tool_call>
+// and the server reads it. Written into the thoughts, or where the server's
+// parser gave up, it arrives raw: the cleaner drops it, and this reads it.
+// A value is a string where the tool's schema says string; elsewhere it is
+// what its JSON says (a number, true, a list), and a string when it is none.
 struct Rescue {
   std::vector<llm::ToolCall> calls;
   bool markup = false;
 };
-
-inline bool balanced_object(const std::string &s, size_t open, size_t &end) {
-  if (open >= s.size() || s[open] != '{') return false;
-  int depth = 0;
-  bool str = false, esc = false;
-  for (size_t i = open; i < s.size(); ++i) {
-    const char c = s[i];
-    if (str) {
-      if (esc) esc = false;
-      else if (c == '\\') esc = true;
-      else if (c == '"') str = false;
-      continue;
-    }
-    if (c == '"') str = true;
-    else if (c == '{') ++depth;
-    else if (c == '}') {
-      if (--depth == 0) { end = i + 1; return true; }
-    }
-  }
-  return false;
-}
-
-// `{n:28, text:hello world}` → a JSON object. Already-JSON is kept.
-inline std::string bare_object(const std::string &body) {
-  const Val parsed = jparse(body);
-  if (parsed.isObj()) return body;
-  if (body.size() < 2 || body.front() != '{') return "";
-  Val obj = Val::object();
-  size_t i = 1;
-  auto skip = [&] { while (i < body.size() && std::isspace((unsigned char)body[i])) ++i; };
-  while (i + 1 < body.size()) {
-    skip();
-    if (i < body.size() && body[i] == '}') break;
-    std::string key;
-    if (i < body.size() && body[i] == '"') {
-      const size_t q = body.find('"', i + 1);
-      if (q == std::string::npos) return "";
-      key = body.substr(i + 1, q - i - 1);
-      i = q + 1;
-    } else {
-      const size_t b = i;
-      while (i < body.size() && (std::isalnum((unsigned char)body[i]) || body[i] == '_')) ++i;
-      if (i == b) return "";
-      key = body.substr(b, i - b);
-    }
-    skip();
-    if (i >= body.size() || body[i] != ':') return "";
-    ++i;
-    skip();
-    if (i >= body.size()) return "";
-    Val value;
-    if (body[i] == '"') {
-      std::string v;
-      ++i;
-      while (i < body.size() && body[i] != '"') {
-        if (body[i] == '\\' && i + 1 < body.size()) { v += body[i + 1]; i += 2; continue; }
-        v += body[i++];
-      }
-      if (i >= body.size() || body[i] != '"') return "";
-      ++i;
-      value = v;
-    } else if (body[i] == '{') {
-      size_t e = 0;
-      if (!balanced_object(body, i, e)) return "";
-      const std::string nested = bare_object(body.substr(i, e - i));
-      if (nested.empty()) return "";
-      value = jparse(nested);
-      i = e;
-    } else {
-      const size_t b = i;
-      while (i < body.size() && body[i] != ',' && body[i] != '}') ++i;
-      std::string tok = trim(body.substr(b, i - b));
-      if (tok.empty()) return "";
-      if (tok == "true") value = true;
-      else if (tok == "false") value = false;
-      else if (tok == "null") value = Val();
-      else {
-        char *end = nullptr;
-        const double n = strtod(tok.c_str(), &end);
-        if (end && *end == 0 && end != tok.c_str()) value = n;
-        else value = tok;
-      }
-    }
-    obj[key] = value;
-    skip();
-    if (i < body.size() && body[i] == ',') { ++i; continue; }
-    break;
-  }
-  return obj.isObj() && obj.obj && !obj.obj->empty() ? mj::dump(obj) : "";
-}
 
 inline void push_call(Rescue &r, const std::string &name, const std::string &args) {
   if (name.empty() || args.empty()) return;
@@ -295,22 +215,38 @@ inline void push_call(Rescue &r, const std::string &name, const std::string &arg
   r.calls.push_back(call);
 }
 
-inline Rescue rescue(const std::string &raw) {
+inline Rescue rescue(const std::string &raw, const Val &tools) {
   Rescue r;
-  if (raw.find("<|tool_call>") != std::string::npos || raw.find("<tool_call|>") != std::string::npos || raw.find("call:") != std::string::npos)
-    r.markup = true;
-  for (size_t p = raw.find("call:"); p != std::string::npos; p = raw.find("call:", p + 5)) {
-    size_t i = p + 5;
-    if (i < raw.size() && raw[i] == ':') ++i; // "call:NAME"
-    const size_t nb = i;
-    while (i < raw.size() && (std::isalnum((unsigned char)raw[i]) || raw[i] == '_')) ++i;
-    if (i == nb) continue;
-    const std::string name = raw.substr(nb, i - nb);
-    while (i < raw.size() && std::isspace((unsigned char)raw[i])) ++i;
-    size_t end = 0;
-    if (!balanced_object(raw, i, end)) continue; // incomplete: not a call
-    const std::string args = bare_object(raw.substr(i, end - i));
-    if (!args.empty()) push_call(r, name, args);
+  static const std::string fn_open = "<function=", fn_close = "</function>", par_open = "<parameter=", par_close = "</parameter>";
+  const size_t npos = std::string::npos;
+  r.markup = raw.find("<tool_call>") != npos || raw.find(fn_open) != npos;
+  for (size_t p = raw.find(fn_open); p != npos; p = raw.find(fn_open, p + 1)) {
+    const size_t name_end = raw.find('>', p), end = raw.find(fn_close, p);
+    if (name_end == npos || end == npos || name_end > end) continue; // incomplete: not a call
+    const std::string name = trim(raw.substr(p + fn_open.size(), name_end - p - fn_open.size()));
+    const Val *props = nullptr;
+    if (tools.isArr())
+      for (auto &def : tools.asArr())
+        if (const Val *fn = def.find("function"); fn && jstr(*fn, "name") == name)
+          if (const Val *params = fn->find("parameters")) props = params->find("properties");
+    Val args = Val::object();
+    bool whole = true;
+    for (size_t q = raw.find(par_open, name_end); q != npos && q < end; q = raw.find(par_open, q + 1)) {
+      const size_t key_end = raw.find('>', q), value_end = raw.find(par_close, q);
+      if (key_end == npos || value_end == npos || key_end > value_end || value_end > end) { whole = false; break; }
+      const std::string key = trim(raw.substr(q + par_open.size(), key_end - q - par_open.size()));
+      if (key.empty()) { whole = false; break; }
+      // The template gives every value lines of its own.
+      std::string value = raw.substr(key_end + 1, value_end - key_end - 1);
+      if (!value.empty() && value.front() == '\n') value.erase(0, 1);
+      if (!value.empty() && value.back() == '\n') value.pop_back();
+      const Val *spec = props && props->isObj() ? props->find(key) : nullptr;
+      const Val parsed = spec && jstr(*spec, "type") == "string" ? Val() : jparse(value);
+      if (parsed.type == Val::NUM || parsed.type == Val::BOOL || parsed.isObj() || parsed.isArr()) args[key] = parsed;
+      else args[key] = value;
+      q = value_end;
+    }
+    if (whole) push_call(r, name, mj::dump(args));
   }
   return r;
 }

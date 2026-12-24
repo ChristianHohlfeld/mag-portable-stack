@@ -67,7 +67,7 @@ def test_runtime_build():
         stale.mkdir(parents=True)
         (src / ".git").mkdir()
         (src / "src").mkdir()
-        (src / "src/llama-arch.cpp").write_text("LLM_ARCH_GEMMA4 LLM_ARCH_OPENAI_MOE\n")
+        (src / "src/llama-arch.cpp").write_text("LLM_ARCH_NEMOTRON_H_MOE\n")
 
         def executable(path, script):
             path.parent.mkdir(parents=True, exist_ok=True)

@@ -1,7 +1,7 @@
 # MAG stack
 
 One home server, one user (Chris, phone and desktop), one room, one model
-(since 2026-12-23: Gemma 4, one bot; no second bot and no second model).
+(since 2026-12-24: Nemotron 3.5 Lightning, one bot; no second bot and no second model).
 This repository is the only source of the room, the model layer, the VM
 helpers and the deployment. Architecture: `docs/ARCHITECTURE.md`.
 
@@ -47,10 +47,13 @@ output; read only the configuration needed for a specific operation.
 ## Models
 
 One model, one bot (Chris, 2026-12-23): `ops/models/models.json` declares
-exactly one CPU-only llama.cpp server, original Gemma 4 26B-A4B-it QAT
-UD-Q4_K_XL with MTP and vision on NUMA0 (cores 0-13, :8191). The room shows it
-as "Gemma"; its internal ID stays `lena` (unit `mag-model@lena.service`, slot,
-gateway model ID). Keep that ID: the root-owned hook of the Kern training
+exactly one CPU-only llama.cpp server, NVIDIA Nemotron 3.5 Lightning 30B-A3B
+Q4_K_M with its MTP drafter on NUMA0 (cores 0-13, :8191; since 2026-12-24, on
+Chris's order, in place of Gemma 4). It reads text only: the bot does not see
+pictures. Its state is a hybrid (state-space layers beside attention), so the
+launcher keeps the server's context checkpoints and never `--cache-reuse`
+(`ops/models/run.sh` says why). The room shows it as "Nemotron"; its internal
+ID stays `lena` (unit `mag-model@lena.service`, slot, gateway model ID). Keep that ID: the root-owned hook of the Kern training
 (`/usr/local/lib/kern-lehrer/mag-exclusive.py`, not ours) freezes exactly
 `mag-model@lena.service` while a training holds the host. Do not add a second
 bot, a second model server, a catalog of alternatives or a model switch

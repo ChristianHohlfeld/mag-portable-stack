@@ -3,7 +3,7 @@
 #   mag-modeld            supervisor: download watch, verify, start
 #   mag-model@<bot>       the CPU-only llama.cpp server
 #   mag-model-fetch@<bot> resumable download
-# One model: ops/models/models.json declares the one bot there is (Gemma 4,
+# One model: ops/models/models.json declares the one bot there is (Nemotron 3.5 Lightning,
 # internal id lena).
 # Never waits for a model, never restarts a running one and never deletes a
 # model file.

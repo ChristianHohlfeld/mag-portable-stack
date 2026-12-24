@@ -97,7 +97,7 @@ sudo /usr/local/lib/mag-models/mag-modeld ctl lena restart  # start | stop | res
 
 ### One model
 
-`ops/models/models.json` declares the one model (Gemma 4, internal ID `lena`,
+`ops/models/models.json` declares the one model (Nemotron 3.5 Lightning, internal ID `lena`,
 :8191), and a deploy keeps its installed spec. The room has one bot and no
 addressing; the supervisor knows one kind of server, llama.cpp on the CPU.
 

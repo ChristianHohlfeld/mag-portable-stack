@@ -1,4 +1,4 @@
-// What a model wrote, made fit for the chat (llm.hpp): raw channel markup is
+// What a model wrote, made fit for the chat (llm.hpp): raw markup is
 // read and never shown, a text that runs in circles is cut to its first
 // round, and the arguments of a tool call are a JSON object or marked.
 #include <unistd.h>
@@ -37,19 +37,19 @@ static std::string times(const std::string &s, int n) {
 int main() {
   alarm(60);
   // ---- markup --------------------------------------------------------------
-  // Gemma 4: an empty thought in front of the answer (what stood in the chat on 2026-11-11).
-  CHECK(any_split("<|channel>thought\n<channel|>Die neue Szene ist bereit!", {"Die neue Szene ist bereit!", ""}));
-  CHECK(any_split("<|channel>thought\nErst rechnen: 2+2.<channel|>Vier.", {"Vier.", "Erst rechnen: 2+2."}));
-  CHECK(any_split("Fertig.<channel|>", {"Fertig.", ""}));
-  CHECK(any_split("Ich baue das.<|tool_call>call:scene_3d{title:<|\"|>X<|\"|>}<tool_call|>", {"Ich baue das.", ""}));
+  // Nemotron: an empty thought in front of the answer, as its template writes it.
+  CHECK(any_split("<think></think>Die neue Szene ist bereit!", {"Die neue Szene ist bereit!", ""}));
+  CHECK(any_split("<think>Erst rechnen: 2+2.</think>Vier.", {"Vier.", "Erst rechnen: 2+2."}));
+  CHECK(any_split("Fertig.<|im_end|>", {"Fertig.", ""}));
+  CHECK(any_split("Ich baue das.<tool_call>\n<function=scene_3d>\n<parameter=title>\nX\n</parameter>\n</function>\n</tool_call>", {"Ich baue das.", ""}));
   // A turn the model made up for Chris is not its answer.
-  CHECK(any_split("Gern.<turn|>\n<|turn>user\nUnd jetzt?<turn|>\n<|turn>model\nWeiter.", {"Gern.\n\nWeiter.", ""}));
+  CHECK(any_split("Gern.<|im_end|>\n<|im_start|>user\nUnd jetzt?<|im_end|>\n<|im_start|>assistant\nWeiter.", {"Gern.\n\nWeiter.", ""}));
   // Ordinary text keeps its angle brackets, and code is never markup.
   CHECK(any_split("<b>fett</b>, a < b und <em>x</em> <div>", {"<b>fett</b>, a < b und <em>x</em> <div>", ""}));
-  const std::string about = "Das Template beginnt mit `<start_of_turn>user`.\n```\n<|channel>thought\n<|turn>model\n```\nSo ist das.";
+  const std::string about = "Das Template beginnt mit `<|im_start|>user`.\n```\n<think>\n<|im_start|>assistant\n```\nSo ist das.";
   CHECK(any_split(about, {about, ""}));
   // The start of a tag that never arrived is no text; a lone bracket is.
-  CHECK(clean({"Ende<|chan"}).first == "Ende");
+  CHECK(clean({"Ende<|im_st"}).first == "Ende");
   CHECK(clean({"a <"}).first == "a <");
   // A plan and an unclosed "<thought" (Lena, a browser task): not text, in any split.
   const std::string plan = "Step 1: Type search term in element 3. Step 2: Press Enter. Step 3: Look at results.";
@@ -93,10 +93,10 @@ int main() {
   CHECK(circles("Fassung 1: " + passage + "\nFassung 2: " + passage, false) == std::string::npos);
 
   // ---- arguments of a tool call ------------------------------------------------
-  // The call that ran away: the string closed with a plain quote, then markup and the answer in circles.
+  // The call that ran away: behind the arguments the model's markup and its answer in circles.
   ToolCall away;
-  away.arguments = "{\"ground\":\"snow\",\"title\":\"Das große Abenteuer von Gnom und Fuchs\\\"}<tool_call|><tool_call|>\\n" +
-                   times("<|channel>thought\\n<channel|>Die neue Szene ist bereit! 🦊|\\n", 40);
+  away.arguments = "{\"ground\":\"snow\",\"title\":\"Das große Abenteuer von Gnom und Fuchs\"}</tool_call><|im_end|>\\n" +
+                   times("<|im_start|>assistant\\nDie neue Szene ist bereit! 🦊|\\n", 40);
   CHECK(find_tag(away.arguments) != std::string::npos);
   mend(away);
   CHECK(away.valid && jstr(jparse(away.arguments), "title") == "Das große Abenteuer von Gnom und Fuchs" && jstr(jparse(away.arguments), "ground") == "snow");
@@ -107,15 +107,15 @@ int main() {
   ToolCall none;
   mend(none);
   CHECK(none.valid && none.arguments == "{}");
-  for (const char *broken : {"{\"fact\":\"abgeschnitten", "[1,2]", "nichts", "{\"a\":1}<tool_call|>{\"b\":"}) {
+  for (const char *broken : {"{\"fact\":\"abgeschnitten", "[1,2]", "nichts", "{\"a\":1}</tool_call>{\"b\":"}) {
     ToolCall call;
     call.arguments = broken;
     mend(call);
-    CHECK(std::string(broken) == "{\"a\":1}<tool_call|>{\"b\":" ? call.valid && call.arguments == "{\"a\":1}" : !call.valid && call.arguments == "{}");
+    CHECK(std::string(broken) == "{\"a\":1}</tool_call>{\"b\":" ? call.valid && call.arguments == "{\"a\":1}" : !call.valid && call.arguments == "{}");
   }
 
   // ---- thoughts --------------------------------------------------------------
-  // Gemma's outline as the server hands it on (Lena, 2026-11-11): the first
+  // An outline as the server hands it on (Lena, 2026-11-11): the first
   // line without its indent, the rest indented, groups without headings, and
   // an entry with nothing behind its bullet.
   const std::string outline = "*   Current Status: Lena is back.\n    *   Context: 3D scenes.\n    *   Goal: answer.\n\n"
@@ -131,30 +131,37 @@ int main() {
 
   // ---- errors ----------------------------------------------------------------
   const std::string quoted = "Failed to parse tool call arguments as JSON: [json.exception.parse_error.101] parse error at line 1, column 12345: "
-                             "syntax error while parsing value - invalid string: missing closing quote; last read: '\"Das große Abenteuer\\\"}<tool_call|>\\n" +
-                             times("<|channel>thought\\n<channel|>Die neue Szene ist bereit!|\\n", 40) + "'";
+                             "syntax error while parsing value - invalid string: missing closing quote; last read: '\"Das große Abenteuer\\\"}</tool_call>\\n" +
+                             times("<|im_start|>assistant\\nDie neue Szene ist bereit!|\\n", 40) + "'";
   CHECK(short_error(quoted) == "Ein Werkzeugaufruf im Verlauf war nicht lesbar; der Modell-Server hat die Anfrage abgelehnt.");
-  const std::string other = short_error("Something broke:\\nline two\n<|channel>thought\\n<channel|>" + times("und so weiter ", 100));
+  const std::string other = short_error("Something broke:\\nline two\n<|im_start|>assistant\\n" + times("und so weiter ", 100));
   CHECK(other == "Something broke: line two");
-  CHECK(short_error(times("ä", 400)).size() <= 244 && find_tag(short_error(times("x<channel|>", 9))) == std::string::npos);
+  CHECK(short_error(times("ä", 400)).size() <= 244 && find_tag(short_error(times("x<|im_end|>", 9))) == std::string::npos);
 
-  // A raw Gemma tool call in the thoughts is one real call; the chat text stays clean.
+  // A raw tool call in the thoughts is one real call; the chat text stays clean.
   {
-    const std::string raw = "<|tool_call>call:browser_click{n:28}<tool_call|>";
+    const Val tools = jparse(R"([{"type":"function","function":{"name":"browser_click","parameters":{"type":"object","properties":{"n":{"type":"integer"}}}}},
+      {"type":"function","function":{"name":"browser_type","parameters":{"type":"object","properties":{"text":{"type":"string"},"n":{"type":"integer"}}}}}])");
+    auto call = [](const std::string &name, const std::string &params) { return "<tool_call>\n<function=" + name + ">\n" + params + "</function>\n</tool_call>"; };
+    const std::string raw = call("browser_click", "<parameter=n>\n28\n</parameter>\n");
     Clean c;
     std::string text, thought;
     c.feed(raw, text, thought);
     c.flush(text, thought);
     CHECK(text.empty() && thought.empty());
-    const goal::Rescue got = goal::rescue(raw);
+    const goal::Rescue got = goal::rescue(raw, tools);
     CHECK(got.markup && got.calls.size() == 1 && got.calls[0].name == "browser_click");
     CHECK(jnum(jparse(got.calls[0].arguments), "n") == 28);
-    const goal::Rescue quoted = goal::rescue("<|tool_call>call:browser_type{\"text\":\"2s\",\"n\":1}<tool_call|>");
-    CHECK(quoted.calls.size() == 1 && jstr(jparse(quoted.calls[0].arguments), "text") == "2s");
-    const goal::Rescue two = goal::rescue("<|tool_call>call:browser_click{n:1}<tool_call|><|tool_call>call:browser_click{n:2}<tool_call|>");
+    // What the schema calls a string stays one, whatever it looks like.
+    const goal::Rescue typed = goal::rescue(call("browser_type", "<parameter=text>\n2024\n</parameter>\n<parameter=n>\n1\n</parameter>\n"), tools);
+    CHECK(typed.calls.size() == 1 && jstr(jparse(typed.calls[0].arguments), "text") == "2024" && jnum(jparse(typed.calls[0].arguments), "n") == 1);
+    std::string why;
+    CHECK(goal::args_ok(tools, typed.calls[0], why));
+    const goal::Rescue two = goal::rescue(raw + call("browser_click", "<parameter=n>\n2\n</parameter>\n"), tools);
     CHECK(two.calls.size() == 2);
-    const goal::Rescue cut = goal::rescue("<|tool_call>call:browser_click{n:28");
+    const goal::Rescue cut = goal::rescue("<tool_call>\n<function=browser_click>\n<parameter=n>\n28", tools);
     CHECK(cut.markup && cut.calls.empty());
+    CHECK(!goal::rescue("Ich klicke auf Element 28.", tools).markup);
   }
   // Status questions are not a new task; a shop request and a correction are.
   {

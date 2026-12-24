@@ -1,4 +1,4 @@
-# One CPU-only llama.cpp server per bot (today one: lena, Gemma 4, NUMA0 :8191).
+# One CPU-only llama.cpp server per bot (today one: lena, Nemotron 3.5 Lightning, NUMA0 :8191).
 # Not enabled at boot on purpose: mag-modeld is the single owner of the
 # lifecycle and starts a bot as soon as its GGUF is complete and verified.
 [Unit]

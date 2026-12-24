@@ -789,6 +789,7 @@ private:
     std::vector<std::shared_ptr<Look>> looks; // things Chris named in a photo: where are they?
     bool background_inference = false;
     bool warming = false;        // evaluating the system prefix to save it (warm_prefix): a new message waits for it
+    bool cut = false;            // the log lost messages in front of its tail (compact): the slot goes back to the saved prefix before the next call
     bool resetting = false;      // the owner resets this bot (reset_vm) or restores its VM (restore_vm): it gets no turn until that is done
     bool saving = false;         // a save of its VM is under way (save_vm)
     std::string save_note;       // how the last save ended, in words
@@ -2770,6 +2771,7 @@ private:
       if (target < 800) target = 800;
       const int n = goal::shrink(msgs, b.goal, target);
       if (n) {
+        b.cut = true;
         save_wire(b);
         logf("engine: " + b.id + " context compacted for the open goal (" + std::to_string(n) + ")");
       }
@@ -2803,6 +2805,7 @@ private:
       if (jbool((*msgs.arr)[i], "_memory_sync")) memory_keep.push_back((*msgs.arr)[i]);
     msgs.arr->erase(msgs.arr->begin() + 1, msgs.arr->begin() + (long)cut);
     msgs.arr->insert(msgs.arr->begin() + 1, memory_keep.begin(), memory_keep.end());
+    b.cut = true;
     save_wire(b);
     logf("engine: " + b.id + " context compacted, dropped " +
          std::to_string(cut - 1 - memory_keep.size()) + " messages (memory retained)");
@@ -3165,7 +3168,7 @@ private:
     return out;
   }
 
-  // A speaker tag the model copied ("[Chris]", "[Gemma · Di 10.11. 01:51]")
+  // A speaker tag the model copied ("[Chris]", "[Nemotron · Di 10.11. 01:51]")
   // becomes the plain name. Markdown links stay as they are.
   static std::string plain_names(std::string text, std::vector<std::string> names) {
     names.push_back("Chris");
@@ -3190,12 +3193,12 @@ private:
     candidates.push_back(name);
     // The initial streamed chunk can end mid-word boundary. Strip leading
     // speaker labels without eating the whitespace that belongs before the
-    // next chunk (e.g. "Hallo Chris, " + "Gemma").
+    // next chunk (e.g. "Hallo Chris, " + "Nemotron").
     const size_t last_content = text.find_last_not_of(" \t\r\n");
     const std::string trailing = last_content == std::string::npos ? "" : text.substr(last_content + 1);
     std::string t = trim(text);
     while (!t.empty()) {
-      // The room's own head ("[Sprecher Gemma]", with a clock in front) first.
+      // The room's own head ("[Sprecher Nemotron]", with a clock in front) first.
       const std::string untagged = reply::strip_speaker_tags(t);
       bool changed = untagged.size() != t.size();
       t = trim(untagged);
@@ -3623,7 +3626,7 @@ private:
       if (driving) {
         // The CPU models need bounded tool decisions, not unbounded generation.
         // Keep a configurable allowance for arbitrary browser workflows. Bound each request separately from the full task budget.
-        // Gemma's reasoning_content and tool-call arguments consume the SAME
+        // The model's reasoning_content and tool-call arguments consume the SAME
         // completion budget. 512 tokens was exhausted before tool_calls in
         // five of nine observed requests. Use room for a full tool decision,
         // then expand only on an actual finish_reason=length (no timeout).
@@ -3704,6 +3707,16 @@ private:
         std::lock_guard<std::mutex> inference(b.inference_mu);
         const bool background = t.routine || reason == "autonomous" || reason == "continue";
         if (background) start_background(b);
+        // The model's state cannot be shifted or cut back in the middle. After
+        // a cut the slot returns to the saved system prefix (a fraction of a
+        // second), and the server reads only the tail that was kept. Without
+        // the file the server uses its own checkpoints or reads all of it.
+        if (b.cut) {
+          b.cut = false;
+          std::string restore_error;
+          if (!llm::slot_restore(b.backend, prefix_file(b), &restore_error))
+            logf("engine: " + b.id + " prefix not restored after a cut: " + clip(restore_error, 160));
+        }
         res = llm::chat(b.backend, body, cancel.get(), cb, budget_s);
       }
       clear_background(b);
@@ -3814,7 +3827,7 @@ private:
       // when it is the only one, the tool is offered and the arguments match. Anything else,
       // while a goal is open, is an unfinished step. The markup itself never reaches the chat.
       if (res.calls.empty() && !res.cancelled) {
-        const goal::Rescue found = goal::rescue(res.raw);
+        const goal::Rescue found = goal::rescue(res.raw, tools);
         std::string why;
         if (found.calls.size() == 1 && offered.count(found.calls[0].name) && goal::args_ok(tools, found.calls[0], why)) {
           res.calls.push_back(found.calls[0]);

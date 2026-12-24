@@ -7,7 +7,7 @@
   "state_dir": "/var/lib/mag-models",
   "bots": {
     "lena": {
-      "label": "Gemma 4 26B-A4B-it QAT · UD-Q4_K_XL",
+      "label": "Nemotron 3.5 Lightning 30B-A3B · Q4_K_M",
       "numa": 0,
       "cpus": "0-13",
       "threads": 14,
@@ -15,14 +15,14 @@
       "ctx": 65536,
       "thinking_control": "toggle",
       "model": {
-        "path": "/home/chris/models/gemma4-original/gemma-4-26B-A4B-it-qat-UD-Q4_K_XL.gguf",
-        "url": "https://huggingface.co/unsloth/gemma-4-26B-A4B-it-qat-GGUF/resolve/main/gemma-4-26B-A4B-it-qat-UD-Q4_K_XL.gguf",
-        "sha256": "a7c5bc715f5ff8e99a3e8901ce7d2b42b402c669bf24f7c5250747633d0f5891"
+        "path": "/home/chris/models/nemotron35/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-Q4_K_M.gguf",
+        "url": "https://huggingface.co/bartowski/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF/resolve/main/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-Q4_K_M.gguf",
+        "sha256": "b520a8992e94c4d61e6a0833edffc499a46f42522df446c290d75dc5787a9158"
       },
       "draft": {
-        "path": "/home/chris/models/gemma4-original/mtp-gemma-4-26B-A4B-it.gguf",
-        "url": "https://huggingface.co/unsloth/gemma-4-26B-A4B-it-qat-GGUF/resolve/main/mtp-gemma-4-26B-A4B-it.gguf",
-        "sha256": "7272d97595f0d4c74bd7b623492b7dbdaafd8b7c72f329a8270ba4eca68f768a",
+        "path": "/home/chris/models/nemotron35/mtp-NVIDIA-Nemotron-3.5-Lightning-30B-A3B-Q4_0.gguf",
+        "url": "https://huggingface.co/bartowski/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF/resolve/main/mtp-NVIDIA-Nemotron-3.5-Lightning-30B-A3B-Q4_0.gguf",
+        "sha256": "3265be060fa2b511408de4d3624b075d61d7857ca1c1f6e0e82d5c78c8447a87",
         "args": [
           "--spec-type",
           "draft-mtp",
@@ -32,22 +32,11 @@
           "0.75"
         ]
       },
-      "mmproj": {
-        "path": "/home/chris/models/gemma4-original/mmproj-BF16.gguf",
-        "url": "https://huggingface.co/unsloth/gemma-4-26B-A4B-it-qat-GGUF/resolve/main/mmproj-BF16.gguf",
-        "sha256": "7b06953ccdbe8cf363f47841a7afaacd2b1c2ff9a8d6b426fdec7521a6878744"
-      },
       "args": [
         "--temp",
         "1.0",
-        "--top-k",
-        "64",
         "--top-p",
-        "0.95",
-        "--min-p",
-        "0.0",
-        "--repeat-penalty",
-        "1.0"
+        "0.95"
       ]
     }
   },

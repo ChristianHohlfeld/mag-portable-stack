@@ -1,8 +1,8 @@
 # MAG architecture
 
 One home server, one user (Chris, phone and desktop), one room, one model
-(Gemma 4, one bot, internal ID `lena`; since 2026-12-23 there is no second bot
-and no second model server).
+(Nemotron 3.5 Lightning, one bot, internal ID `lena`; since 2026-12-23 there
+is no second bot and no second model server).
 This document describes the processes, how a request travels, where state
 lives and what happens on a restart. Installation is in
 [INSTALL.md](INSTALL.md), day-to-day operation in
@@ -43,7 +43,7 @@ lives and what happens on a restart. Installation is in
  magroom  127.0.0.1:8766 (page, API, event stream)        CPUs 28-55
    │       192.168.122.1:8767 (bridge for the bot VMs)
    │
-   ├─► mag-audit-gateway 127.0.0.1:8080 ───► llama-server lena :8191  NUMA0, cores 0-13 (Gemma 4)
+   ├─► mag-audit-gateway 127.0.0.1:8080 ───► llama-server lena :8191  NUMA0, cores 0-13 (Nemotron 3.5)
    ├─► /run/mag-models/status.json, /var/lib/mag-models/control/ ◄── mag-modeld
    ├─► mag-idol    127.0.0.1:8793  one queue on the MI50 (3D, pictures, videos)
    ├─► mag-scene   127.0.0.1:8795  Blender on the CPU
@@ -284,8 +284,11 @@ appends what the bot has not read yet and calls the model with
 `cache_prompt`, so the server only evaluates new tokens. Nothing that was
 sent is rewritten (the clock is part of the message it arrived with). When
 the log exceeds the bot's token budget the oldest turns are dropped in front
-of a user message; `--cache-reuse` lets the server shift the kept tail
-instead of evaluating it again.
+of a user message. The model's state is a hybrid (state-space layers beside
+attention): it cannot be shifted or cut back in the middle. So after a cut
+the room puts the saved system prefix back into the slot (a fraction of a
+second) and the server reads only the tail that was kept; when just the end
+of the log changed, the server goes back to one of its context checkpoints.
 
 While a turn runs, the log carries `at_work` (why the bot was asked, and
 whether a message of the turn exists yet). The mark goes when the turn ends,
@@ -296,8 +299,10 @@ most three times for one turn), for the bots his message had named. An
 answer that was cut off in view stays as it is ("Gestoppt").
 
 Each llama-server has one slot (`--parallel 1`), no host prompt cache
-(`--cache-ram 0`) and no context checkpoints. The only slot state ever
-written to disk is the evaluated system prefix
+(`--cache-ram 0`), the server's context checkpoints and no `--cache-reuse`
+(with this model's state the server then went on from a checkpoint of the
+old log). The only slot state ever written to disk is the evaluated system
+prefix
 (`/var/lib/mag-models/slots/<bot>/prefix-<hash>-m<model>.bin`: the prefix
 and the model process it belongs to, not the day). It is saved when the
 warming after the trash finishes; a new message waits for the warming
@@ -309,8 +314,8 @@ The server parses a model's output into text, thoughts and tool calls. The
 room does not rely on that going well (`llm.hpp`):
 
 - **Markup.** The model's control tokens are read for what they
-  mean when they arrive raw in the content: Gemma's `<|channel>thought …
-  <channel|>` is a thought, a raw tool call and a turn made up for somebody else are dropped,
+  mean when they arrive raw in the content: `<think> … </think>` is a
+  thought, a raw tool call (`<tool_call>`) and a turn made up for somebody else (`<|im_start|>`) are dropped,
   every other tag disappears (`Clean`; code blocks and inline code are left
   alone). No tag reaches the chat, a thought, or the bot's own log. The
   thoughts stay with the message (`reasoning`) but the page never shows

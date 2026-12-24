@@ -35,30 +35,11 @@ the release.
 
 ## Checks
 
-CI (`.github/workflows/ci.yml` on GitHub, `.gitea/workflows/ci.yml` on the
-host runner) runs, in this order:
-
-1. Build the release targets and `mag-stt`, `test-reply-filter`,
-   `test-model-text`, `s23ctl`.
-2. `bash ops/ci/check.sh`: shell syntax of everything a deploy runs, valid
-   `models.json` without GPU flags, the vision projector on the CPU, a
-   deploy that never waits for a model or drains, Idol and scene workers
-   with `KillMode=process`, no device access for scenes, a power-cap script
-   that only lowers, the needrestart rule, bot sites tailnet-only, no
-   external URL in the page, the VM panel on its realtime link with the
-   pinned xterm.js, and a reading-aloud worker that fetches only from
-   jsDelivr and Hugging Face.
-3. `python3 ops/models/tests/test_modeld.py`
-4. `python3 ops/idol/tests/test_worker.py`, `test_unwrap.py`,
-   `test_surface.py`, `test_photo.py`
-5. `node mag-room/tests/test_tts_text.js`
-6. `python3 ops/scene/tests/test_rig.py`, `test_motion.py`,
-   `test_animal.py`, `test_worker.py`
-7. `python3 devices/s23/tests/test_s23ctl.py`
-8. `./build/test-reply-filter`, `./build/test-model-text`,
-   `python3 mag-room/tests/test_native.py`
-
-A second job runs gitleaks over the whole history.
+CI runs the steps in `.github/workflows/ci.yml` on GitHub for every pull
+request and push to `main`: the build, the static checks
+(`bash ops/ci/check.sh`), the tests of the model supervisor, the workers, the
+page and the room, and gitleaks over the whole history. That file is the
+list; nothing else restates it.
 
 Run `python3 mag-room/tests/test_native.py` after changes to HTTP,
 scheduling, persistence or room routing, and
@@ -72,14 +53,9 @@ real VMs work.
 - One topic per pull request. Each one is deployed and checked live on its
   own.
 - Branch from `main`; `main` is what gets deployed. Branches are short-lived.
-- Merges are squash merges: one commit on `main` per pull request, with the
-  pull request number in the subject.
-- Subjects follow `type(scope): what changes, in plain words`, for example
-  `feat(vm): every bot VM is saved nightly and on request, and restored from a save`
-  or `fix(idol): a stage that runs is always found and followed after a restart`.
-  Types in use: `feat`, `fix`, `test`, `docs`, `ci`, `perf`, `chore`. Scopes
-  name the part: `room`, `web`, `vm`, `idol`, `scene`, `tts`, `stt`,
-  `backup`, `bots`, `mi50`, `video`, `imagegen`, `deploy`, `ci`.
+- A pull request is merged as it is or squashed; small changes also go to
+  `main` directly. Either way the subject says what changes, in plain words,
+  for example `Room for one bot: no addressing, no bot rounds, no peer review`.
 - Merge when CI is green.
 - Describe what is there now; leave no dead code, retired units or old
   documentation behind.

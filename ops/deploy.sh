@@ -10,8 +10,6 @@
 #    new room does not answer /readyz or nginx no longer serves the room.
 #  - Room data, VM overlays, models and credentials live outside releases and
 #    are never touched (a rollback copy of the room state is kept).
-# MAG_DEPLOY_DRAIN_S / MAG_DEPLOY_FORCE of earlier versions are accepted and
-# ignored: there is no drain any more.
 set -euo pipefail
 SOURCE="$(cd -- "$(dirname -- "$0")/.." && pwd)"
 [[ $EUID == 0 ]] || { echo 'Run with sudo' >&2; exit 1; }
@@ -142,7 +140,7 @@ done
 # a release works offline and never depends on a CDN or a download.
 cp -a "$SOURCE/mag-room/web/." "$RELEASE/web/"
 cp -a "$SOURCE/ops/." "$RELEASE/ops/"
-find "$RELEASE/ops" -type d \( -name '__pycache__' -o -name 'perf-results' \) -prune -exec rm -rf {} +
+find "$RELEASE/ops" -type d -name '__pycache__' -prune -exec rm -rf {} +
 (cd "$RELEASE"; find bin web ops -type f -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
 git -c safe.directory="$SOURCE" -C "$SOURCE" rev-parse HEAD > "$RELEASE/SOURCE_COMMIT"
 chown -R root:root "$RELEASE"
@@ -182,13 +180,11 @@ ln -sfn "$RELEASE" /opt/mag-stack/.current-next
 mv -Tf /opt/mag-stack/.current-next /opt/mag-stack/current
 # Guest helpers and their narrow sudo rule (the room runs as magbot).
 install -m 0755 "$RELEASE/bin/magbot-native" /usr/local/bin/magbot
-install -m 0755 "$SOURCE/ops/spawnbot" "$SOURCE/ops/despawnbot" /usr/local/bin/
 install -m 0755 "$SOURCE/ops/magbot-guest-run" "$SOURCE/ops/magbot-agent-ctl" "$SOURCE/ops/magbot-netmode" /usr/local/sbin/
 # Creating a bot VM gives it a Gitea account through these helpers.
 install -m 0755 "$SOURCE/ops/gitea-ci/bot-auth.sh" /usr/local/sbin/mag-gitea-bot-auth
 install -m 0755 "$SOURCE/ops/gitea/bot-rights.sh" /usr/local/sbin/mag-gitea-bot-rights
 install -D -m 0644 "$SOURCE/ops/gitea-ci/admin-session.sh" /usr/local/lib/mag-ci/admin-session.sh
-rm -f /usr/local/sbin/magbot-modelctl
 install -m 0440 "$SOURCE/ops/magbot-guest.sudoers" /etc/sudoers.d/.magbot-guest.next
 visudo -cf /etc/sudoers.d/.magbot-guest.next >/dev/null
 mv -f /etc/sudoers.d/.magbot-guest.next /etc/sudoers.d/magbot-guest
@@ -201,7 +197,6 @@ install -m 0644 "$SOURCE/ops/mag-120.service" "$SOURCE/ops/mag-browser-webrtc.se
 # layouts, context budgets) no longer apply. The snapshot above restores them
 # on a rollback.
 rm -rf $UNITS/mag-120.service.d
-rm -f $UNITS/mag-bot-saves.service # the first, untemplated save unit
 # The audit gateway is the only path from the room to the model servers.
 gateway_changed=0
 if ! cmp -s "$SOURCE/build/mag-audit-gateway" /opt/mag-audit/bin/mag-audit-gateway ||
@@ -212,7 +207,7 @@ if ! cmp -s "$SOURCE/build/mag-audit-gateway" /opt/mag-audit/bin/mag-audit-gatew
   mv -f /opt/mag-audit/bin/.mag-audit-gateway.next /opt/mag-audit/bin/mag-audit-gateway
   install -m 0644 "$SOURCE/ops/audit/systemd/mag-audit-gateway.service" $UNITS/mag-audit-gateway.service
 fi
-install -m 0644 "$SOURCE/ops/boot/mag-cpu-tune.service" "$SOURCE/ops/boot/cpu-perf.service" $UNITS/
+install -m 0644 "$SOURCE/ops/boot/mag-cpu-tune.service" $UNITS/
 # Half-created bot VMs that no bot refers to are removed (archived) every quarter hour.
 install -m 0755 "$SOURCE/ops/agent-drift.sh" /usr/local/sbin/mag-agent-drift
 install -m 0644 "$SOURCE/ops/mag-agent-drift.service" "$SOURCE/ops/mag-agent-drift.timer" $UNITS/

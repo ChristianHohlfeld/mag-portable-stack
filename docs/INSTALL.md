@@ -2,9 +2,9 @@
 
 One entry point brings a blank Ubuntu 24.04 server to a running MAG:
 packages, users, kernel settings, Tailscale, TLS and nginx, the audit layer,
-the golden VM image, Gitea and its runner, the model runtime and the models,
-speech, voices, Blender, the Idol worker with its weights, the room, both
-bots with their VMs, and the backups. Fresh means without the data of a lost
+the golden VM image, Gitea, the model runtime and the model,
+speech, voices, Blender, the Idol worker with its weights, the room, the
+bot with its VM, and the backups. Fresh means without the data of a lost
 host; to bring a host back *with* its data use
 `ops/backup/system-restore.sh` (see [OPERATIONS.md](OPERATIONS.md)).
 
@@ -27,14 +27,14 @@ sudo ./install.sh --from PHASE     # that phase and all after it
 ```
 
 Builds and downloads run on CPUs 28-55. The whole install takes hours, most of
-it downloads: about 400 GB of models (mag-modeld fetches and checks them after
-the `deploy` phase, in the background) and about 120 GB of Idol weights.
+it downloads: about 16 GB for the model (mag-modeld fetches and checks it after
+the `deploy` phase, in the background) and the Idol weights.
 
 ## A trial install
 
 `sudo ./install.sh --probe` installs on a throwaway server everything that
 runs without a tailnet, a domain, KVM or a GPU: packages, users, the build,
-the audit layer, Gitea and its runner, the model runtime, speech, voices,
+the audit layer, Gitea, the model runtime, speech, voices,
 Blender and the release with all its services. It leaves out Tailscale, TLS,
 the golden image, the bot VMs, Idol, Funnel and backups, downloads no model
 (`/etc/mag-stack/no-model-download`), puts a placeholder owner into
@@ -48,11 +48,11 @@ the golden image, the bot VMs, Idol, Funnel and backups, downloads no model
 - Two NUMA nodes and 56 logical CPUs: cores 0-13 run the model (Gemma 4), 14-27 stay free for it, 28-55
   everything else (`ops/models/models.json`). Other layouts need that file
   and the CPU sets adapted.
-- Memory for both models (about 17 GB and 65 GB) plus the bot VMs and the 64
+- Memory for the model (about 17 GB) plus the bot VM and the 64
   GiB `magbot` keeps free (`ops/vm/config.json`).
-- About 700 GB of free disk.
+- About 300 GB of free disk.
 - Optional: an AMD MI50 (PCI id 1002:66a1) for photo to 3D, pictures and
-  video. Its power cap stays at 78 W (`ops/idol/power-cap.sh` only lowers it).
+  video. Its power cap stays at 72 W (`ops/idol/power-cap.sh` only lowers it).
   From 82 °C the worker limits the card's clocks (`ops/idol/gpu-clock.sh`);
   that path never writes the cap.
 - An owner account with the checkout in its home (`~/mag-stack`); the
@@ -74,7 +74,7 @@ creates what can be generated; templates are in `ops/install/templates`.
 | `/etc/mag-backup/system.env` | optional: `MAG_SYSTEM_REPO` (and `RESTIC_PASSWORD_FILE`) for the whole-system backup off the host | see `ops/backup/system.sh` |
 
 Generated on the host and never needed by hand: Gitea's `app.ini` secrets,
-the audit CA, the runner token, the Let's Encrypt keys, the bots' VM keys.
+the audit CA, the Let's Encrypt keys, the bots' VM keys.
 
 ## The host's identity
 
@@ -116,7 +116,7 @@ records of `MAG_DOMAIN` and `*.MAG_BOTS_ZONE` pointed at the new address.
 | `audit` | `ops/audit/install-audit.sh --apply` (gateway, web proxy, CA, firewall) and the Tailscale API exception |
 | `golden` | `ops/vm/build-golden.sh` (pinned Ubuntu cloud image) |
 | `tls` | nginx's base configuration, ACME renewal units, the room's certificate, the bots' wildcard |
-| `gitea` | `ops/gitea/install.sh`, `ops/runners/install.sh` |
+| `gitea` | `ops/gitea/install.sh` |
 | `runtime` | `ops/models/build-runtime.sh` (pinned llama.cpp, CPU only) |
 | `media` | speech recognizer, Blender and its face landmarker (`ops/stt`, `ops/scene`) |
 | `idol` | `ops/idol/env/setup.sh`: the ROCm venv from `requirements.lock`, idol-sdk at its commit with the MI50 patch, TripoSG, all weights including pictures and the paint stage (only with an MI50; H3 videos are the owner's own download) |

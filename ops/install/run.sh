@@ -2,7 +2,7 @@
 # MAG on a fresh Ubuntu 24.04 server, from this repository alone (./install.sh).
 # Fresh means: no data of a lost host (that is ops/backup/system-restore.sh),
 # but everything running: packages, users, kernel settings, Tailscale, TLS,
-# nginx, the audit layer, the golden VM image, Gitea and its runner, the model
+# nginx, the audit layer, the golden VM image, Gitea, the model
 # runtime and the models (mag-modeld downloads them), speech, voices, Blender,
 # the Idol worker with its weights, the room, the bots and their VMs, backups.
 #
@@ -68,7 +68,7 @@ p_preflight() {
   (( nodes >= 2 && cpus >= 56 )) || note "WARN: $nodes NUMA nodes, $cpus CPUs; MAG is laid out for 2 nodes and 56 CPUs (0-13 the model, 14-27 kept free for it, 28-55 the rest; ops/models/models.json)"
   local free; free=$(df -BG --output=avail / | tail -1 | tr -dc 0-9)
   (( free >= 700 || PROBE )) || note "WARN: ${free} GB free; the models and weights need about 600 GB"
-  if grep -qs 0x66a1 /sys/bus/pci/devices/*/device; then note 'MI50 found (Idol: photo to 3D, pictures, video; power cap 78 W)'
+  if grep -qs 0x66a1 /sys/bus/pci/devices/*/device; then note 'MI50 found (Idol: photo to 3D, pictures, video; power cap 72 W)'
   else note 'no MI50: the Idol worker stays off; everything else works'; fi
 }
 
@@ -97,7 +97,7 @@ p_users() {
   # whatever it has (persistent control drop-ins; deploys leave them alone).
   if (( PROBE )) && ! taskset -c 28-55 true 2>/dev/null; then
     local u
-    for u in mag-120.service mag-modeld.service mag-scene.service mag-stt.service mag-gitea-runner.service mag-idol.service \
+    for u in mag-120.service mag-modeld.service mag-scene.service mag-stt.service mag-idol.service \
              mag-model@.service mag-model-fetch@.service; do
       install -d "/etc/systemd/system.control/$u.d"
       printf '[Service]\nCPUAffinity=\nAllowedCPUs=\nNUMAPolicy=default\n' > "/etc/systemd/system.control/$u.d/90-trial-cpus.conf"
@@ -241,7 +241,6 @@ p_tls() {
 p_gitea() {
   bash "$REPO/ops/gitea/install.sh"
   systemctl enable --now gitea.service
-  bash "$REPO/ops/runners/install.sh"
 }
 
 # The model runtime (llama.cpp, pinned) and the speech recognizer, voices,
@@ -292,7 +291,7 @@ p_check() {
   if (( PROBE )); then
     # What a trial install must show: every service of the release up and answering.
     local bad=0 u
-    for u in mag-120 mag-audit-gateway mag-audit-webproxy mag-modeld mag-scene mag-stt mag-browser-webrtc gitea mag-gitea-runner nginx; do
+    for u in mag-120 mag-audit-gateway mag-audit-webproxy mag-modeld mag-scene mag-stt mag-browser-webrtc gitea nginx; do
       if systemctl is-active --quiet "$u"; then note "ok      $u"; else note "FAILED  $u"; bad=1; fi
     done
     for url in http://127.0.0.1:8766/readyz http://127.0.0.1:8080/audit/v1/health http://127.0.0.1:8795/api/scene/health http://127.0.0.1:3000/api/healthz; do

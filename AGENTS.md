@@ -61,8 +61,9 @@ Retired on 2026-12-23: Noah (DaisyRose 27B), Ultron (Qwen 3.8 27B on an
 MI50), the Qwen4 catalog entry and the GLM-5.3/Maya switch. Their code is gone
 from the repository (GPU bots, variants, hardware profiles, the mode switch,
 the MI50 launcher and guard, the benchmarks); the supervisor knows one kind of
-server, llama.cpp on the CPU. Their weights and state were moved, not deleted
-(`~/models/_abgeloest`, `/var/lib/mag-archiv`). Do not bring any of it back.
+server, llama.cpp on the CPU. Their weights, state and VMs were deleted on
+2026-12-24 on Chris's order ("Keine Sicherungen und keine Archive mehr"):
+what is retired goes, without an archive. Do not bring any of it back.
 
 The model layer makes no automatic replacements or downloads. Normal deploys
 preserve the installed spec of the declared bot. An explicit model change uses
@@ -76,8 +77,8 @@ size and SHA256. It starts
 `mag-model@<bot>.service` and publishes `/run/mag-models/status.json`. Do not start, stop or enable model units by
 hand or from a deploy; use `mag-modeld ctl <bot> start|stop|restart|freeze|thaw`.
 A model file has exactly one writer: never start a second download on a file
-another process has open. Never delete a model file, including the retired
-weights in `~/models/_abgeloest`.
+another process has open. Never delete a model file of the running system
+without Chris's order.
 
 Each server has one slot, no host prompt cache and no context checkpoints.
 The room keeps an append-only prompt log for the bot so the server only
@@ -212,11 +213,10 @@ against a broken disk). `ops/backup/system-restore.sh` brings it back on a
 fresh Ubuntu 24.04.
 Browser and terminal run over the VM's realtime link: `mag-browser` in the
 VM, authenticated UDP to `mag-browser-webrtc` on the host, WebRTC data
-channels to the page. Pictures over HTTPS and single commands are only the
-fallback where UDP cannot get through; never let them replace the link.
+channels to the page. Pictures over HTTPS are only the fallback for the
+browser view where UDP cannot get through; never let them replace the link.
 A bot works its browser like a person at the screen: `browser_look` gives
-every element it can act on, numbered with label and point (and a picture
-for the step in the chat), and it clicks or types by number, by point or by
+every element it can act on, numbered with label and point, and it clicks or types by number, by point or by
 visible text, presses keys and waits. A login, captcha or code is never
 typed by a model: `browser_login` puts a card at its step that is the bot's
 browser itself, live over its realtime link (no picture, no form, no menu;
@@ -248,7 +248,8 @@ a PDF (OCR on the first pages of a scan), a Word, OpenDocument or PowerPoint
 file is part of the message, and a long one continues as `<name>.txt` next to
 the file in the bot's VM. A bot whose model has a vision projector gets the image
 itself; it also writes down once what the image shows (a short branch off
-its prompt log, never appended to it), and a bot without eyes reads that.
+its prompt log, never appended to it) for the page, the file folder and the
+scenes.
 An image stands in the prompt right in front of its own `[Bild …]` line,
 never at the head of a bundle of messages, and is asked about with the image
 itself in front of the question, never by its name: otherwise a model
@@ -309,7 +310,7 @@ non-commercial, nothing passed on, marked as made by AI, no training of
 other models, only him): its weights stay on his host, never in this
 repository, a backup, a shared place or an installer that runs by itself,
 and every H3 video is marked "KI-generiert · MiniMax H3" in the chat and in
-its file. Wan 2.2 made the videos before; its weights stay on disk, unused.
+its file.
 3D, pictures and videos are jobs of one line
 on the MI50: whoever has the card has it alone (at 72 W), the others wait
 with their place shown (Chris moves them forwards or backwards, or cancels

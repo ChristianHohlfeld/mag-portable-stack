@@ -5,7 +5,7 @@ HERE=$(cd -- "$(dirname -- "$0")" && pwd)
 source "$HERE/common.sh"
 check_root
 kind="${1:-daily}"
-case "$kind" in daily|deploy|clear|manual) ;; *) echo 'Usage: backup.sh daily|deploy|clear|manual' >&2; exit 2 ;; esac
+case "$kind" in daily|deploy|manual) ;; *) echo 'Usage: backup.sh daily|deploy|manual' >&2; exit 2 ;; esac
 backup_lock
 started=$(date +%s)
 work="$MAG_BACKUP_WORK/payload"
@@ -120,14 +120,10 @@ snapshot_room() {
   return 1
 }
 snapshot_room
-if [[ "${MAG_BACKUP_TEST_MODE:-0}" != 1 ]]; then
-  # Pages is optional until first activation. Missing Pages paths must not
-  # block the first LOCAL backup required by ops/deploy.sh.
-  for essential in /var/lib/gitea/data/gitea.db /etc/gitea/app.ini \
-     /etc/magbot /etc/mag-acme /etc/nginx; do
-    [[ -e "$src$essential" ]] || { echo "Essential MAG data missing: $essential" >&2; exit 1; }
-  done
-fi
+for essential in /var/lib/gitea/data/gitea.db /etc/gitea/app.ini \
+   /etc/magbot /etc/mag-acme /etc/nginx; do
+  [[ -e "$src$essential" ]] || { echo "Essential MAG data missing: $essential" >&2; exit 1; }
+done
 # Gitea: SQLite online backup; copy repositories and private application
 # configuration. Neither Gitea nor the LLM is stopped.
 if [[ -f "$src/var/lib/gitea/data/gitea.db" ]]; then
@@ -146,8 +142,7 @@ fi
 for p in /etc/gitea /etc/mag-acme \
   /etc/mag-nginx /etc/nginx /etc/magbot /etc/default/mag-room \
   /etc/mag-stack \
-  /etc/mag-audit /var/lib/mag-audit /var/lib/mag-deploy \
-  /var/lib/mag-private-cutover /etc/systemd/system \
+  /etc/mag-audit /var/lib/mag-audit /etc/systemd/system \
   /etc/crontab /etc/cron.d /etc/cron.hourly /etc/cron.daily \
   /etc/cron.weekly /etc/cron.monthly /var/spool/cron/crontabs \
   /var/lib/tailscale; do
@@ -166,10 +161,7 @@ if [[ -d "$src/etc/systemd/system" ]]; then
 fi
 # Cron data including the S23 user jobs was copied above; inventory
 # is stored separately and does not expose job secrets.
-if [[ "${MAG_BACKUP_TEST_MODE:-0}" != 1 ]]; then
-  mkdir -p "$payload/opt/mag-stack"
-  (systemctl list-unit-files 'mag-*' 'gitea*' --no-legend 2>/dev/null || :) > "$payload/opt/mag-stack/units.txt"
-fi
+(systemctl list-unit-files 'mag-*' 'gitea*' --no-legend 2>/dev/null || :) > "$payload/opt/mag-stack/units.txt"
 printf '%s\n' "MAG $(date -u +%FT%TZ) kind=$kind" > "$payload/opt/mag-stack/backup-info.txt"
 # Final hard excludes defend against accidentally copied model files.
 find "$payload" -type f \( -name '*.gguf' -o -name 'ggml-*.bin' -o -name '*.qcow2' \) -delete
@@ -195,17 +187,12 @@ printf 'kind=%s\nrelease=%s\ncreated=%s\n' "$kind" "$release" "$stamp" > "$run_d
 chmod 0600 "$run_dir/META"
 export RESTIC_REPOSITORY="$run_dir/repo"
 restic init >/dev/null
-case "$kind" in daily) tag=daily ;; deploy) tag=hook-deploy ;; clear) tag=hook-clear ;; manual) tag=manual ;; esac
+case "$kind" in daily) tag=daily ;; deploy) tag=hook-deploy ;; manual) tag=manual ;; esac
 snapshot_json=$(restic backup --json --host mag --tag "$tag" "$work" |
   jq -sc '[.[] | select(.message_type=="summary")][-1]')
 snapshot_id=$(jq -r '.snapshot_id // empty' <<<"$snapshot_json")
 [[ "$snapshot_id" =~ ^[0-9a-f]{8,64}$ ]] || { echo 'Restic snapshot ID missing' >&2; exit 1; }
 bytes=$(jq -r '.total_bytes_processed // 0' <<<"$snapshot_json")
-# Test hook: snapshot exists, verification has not passed, so nothing is deleted.
-if [[ "${MAG_BACKUP_TEST_ABORT:-0}" == 1 ]]; then
-  echo 'MAG backup test abort before verify' >&2
-  exit 1
-fi
 restic check >/dev/null
 verify_tmp=$(mktemp -d "$MAG_BACKUP_WORK/verify.XXXXXXXX")
 restic restore latest --target "$verify_tmp/out" >/dev/null
@@ -217,9 +204,6 @@ restored=$(find "$verify_tmp/out" -type d -name root -path '*/payload/root' -pri
 assert_payload "$restored"
 manifest_sha=$(sha256sum "$restored/opt/mag-stack/checksums.sha256" | awk '{print $1}')
 rm -rf -- "$verify_tmp"
-# Local-only: offsite_ok stays in status.json (always false) because the
-# room UI reads it.
-offsite=false
 printf 'snapshot=%s\nmanifest=%s\n' "$snapshot_id" "$manifest_sha" >> "$run_dir/VERIFIED"
 chmod 0600 "$run_dir/VERIFIED"
 verified_ok=1
@@ -266,8 +250,8 @@ repo_bytes=$(du -sb "$run_dir" | awk '{print $1}')
 finished=$(date +%s)
 status_update --arg id "$snapshot_id" --arg kind "$kind" --arg archive "$(basename "$run_dir")" \
   --argjson at "$finished" --argjson bytes "$bytes" --argjson repo_bytes "$repo_bytes" \
-  --argjson seconds "$((finished-started))" --argjson offsite "$offsite" \
-  '.last_success=$at | .last_snapshot=$id | .last_archive=$archive | .last_kind=$kind | .last_bytes=$bytes | .repo_bytes=$repo_bytes | .last_duration_sec=$seconds | .offsite_ok=$offsite | .last_error="" | .healthy=true'
-logger -t mag-backup "OK kind=$kind id=$snapshot_id bytes=$bytes seconds=$((finished-started)) offsite=$offsite archive=$(basename "$run_dir")" 2>/dev/null || :
-printf 'Backup %s: %s bytes=%s duration=%ss offsite=%s archive=%s\n' \
-  "$kind" "$snapshot_id" "$bytes" "$((finished-started))" "$offsite" "$(basename "$run_dir")"
+  --argjson seconds "$((finished-started))" \
+  '.last_success=$at | .last_snapshot=$id | .last_archive=$archive | .last_kind=$kind | .last_bytes=$bytes | .repo_bytes=$repo_bytes | .last_duration_sec=$seconds | del(.offsite_ok) | .last_error="" | .healthy=true'
+logger -t mag-backup "OK kind=$kind id=$snapshot_id bytes=$bytes seconds=$((finished-started)) archive=$(basename "$run_dir")" 2>/dev/null || :
+printf 'Backup %s: %s bytes=%s duration=%ss archive=%s\n' \
+  "$kind" "$snapshot_id" "$bytes" "$((finished-started))" "$(basename "$run_dir")"

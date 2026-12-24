@@ -13,7 +13,7 @@ def run():
         device = Path(path)
         (device / "power_dpm_force_performance_level").write_text("auto\n")
         (device / "pp_dpm_sclk").write_text("0\n")
-        # A thermal patch MUST NEVER modify the separate 78 W power cap.
+        # A thermal patch MUST NEVER modify the separate 72 W power cap.
         (device / "power1_cap").write_text("78000000\n")
         first_cap_mtime = (device / "power1_cap").stat().st_mtime_ns
         with patch.dict(os.environ, MAG_GPU_SYSFS=str(device),

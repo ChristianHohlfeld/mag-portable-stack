@@ -14,11 +14,11 @@ units=(
   mag-120.service mag-agents-network.service mag-browser-webrtc.service mag-git-gateway.socket
   mag-idol.service mag-scene.service mag-stt.service mag-bots-publish.service mag-cpu-tune.service
   gitea.service nginx.service tailscaled.service libvirtd.service ssh.service
-  mag-gitea-runner.service mag-gitea-funnel.service mag-gitea-funnel.timer
+  mag-gitea-funnel.service mag-gitea-funnel.timer
   mag-tailscale-cert.timer mag-tailscale-egress.timer mag-acme-renew.timer
-  mag-stack-check.timer mag-agent-drift.timer mag-bot-saves.timer mag-backup-system.timer cpu-perf.service
+  mag-stack-check.timer mag-agent-drift.timer mag-bot-saves.timer mag-backup-system.timer
   mag-backup-daily.timer mag-backup-weekly.timer mag-backup-monthly.timer
-  mag-backup-monitor.timer mag-backup-restore-test.timer mag-backup-clear.timer
+  mag-backup-monitor.timer mag-backup-restore-test.timer
 )
 for u in "${units[@]}"; do
   systemctl is-active --quiet "$u" || continue

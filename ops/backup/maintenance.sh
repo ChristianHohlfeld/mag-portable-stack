@@ -4,7 +4,7 @@ HERE=$(cd -- "$(dirname -- "$0")" && pwd)
 source "$HERE/common.sh"
 check_root
 action="${1:-}"
-case "$action" in retain|check|deep-check|restore-test|status|monitor) ;; *) echo 'Usage: maintenance.sh retain|check|deep-check|restore-test|status' >&2; exit 2 ;; esac
+case "$action" in check|deep-check|restore-test|status|monitor) ;; *) echo 'Usage: maintenance.sh check|deep-check|restore-test|status|monitor' >&2; exit 2 ;; esac
 if [[ "$action" == monitor ]]; then
   now=$(date +%s)
   last=$(jq -r '.last_success // 0' "$MAG_BACKUP_STATUS" 2>/dev/null || echo 0)
@@ -35,12 +35,6 @@ finish() {
 }
 trap finish EXIT
 case "$action" in
-  retain)
-    # Each archive is a complete repository. Deleting one is only safe after a
-    # newer archive has been written and verified, which backup.sh does.
-    # This command must not forget or prune.
-    echo 'Independent full backups: old archives are removed only by backup.sh after a new one verifies.'
-    ;;
   check|deep-check)
     checked=0
     while IFS= read -r id; do

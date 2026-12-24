@@ -69,15 +69,16 @@ lives and what happens on a restart. Installation is in
 | `mag-model-fetch@<bot>-<kind>.service` | `/usr/local/lib/mag-models/fetch.sh` | | `chris` | 28-55 |
 | `mag-browser-webrtc.service` | `/opt/mag-stack/current/bin/mag-browser-webrtc` (Go) | 127.0.0.1:18784, UDP :18783 | `magbot` | any |
 | `mag-idol.service` | `ops/idol/worker.py` | 127.0.0.1:8793 | `chris` | 28-55 |
+| `mag-h3d.service` | `~/idol-mi50/h3/h3d` (the owner's build; keeps H3 loaded between videos) | 127.0.0.1:8796 | `chris` | 28-55 |
 | `mag-scene.service` | `ops/scene/worker.py` | 127.0.0.1:8795 | `magbot` | 28-55 |
 | `mag-forma.service` | `ops/forma/bridge.py` (runs `/opt/mag-forma/current/bin/forma-mcp`) | 127.0.0.1:8797 | dynamic | 28-55 |
 | `mag-stt.service` | `/opt/mag-stt/bin/mag-stt` | 127.0.0.1:8194 | `magbot` | 28-55 |
+| `mag-promptgraph-mcp.service` | `node /opt/mag-promptgraph/current/cli.js mcp` | 127.0.0.1:18791 | dynamic | 28-55 |
 | `mag-bots-publish.service` | `/usr/local/lib/mag-bots/mag-bots-publish` | 192.168.122.1:8091 | root | any |
 | `mag-agents-network.service` | `ops/firewall.sh` (loads `ops/mag-agents.nft`) | | root | |
 | `mag-git-gateway.socket` | `systemd-socket-proxyd` to 127.0.0.1:3000 | 192.168.122.1:3001 | dynamic | |
 | `gitea.service` | `/usr/local/bin/gitea` | 127.0.0.1:3000 (HTTP), 127.0.0.1:2222 (SSH) | `git` | |
-| `mag-gitea-runner.service` | `/usr/local/bin/gitea-runner` | | `mag-runner` | 42-55 |
-| `nginx.service` | nginx | 127.0.0.1:4443 | `www-data` | |
+| `nginx.service` | nginx | 127.0.0.1:4443 (room, Gitea, bot sites), 127.0.0.1:18790 (models for tailnet apps, served as `:8447`) | `www-data` | |
 | `tailscaled.service` | tailscaled | :443 on the Tailscale address | root | |
 | `mag-cpu-tune.service` | cpupower and sysfs writes | | root | |
 
@@ -159,7 +160,7 @@ everything else runs on CPUs 28-55.
 | 0-13, memory of node 0 | Lena's llama-server (`numactl --physcpubind --membind` in `ops/models/run.sh`) |
 | 14-27, memory of node 1 | free, kept for the model |
 | 28-55 | the room, mag-modeld, downloads, mag-idol, mag-scene (Blender), mag-stt, SAM 2 and depth estimation, every bot VM's vCPUs and its QEMU emulator thread (`vcpupin`/`emulatorpin` at spawn), VM saves, builds and deploys |
-| 42-55, memory of node 1 | backups (`numactl --physcpubind=42-55 --membind=1`, 15 % CPU quota) and the Gitea Actions runner |
+| 42-55, memory of node 1 | backups (`numactl --physcpubind=42-55 --membind=1`, 15 % CPU quota) |
 
 `mag-cpu-tune.service` runs before the models: performance governor,
 uncore frequency fixed at its maximum, energy bias 0, C1E disabled.
@@ -225,7 +226,7 @@ The page is plain JavaScript without a build step (`mag-room/web`):
 `composer.js`, `dictate.js` and `capture.js` (dictation),
 `speak.js` (reading aloud), `viewer3d.js` (WebGL2 viewer), `live.js` (VM
 browser and terminal), `files.js` (file folder), `panels.js` (header and
-the settings sheet). Its few libraries (marked, DOMPurify, highlight.js,
+the settings sheet). Its few libraries (marked, DOMPurify,
 xterm.js, the Inter font) are vendored in `mag-room/web/static`; the page
 loads nothing from outside the release.
 
@@ -307,10 +308,9 @@ instead of cancelling it, so the next trash restores it in seconds.
 The server parses a model's output into text, thoughts and tool calls. The
 room does not rely on that going well (`llm.hpp`):
 
-- **Markup.** The control tokens of both families are read for what they
+- **Markup.** The model's control tokens are read for what they
   mean when they arrive raw in the content: Gemma's `<|channel>thought …
-  <channel|>` and gpt-oss's `<|channel|>analysis<|message|> … <|end|>` are
-  thoughts, a raw tool call and a turn made up for somebody else are dropped,
+  <channel|>` is a thought, a raw tool call and a turn made up for somebody else are dropped,
   every other tag disappears (`Clean`; code blocks and inline code are left
   alone). No tag reaches the chat, a thought, or the bot's own log. The
   thoughts stay with the message (`reasoning`) but the page never shows
@@ -373,7 +373,7 @@ cacheable (`tools.hpp`). With a VM: `shell`, `write_file`, `browser_open`,
 `browser_look`, `browser_read`, `browser_click`, `browser_type`,
 `browser_key`, `browser_login`, `browser_pay`, `browser_wait`,
 `browser_scroll`, `browser_back`, `share_file`. For every bot: `web_search`,
-`read_image`, `remember`, `consent`, `routine`, `skill`, `backup`,
+`remember`, `consent`, `routine`, `skill`, `backup`,
 `models_3d`, `image_generate`, `photo_to_3d`, `video_generate`, `scene_3d`. The phone tools `s23_status`,
 `s23_screenshot`, `s23_tap`, `s23_swipe`, `s23_text`, `s23_key` are offered
 only while Chris runs the phone's control daemon. Plugin tools follow as
@@ -426,9 +426,9 @@ branch of its prompt log that is not appended, with the picture again in
 front of the question; the description begins with what the picture shows in
 one to three words and a colon ("Roter Stuhl: …"). Pictures are told apart
 by their content (SHA256): a picture posted twice has one description, and
-`POST /api/file/<f>/describe` (owner) has it made anew for every copy. A bot
-without eyes waits briefly for the description and gets a renewed one as an
-addendum.
+`POST /api/file/<f>/describe` (owner) has it made anew for every copy. The
+description is for the page, the file folder and the scenes; the bot itself
+looks at the picture.
 
 `POST /api/upload` follows a JPEG, PNG or WebP to its end; one that ends in
 its picture data is answered with 422 `truncated`. The page reads the file
@@ -624,8 +624,7 @@ per VM. The gateway hands that to the page as WebRTC data channels:
 only passes the SDP offer on (`POST /api/browser-live/offer`). The page shows
 the frames on a canvas and runs xterm.js on the PTY (`mag-room/web/app/live.js`).
 Where UDP cannot get through, the browser view falls back to pictures over
-HTTPS (`/api/screen`) and the terminal to single commands
-(`/api/vm/<bot>/run`); the file view (`/api/vm/<bot>/files`) always goes
+HTTPS (`/api/screen`); the file view (`/api/vm/<bot>/files`) always goes
 through the wrappers.
 
 The bot's own browser tools go to the same controller over HTTP (port 9225,
@@ -637,9 +636,7 @@ label and the point at its middle and keeps them in the isolated world;
 a visible text (exact, then contained); `/type` clicks a numbered field and
 replaces its text; `/key` sends real key codes (Enter submits); `/wait`
 waits for the load and a text. After each action the tool returns the page
-as `browser_look` sees it, and a half-size JPEG of the window goes to
-`STATE/shots/<message>-<step>.jpg` (`GET /api/shot/…`; the step has
-`shot`), deleted with its message. A password field's value is never read.
+as `browser_look` sees it. A password field's value is never read.
 
 `browser_login` waits like a consent card (`action: login`, the site the
 bot named, its reason). The card is the bot's browser itself, live in the
@@ -650,9 +647,7 @@ himself (password, SMS code, passkey, captcha) and taps "Angemeldet,
 weiter" (`decision: done`); then the tool returns the page to the bot. The
 room has no login form any more: it neither finds, types nor keeps a login,
 and nothing of what Chris types passes a model or a log. While the card
-waits, the step shows no picture, only the live browser. Logins kept by
-earlier cards stay in `STATE/pay/logins.enc`; the settings ("Logins",
-`/api/vault/logins`) still list, show and remove them. Cookies stay in the
+waits, the step shows the live browser. Cookies stay in the
 VM's Chrome profile.
 
 `browser_pay` (shop, amount_eur, what, the card number field as n or x/y,
@@ -684,8 +679,7 @@ revision** to the persistent wire log. Later browser tool calls extend the
 same byte-stable prefix; no ephemeral tail is inserted into a past user
 message. This is necessary for llama.cpp one-slot KV reuse on the CPU. `tool_choice` is `required`,
 `parallel_tool_calls` is false, and the sample is temperature 0.3, top_p
-0.9, top_k 40 (`MAG_ROOM_GOAL_TEMP`, `MAG_ROOM_GOAL_TOP_P`,
-`MAG_ROOM_GOAL_TOP_K`). A stop without a tool call is an unfinished step:
+0.9, top_k 40. A stop without a tool call is an unfinished step:
 the room asks for the next tool, and the same stall twice (or four tries)
 becomes one line, "Ich hänge bei …". Only `goal_finish` (a summary; a request for two distinct products needs
 two distinct URLs from pages the bot actually saw) and `goal_blocked` (login, captcha, consent) end it. A login wall is
@@ -694,10 +688,9 @@ The next human message continues the same goal and the current page.
 
 The model sees about 2500 characters of page text and up to 40 numbered
 elements (a product line keeps name, price and link). Element numbers
-belong to that page version. The full snapshot stays in the goal. The half-size JPEG still appears in the step card, but on the dual-socket
-Xeon CPU-only deployment **does not go to the model by default**: BF16
-mmproj image prefill was too costly. `MAG_ROOM_GOAL_EYES=1` explicitly
-opts in and stores each image once in the wire log. A tool call written into the
+belong to that page version. The full snapshot stays in the goal. No picture
+of the page goes to the model: on the CPU the image prefill was too costly.
+A tool call written into the
 thoughts as `<|tool_call>call:NAME{…}<tool_call|>` is executed when it is
 the only complete call, the tool is offered and the arguments match;
 otherwise the open goal is retried. That markup is never shown.
@@ -894,8 +887,7 @@ HIP backend for gfx906 (ROCm 6.3.4, unpacked by `ops/video/h3/rocm.sh` into
 the owner's directory and never installed into the system; `build.sh` builds
 `sd-cli-hip` against it): int8 dp4a matrix kernels (MMQ) for the Q8_0
 weights, stable-diffusion.cpp's fused RMSNorm(q/k)+RoPE, and our own kernels
-(`ops/video/h3/gfx906-kernels.patch` and `gfx906-ggml.patch`, each checked against exact math on the
-CPU by `ops/video/h3/check.sh`): the attention for gfx906 (`--sage-attn`: K
+(`ops/video/h3/gfx906-kernels.patch` and `gfx906-ggml.patch`): the attention for gfx906 (`--sage-attn`: K
 less its token mean, Q in int8 per row and K per block of 64, Q*K^T by
 v_dot4, online softmax in fp32, P*V by v_dot2_f32_f16), RMSNorm, its
 weight and the AdaLN modulation in one pass, and the VAE's Conv3d as gfx906's
@@ -970,9 +962,7 @@ models, only him). So an installer never fetches it: the owner runs
 `ops/video/h3/fetch.sh` (about 54 GB, pinned, checked) and
 `ops/video/h3/build.sh` on his host; the worker runs it only when both are
 there (`video` in its health) and refuses a video in words, and every video says in the chat and in the
-file's metadata that it is made by AI with MiniMax H3. Wan 2.2 made the
-videos before (its messages still say so); its weights and environment stay
-on disk, unused.
+file's metadata that it is made by AI with MiniMax H3.
 
 ## Scenes (`ops/scene`)
 
@@ -1095,8 +1085,7 @@ on to `mag-stt` (`mag-room/native/mag_stt.cpp`).
 Parakeet TDT 0.6B as Q8 GGUF, 16 threads on CPUs 28-55). Live text comes
 from decoding the open part of the recording again whenever at least 200 ms
 of new audio are there; a sentence followed by a pause is committed. Nothing
-is stored and the journal gets numbers only. `POST /api/stt` takes a
-finished recording. `ops/stt/bootstrap.sh` builds the pinned recognizer and
+is stored and the journal gets numbers only. `ops/stt/bootstrap.sh` builds the pinned recognizer and
 fetches the model once; `ops/stt/install.sh` is the deploy layer. CI builds
 `mag-stt` without the recognizer and tests its protocol on a fake engine.
 
@@ -1126,7 +1115,7 @@ units, abbreviations).
 
 ## Backups (`ops/backup`)
 
-`backup.sh <kind>` (kinds `daily`, `deploy`, `manual`, `clear`) copies:
+`backup.sh <kind>` (kinds `daily`, `deploy`, `manual`) copies:
 
 - the room state `/var/lib/magbot/room` (copied until it is consistent);
 - Gitea: an online SQLite backup of `gitea.db`, the repositories and
@@ -1156,7 +1145,6 @@ copy.
 | `mag-backup-monthly.timer` | 1st, 05:15 | `restic check --read-data-subset=10%` |
 | `mag-backup-restore-test.timer` | 1st, 06:30 | full restore to scratch, manifest check |
 | `mag-backup-monitor.timer` | hourly | unhealthy when the last success is older than 26 h |
-| `mag-backup-clear.timer` | 30 s after it is (re)started | `backup.sh clear`; nothing in the room starts it today |
 
 The state is `/var/lib/mag-backup/status.json`. Backup jobs run on CPUs
 42-55 with NUMA node 1 memory, nice 19, idle I/O and a 15 % CPU quota.
@@ -1177,16 +1165,12 @@ success, health, the last error and every bot's saves.
   (`ops/gitea-ci/public.nginx.in`, rate limits on login and API).
   `ops/tailscale/apply-gitea-funnel.sh` sets the serve config (port 443 as
   raw TCP with PROXY v2 to nginx) and `mag-gitea-funnel.timer` re-asserts it.
-- `ops/gitea/mirror-github.sh` keeps a pull mirror of the GitHub repository.
 - Every bot VM has a Gitea account `magbot-agentN`, restricted, never admin,
   with a private org `bots-<user>` (`ops/gitea/bot-rights.sh`,
   `ops/gitea-ci/bot-auth.sh`). VMs reach Gitea at 192.168.122.1:3001
   (`mag-git-gateway.socket`).
 - CI: `.github/workflows/ci.yml` runs on GitHub for every pull request and
-  push to `main`; `.gitea/workflows/ci.yml` runs the same steps on the host
-  runner `mag-gitea-runner.service` (user `mag-runner`, CPUs 42-55, 6 GB,
-  no access to room state, credentials, models or backups). The steps are
-  listed in [CONTRIBUTING.md](../CONTRIBUTING.md).
+  push to `main`. There is no runner on the host.
 
 ## Deploy (`ops/deploy.sh`)
 
@@ -1220,7 +1204,7 @@ is handled as described under [Prompt log](#prompt-log-and-kv-cache).
 `ops/boot/ensure-boot.sh` runs after every deploy and enables for boot
 every unit that is running: the room and its gateways, the audit layer,
 mag-modeld, mag-idol, mag-scene, mag-stt, mag-bots-publish,
-mag-cpu-tune, Gitea and its runner and funnel, nginx, tailscaled, libvirtd,
+mag-cpu-tune, Gitea and its funnel, nginx, tailscaled, libvirtd,
 ssh and all timers. Model units are not enabled: mag-modeld starts each
 verified model itself after boot. `needrestart` is told to leave the MAG
 services alone, so package updates never restart them.

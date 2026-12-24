@@ -1,5 +1,5 @@
 [Unit]
-Description=MAG weekly retention prune and encrypted repository integrity check
+Description=MAG weekly integrity check of the backup archives
 [Service]
 Type=oneshot
 UMask=0077
@@ -19,7 +19,7 @@ MemoryMax=2G
 MemorySwapMax=0
 OOMScoreAdjust=500
 Environment=GOMAXPROCS=1
-ExecStart=/usr/bin/numactl --physcpubind=42-55 --membind=1 /bin/bash -c '/usr/local/lib/mag-backup/maintenance.sh retain && /usr/local/lib/mag-backup/maintenance.sh check'
+ExecStart=/usr/bin/numactl --physcpubind=42-55 --membind=1 /usr/local/lib/mag-backup/maintenance.sh check
 TimeoutStartSec=infinity
 NoNewPrivileges=yes
 PrivateTmp=yes

@@ -41,7 +41,7 @@ DINO = os.environ.get("IDOL_DINOV3", os.path.join(IDOL_BASE, "weights/dinov3-tim
 VAE = os.environ.get("IDOL_FLUX2_VAE", os.path.join(IDOL_BASE, "weights/flux2vae"))
 PORT = int(os.environ.get("MAG_IDOL_PORT", "8793"))
 CPUS = os.environ.get("MAG_IDOL_CPUS", "28-55")  # never the models' cores
-# A stage has no time limit: sampling on the MI50 at its 78 W takes as long
+# A stage has no time limit: sampling on the MI50 at its 72 W takes as long
 # as it takes. A stage is only ended when it has come to a standstill: for
 # this long it has neither written a line nor used the processor.
 STALL = max(1, int(os.environ.get("MAG_IDOL_STALL_S", "600")))
@@ -58,8 +58,7 @@ IMAGE_STEP = re.compile(r"MAG-IMAGE (\d+)/(\d+)")
 # A video with its sound (h3gen.py, HyperFlow H3 Flash, a few-step MiniMax H3,
 # by stable-diffusion.cpp natively on HIP for gfx906), the same queue again. Licensed to Chris
 # personally: its weights and program are fetched and built on this host by
-# hand (ops/video/h3), and until they are there the room is told so. (Wan 2.2
-# made the videos before; its weights stay on disk, unused.)
+# hand (ops/video/h3), and until they are there the room is told so.
 VIDEO_RESULTS = {"video.mp4": "video/mp4"}
 VIDEO_STEP = re.compile(r"MAG-VIDEO (\d+)/(\d+)")
 VIDEO_STAGE = re.compile(r"MAG-VIDEO-STAGE (.+)")

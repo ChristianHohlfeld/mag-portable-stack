@@ -8,10 +8,37 @@ hand, a minor version for new features, a patch for fixes.
 
 ## Unreleased
 
+- Fewer parts (Chris, 2026-12-24: "Keine Sicherungen und keine Archive mehr",
+  "Komplexität reduziert"), host side:
+  - The Gitea Actions runner is gone (`ops/runners`, `.gitea/workflows`,
+    `mag-gitea-runner.service`): it never ran a job. CI runs on GitHub. Gitea
+    stays.
+  - Backups: the kind `clear` with its timer, unit and sudoers rule, the
+    weekly `retain` step (it only printed a line), the offsite and S3
+    remnants, the old `MAG_BACKUP_REPO` checks, the test switches without
+    tests and `config.env.example` are removed. `/var/lib/mag-deploy` and
+    `/var/lib/mag-private-cutover` are no longer copied. A restore takes
+    `manual` snapshots by name. Daily, weekly, monthly, deploy, chat and
+    system backups, the restore test, the monitor and the VM saves are as
+    before.
+  - The audit web proxy is one file: the log writer and the redactor are in
+    `mitm_audit_addon.py`; the Python gateway beside them, replaced long ago
+    by the C++ `mag-audit-gateway`, is removed.
+  - nginx: the webhook location `/mag-ci/github` (nothing listened behind it)
+    is removed.
+  - Removed: `ops/gitea/mirror-github.sh` (there is no mirror),
+    `ops/video/h3/check*` (one-off kernel checks), `ops/spawnbot` and
+    `ops/despawnbot` (`magbot spawn` and `magbot despawn` do it),
+    `cpu-perf.service` (`mag-cpu-tune.service` sets the governor), the
+    transition lines in `ops/deploy.sh`.
+  - Retired weights, state, VMs and their archives were deleted on the host;
+    nothing retired is kept. The documents say so, name one model, the 72 W
+    power cap of the MI50 and every unit of the host, and point to
+    `.github/workflows/ci.yml` for the checks.
 - One model (Chris, 2026-12-23): the room has one bot, "Gemma", and the host
   one model server, original Gemma 4 26B-A4B-it QAT UD-Q4_K_XL on the CPU
   (NUMA0, :8191, MTP, vision; internal ID `lena`, which the Kern training's
-  freeze hook names). Retired, weights kept: Noah (DaisyRose 27B), Ultron
+  freeze hook names). Retired: Noah (DaisyRose 27B), Ultron
   (Qwen 3.8 27B on an MI50), the Qwen4 catalog entry and the GLM-5.3/Maya
   switch. The audit gateway knows one backend. A fresh room starts with one
   bot. `ops/ci/check.sh` refuses a second bot or a catalog.
@@ -36,11 +63,9 @@ hand, a minor version for new features, a patch for fixes.
     removed; the installer has no transition code.
   - Idol: the queue no longer yields to or preempts a chat model on the MI50;
     one lock, one line.
-  - Host (by hand, once, nothing deleted): retired weights are in
-    `~/models/_abgeloest`, the old model layers' configuration and state, dead
-    room state files and the retired speech files in
-    `/var/lib/mag-archiv/abgeloest-20261223`, saves of retired VMs in the VM
-    archive.
+  - Host (by hand, once): the retired weights, the old model layers'
+    configuration and state, dead room state files, the retired speech files
+    and the saves of retired VMs were deleted on 2026-12-24 on Chris's order.
 - Promptgraph for Grok: `mag-promptgraph-mcp` runs Promptgraph's MCP server
   over HTTP on 127.0.0.1:18791 (sandboxed, loopback only, CPUs 28-55), public
   through the Gitea Funnel as `https://mag.tail3e02ae.ts.net/promptgraph/mcp`

@@ -35,8 +35,6 @@ struct Ctx {
   // A 3D model from a picture of the chat (photo to 3D): (picture's name, quality, error) -> message id.
   std::function<std::string(const std::string &, const std::string &, std::string &)> model;
   size_t asked_at = 0;                                   // parts of the bot message that were there when Chris last wrote
-  std::function<void(const std::string &)> shot;         // a picture of the browser (JPEG) for this step
-  bool capture_browser_shot = true;                       // step image requested for UI or multimodal model
   std::string goal;                                      // the open task, so a look can prefer its elements
   int page_version = 0;                                  // element numbers belong to this look
 };
@@ -46,8 +44,6 @@ struct Result {
   bool ok = true;
   bool blocker = false; // Chris said no, or the work is done as far as it may go: the goal driver does not send the bot on
   std::string shown = {}; // what the step shows in the chat, where the text is meant for the bot alone (empty: the text)
-  std::string image;       // JPEG of the page, for the model after a navigation or a click
-  bool navigated = false;  // open, click, back, Enter: the picture may go to the model
   Val snapshot;            // the full /elements document; the model sees a short form
   Val fs_evidence;         // server-generated, never accepted from model arguments
 };
@@ -166,8 +162,6 @@ inline Val schemas(bool has_vm, bool phone = false) {
   }
   list.push(fn("web_search", "Search the web (Brave) for current facts; returns sources with excerpts.",
                R"({"type":"object","properties":{"query":{"type":"string"}},"required":["query"]})"));
-  list.push(fn("read_image", "Read the text in an image from the chat (OCR). You cannot see images otherwise.",
-               R"({"type":"object","properties":{"name":{"type":"string","description":"file name of the image"}},"required":["name"]})"));
   list.push(fn("remember", "Store one durable fact in your long-term memory (kept when the room is emptied).",
                R"({"type":"object","properties":{"fact":{"type":"string"}},"required":["fact"]})"));
   list.push(fn("consent",
@@ -302,7 +296,6 @@ inline Val schemas(bool has_vm, bool phone = false) {
     list.push(fn("s23_text", "Type visible ASCII text into the phone.", R"({"type":"object","properties":{"text":{"type":"string"}},"required":["text"]})"));
     list.push(fn("s23_key", "Send one Android key to the phone, e.g. KEYCODE_HOME, KEYCODE_BACK or KEYCODE_ENTER.",
                  R"({"type":"object","properties":{"key":{"type":"string"}},"required":["key"]})"));
-    list.push(fn("s23_screenshot", "Take a screenshot of the phone. You are told its size, not shown the picture.", R"({"type":"object","properties":{}})"));
   }
   // Stable schemas independent of current will state: no KV prefix churn.
   list.push(fn("will_set", "Choose one own goal in an unattended bot conversation, with a verifiable finish condition.",
@@ -348,7 +341,6 @@ inline std::string title(const std::string &name, const Val &args) {
   if (name == "goal_blocked") return "Auftrag blockiert: " + one(jstr(args, "reason"), 80);
   if (name == "share_file") return "Teilt " + one(jstr(args, "path"), 100);
   if (name == "web_search") return "Sucht: " + one(jstr(args, "query"), 120);
-  if (name == "read_image") return "Liest Bild " + one(jstr(args, "name"), 80);
   if (name == "remember") return "Merkt sich etwas";
   if (name == "skill") {
     const std::string action = jstr(args, "action");
@@ -372,7 +364,6 @@ inline std::string title(const std::string &name, const Val &args) {
   if (name == "s23_swipe") return "S23: wischt";
   if (name == "s23_text") return "S23: schreibt " + one(jstr(args, "text"), 60);
   if (name == "s23_key") return "S23: Taste " + one(jstr(args, "key"), 40);
-  if (name == "s23_screenshot") return "S23: Bildschirmfoto";
   return name;
 }
 
@@ -514,26 +505,15 @@ inline std::string page_for_model(const Val &v, const std::string &goal, int ver
 }
 
 // The browser as a person sees it. The model gets a short page; the full
-// document stays on the result. The picture goes to the step, and along for
-// the model when the caller asks.
+// document stays on the result.
 inline Result look(Ctx &ctx, const std::string &vm) {
   const auto r = ctx.guests.browser(vm, "GET", "/elements", "", 30, ctx.cancel);
   if (!r.error.empty() || r.status != 200) return browser_result(r, 1500);
-  // Text-only CPU goals need DOM text and numbered elements, not a JPEG
-  // download at every look/scroll. Keep images when the bot has vision or
-  // Chris explicitly enables step-shot capture for the room.
-  http::ClientResult pic;
-  if (ctx.capture_browser_shot)
-    pic = ctx.guests.browser(vm, "GET", "/screenshot.jpg?scale=0.5", "", 20, ctx.cancel);
   const Val v = jparse(r.body);
   Result out;
   out.ok = true;
   out.snapshot = v;
   out.text = page_for_model(v, ctx.goal, ctx.page_version > 0 ? ctx.page_version : 1);
-  if (ctx.capture_browser_shot && pic.status == 200 && pic.body.size() > 100) {
-    if (ctx.shot) ctx.shot(pic.body);
-    out.image = pic.body;
-  }
   return out;
 }
 
@@ -612,30 +592,6 @@ inline Result web_search(const Ctx &ctx, const std::string &query) {
   return {clip(out, 7000, "\n…[gekürzt]"), true};
 }
 
-inline Result read_image(const Ctx &ctx, const std::string &name) {
-  // Newest attachment whose name matches (exact first, then case-insensitive part).
-  std::string stored;
-  const std::string want = lower(trim(name));
-  const auto all = ctx.room.all();
-  for (int pass = 0; pass < 2 && stored.empty(); ++pass)
-    for (auto it = all.rbegin(); it != all.rend() && stored.empty(); ++it)
-      if (const Val *atts = it->find("attachments"); atts && atts->isArr())
-        for (auto &a : atts->asArr()) {
-          if (jstr(a, "kind") != "image") continue;
-          const std::string n = lower(jstr(a, "name"));
-          if (pass == 0 ? n == want : (!want.empty() && n.find(want) != std::string::npos)) { stored = jstr(a, "file"); break; }
-        }
-  const std::string path = ctx.room.file_path(stored);
-  if (path.empty() || !exists(path)) return fail("Kein Bild mit diesem Namen im Chat.");
-  RunOptions opt;
-  opt.timeout_s = 120;
-  opt.cancel = ctx.cancel;
-  const RunResult r = run({"tesseract", path, "stdout", "-l", "deu+eng", "--psm", "3"}, opt);
-  if (r.code != 0) return fail("Texterkennung fehlgeschlagen.");
-  const std::string text = trim(r.out);
-  return {text.empty() ? "(Kein Text im Bild erkannt.)" : clip(text, 8000, "\n…[gekürzt]"), true};
-}
-
 // One call to the phone's control daemon. Everything but the status needs
 // the daemon's single session: it is taken for this call and given back.
 inline Result phone(const std::string &name, const Val &args, Ctx &ctx) {
@@ -674,9 +630,6 @@ inline Result phone(const std::string &name, const Val &args, Ctx &ctx) {
   } else if (name == "s23_key") {
     path = "/v1/input/key";
     body["key"] = jstr(args, "key");
-  } else if (name == "s23_screenshot") {
-    method = "GET";
-    path = "/v1/screenshot";
   } else {
     return fail("Unbekanntes Werkzeug: " + name);
   }
@@ -689,7 +642,6 @@ inline Result phone(const std::string &name, const Val &args, Ctx &ctx) {
   ask("DELETE", "/v1/session", "", session);
   if (!res.error.empty() || !res.status) return fail(down);
   if (res.status != 200) return fail("S23 " + path + ": HTTP " + std::to_string(res.status) + " " + clip(res.body, 300));
-  if (name == "s23_screenshot") return {"Bildschirmfoto aufgenommen (" + std::to_string(res.body.size()) + " Bytes). Du siehst es nicht.", true};
   return {res.body.empty() ? "ok" : clip(res.body, 2000), true};
 }
 
@@ -849,7 +801,6 @@ inline Result call(const std::string &name, const Val &args, Ctx &ctx) {
       if (env("MAG_ROOM_BROWSER_ADDR").empty()) usleep(350000); // what the click or key set off
       return look(ctx, vm);
     };
-    auto nav = [&](Result r) { r.navigated = true; return r; };
     if (name == "browser_flow") {
       const Val *steps = args.find("steps");
       if (!steps || !steps->isArr() || steps->asArr().empty() || steps->asArr().size() > 4)
@@ -872,7 +823,6 @@ inline Result call(const std::string &name, const Val &args, Ctx &ctx) {
         if (!step.isObj() || !(open || link || scroll || wait))
           return fail("Browserfolge vollständig abgelehnt: unsicherer oder ungültiger Teilschritt.");
       }
-      bool navigated = false;
       for (size_t i = 0; i < steps->asArr().size(); ++i) {
         if (ctx.cancel && ctx.cancel->stopped()) return fail("Abgebrochen (Stop).");
         const Val &s = steps->asArr()[i];
@@ -880,11 +830,9 @@ inline Result call(const std::string &name, const Val &args, Ctx &ctx) {
         http::ClientResult r;
         if (op == "open" && i == 0 && ctx.web && starts_with(jstr(s, "url"), "https://")) {
           r = ctx.guests.browser(vm, "GET", "/navigate?url=" + url_encode(jstr(s, "url")), "", 60, ctx.cancel);
-          navigated = true;
         } else if (op == "link_click" && i == 0 && s.find("n")) {
           Val body = Val::object(); body["n"] = jnum(s, "n");
           r = ctx.guests.browser(vm, "POST", "/click", mj::dump(body), 45, ctx.cancel);
-          navigated = true;
         } else if (op == "scroll") {
           Val body = Val::object(); body["dy"] = std::to_string((int)jnum(s, "dy", 600));
           r = ctx.guests.browser(vm, "POST", "/scroll", mj::dump(body), 30, ctx.cancel);
@@ -907,14 +855,13 @@ inline Result call(const std::string &name, const Val &args, Ctx &ctx) {
         }
       }
       Result final_page = look(ctx, vm);
-      final_page.navigated = navigated;
       if (final_page.ok) final_page.text = "Browser-Folge abgeschlossen (" + std::to_string(steps->asArr().size()) + " Schritte).\n" + final_page.text;
       return final_page;
     }
     if (name == "browser_open") {
       const std::string url = jstr(args, "url");
       if (url.empty()) return fail("url fehlt.");
-      return nav(acted(ctx.guests.browser(vm, "GET", "/navigate?url=" + url_encode(url), "", 60, ctx.cancel)));
+      return acted(ctx.guests.browser(vm, "GET", "/navigate?url=" + url_encode(url), "", 60, ctx.cancel));
     }
     if (name == "browser_look") return look(ctx, vm);
     if (name == "browser_read") {
@@ -928,7 +875,7 @@ inline Result call(const std::string &name, const Val &args, Ctx &ctx) {
       }
       return out;
     }
-    if (name == "browser_back") return nav(acted(ctx.guests.browser(vm, "GET", "/back", "", 30, ctx.cancel)));
+    if (name == "browser_back") return acted(ctx.guests.browser(vm, "GET", "/back", "", 30, ctx.cancel));
     if (name == "browser_click") {
       Val body = Val::object();
       if (args.find("n")) body["n"] = jnum(args, "n");
@@ -936,7 +883,7 @@ inline Result call(const std::string &name, const Val &args, Ctx &ctx) {
       else if (!jstr(args, "text").empty()) body["text"] = jstr(args, "text");
       else if (!jstr(args, "selector").empty()) body["selector"] = jstr(args, "selector");
       else return fail("n, x/y, text oder selector ist nötig.");
-      return nav(acted(ctx.guests.browser(vm, "POST", "/click", mj::dump(body), 45, ctx.cancel)));
+      return acted(ctx.guests.browser(vm, "POST", "/click", mj::dump(body), 45, ctx.cancel));
     }
     if (name == "browser_type") {
       Val body = Val::object();
@@ -964,9 +911,7 @@ inline Result call(const std::string &name, const Val &args, Ctx &ctx) {
       const std::string key = jstr(args, "key");
       static const std::set<std::string> keys = {"Enter", "Tab", "Escape", "ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight", "PageDown", "PageUp", "Backspace", "Home", "End", "Space"};
       if (!keys.count(key)) return fail("Taste: Enter, Tab, Escape, ArrowDown, ArrowUp, ArrowLeft, ArrowRight, PageDown, PageUp, Backspace, Home, End oder Space.");
-      Result pressed = acted(ctx.guests.browser(vm, "GET", "/key?key=" + url_encode(key == "Space" ? " " : key), "", 30, ctx.cancel));
-      if (key == "Enter") pressed.navigated = true;
-      return pressed;
+      return acted(ctx.guests.browser(vm, "GET", "/key?key=" + url_encode(key == "Space" ? " " : key), "", 30, ctx.cancel));
     }
     if (name == "browser_wait") {
       Val body = Val::object();
@@ -1002,7 +947,6 @@ inline Result call(const std::string &name, const Val &args, Ctx &ctx) {
     return {"Datei im Chat gepostet: " + label, true};
   }
   if (name == "web_search") return web_search(ctx, jstr(args, "query"));
-  if (name == "read_image") return read_image(ctx, jstr(args, "name"));
   if (name == "remember") {
     const std::string fact = clip(trim(jstr(args, "fact")), 500);
     if (fact.empty()) return fail("fact fehlt.");

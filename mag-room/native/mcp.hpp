@@ -768,7 +768,7 @@ private:
   // session, and the bots must not share it.
   Outcome invoke(const Val &srv, const std::string &tool, const Val &args, const std::string &bot, const Cancel *cancel) {
     const std::string key = jstr(srv, "id") + "|" + bot, secret = secret_of(srv);
-    const int timeout = (int)std::clamp(envl("MAG_MCP_TIMEOUT_S", 120), 5L, 900L);
+    const int timeout = 120;
     Val p = Val::object();
     p["name"] = tool;
     p["arguments"] = args.isObj() ? args : Val::object();

@@ -49,7 +49,7 @@ public:
     std::string remote;
     if (!canonical_remote(r.header("x-mag-remote"), remote)) return deny("missing or invalid socket address\n");
     http::ClientOptions opt;
-    opt.unix_socket = env("MAG_TAILSCALED_SOCKET", "/var/run/tailscale/tailscaled.sock");
+    opt.unix_socket = "/var/run/tailscale/tailscaled.sock";
     opt.timeout_s = 8;
     opt.connect_timeout_s = 3;
     opt.headers.push_back({"Host", "local-tailscaled.sock"});

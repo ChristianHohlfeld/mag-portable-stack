@@ -170,7 +170,7 @@ static PushKeys &push_keys() {
 static bool push_configured() { return push_keys().ok; }
 static std::string push_public_b64() { return push_keys().pub_b64; }
 static std::string push_subject() {
-  std::string s = env("MAG_ROOM_VAPID_SUBJECT", env("MAG_CONTACT", "mailto:mag@stardenburg.de"));
+  std::string s = env("MAG_CONTACT", "mailto:mag@stardenburg.de");
   if (s.rfind("mailto:", 0) != 0 && s.rfind("https://", 0) != 0)
     s = "mailto:mag@stardenburg.de";
   if (s.size() > 200)
@@ -287,61 +287,6 @@ static void push_unsubscribe(const std::string &endpoint) {
     next.push(item);
   }
   push_save_locked(next);
-}
-static bool push_set_prefs(const std::string &raw, std::string &err) {
-  Val body;
-  if (raw.empty() || !mj::parse(raw, body) || !body.isObj()) {
-    err = "Ungültige Einstellung";
-    return false;
-  }
-  std::string endpoint = body.find("endpoint") ? trim(body.find("endpoint")->asStr()) : "";
-  if (!push_good_endpoint(endpoint)) {
-    err = "Push-Endpunkt ungültig";
-    return false;
-  }
-  const Val *types = body.find("types");
-  std::lock_guard<std::mutex> lk(PUSH_MTX);
-  Val subs = push_load_locked();
-  bool found = false;
-  for (Val &item : *subs.arr) {
-    auto ep = item.find("endpoint");
-    if (!ep || ep->asStr() != endpoint)
-      continue;
-    Val t = Val::object();
-    t["job"] = push_flag(types, "job");
-    t["run"] = push_flag(types, "run");
-    t["error"] = push_flag(types, "error");
-    item["types"] = t;
-    found = true;
-    break;
-  }
-  if (!found) {
-    err = "Kein Gerät";
-    return false;
-  }
-  push_save_locked(subs);
-  return true;
-}
-static std::string push_subscription_json(const std::string &endpoint) {
-  if (!push_good_endpoint(endpoint))
-    return {};
-  std::lock_guard<std::mutex> lk(PUSH_MTX);
-  Val subs = push_load_locked();
-  for (auto &item : subs.asArr()) {
-    auto ep = item.find("endpoint");
-    if (!ep || ep->asStr() != endpoint)
-      continue;
-    const Val *types = item.find("types");
-    Val out = Val::object();
-    out["subscribed"] = true;
-    Val t = Val::object();
-    t["job"] = push_flag(types, "job");
-    t["run"] = push_flag(types, "run");
-    t["error"] = push_flag(types, "error");
-    out["types"] = t;
-    return mj::dump(out);
-  }
-  return {};
 }
 
 static bool push_hkdf(const unsigned char *salt, size_t saltlen,

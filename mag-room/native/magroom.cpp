@@ -163,7 +163,7 @@ print(json.dumps({'files': out, 'cut': cut}))
   idol.on_finished = generation_finished;
   scenes.on_finished = generation_finished;
   // A notification when an answer took a while (you probably looked away) or failed.
-  const int64_t slow_s = envl("MAG_ROOM_PUSH_RUN_S", 20);
+  const int64_t slow_s = 20;
   engine.on_answer = [&](const std::string &bot, const std::string &text, int64_t seconds, bool failed) {
     if (failed) push.notify("error", bot, text, "error-" + bot);
     else if (seconds >= slow_s) push.notify("run", bot, text, "run-" + bot);

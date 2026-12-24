@@ -17,6 +17,8 @@ struct Config {
       models_control, idol_url, scene_url, rtc_url, stt_url, guest_run, agent_ctl, brave_key, browser_binary,
       version, access_file, s23_token_file;
   bool sudo = true; // the guest wrappers run through sudo (off only for the test fixture)
+  // An answer writes at most 8192 tokens: the room keeps that much of the
+  // context free for it (llm::kOutputTokens).
   int port = 8766, bridge_port = 8767, max_steps = 48, turn_budget_s = 3600, tool_timeout_s = 900,
       max_tokens = 8192, s23_port = 18721;
   static Config from_env() {
@@ -26,7 +28,7 @@ struct Config {
     c.web_dir = env("MAG_ROOM_WEB", "/opt/mag-stack/current/web");
     c.bind_host = env("MAG_ROOM_BIND", "127.0.0.1");
     c.port = (int)envl("MAG_ROOM_PORT", 8766);
-    c.bridge_ip = env("MAG_ROOM_BRIDGE_IP", "192.168.122.1");
+    c.bridge_ip = "192.168.122.1";
     c.bridge_port = (int)envl("MAG_ROOM_BRIDGE_PORT", 8767);
     // Empty gateway: talk to the llama-server ports directly (tests, dev).
     c.gateway = env("MAG_ROOM_GATEWAY", "http://127.0.0.1:8080");
@@ -35,7 +37,7 @@ struct Config {
     c.models_control = env("MAG_MODELS_CONTROL", "/var/lib/mag-models/control");
     c.idol_url = env("MAG_IDOL_URL", "http://127.0.0.1:8793");
     c.scene_url = env("MAG_SCENE_URL", "http://127.0.0.1:8795");
-    c.rtc_url = env("MAG_RTC_URL", "http://127.0.0.1:18784");
+    c.rtc_url = "http://127.0.0.1:18784";
     c.guest_run = env("MAG_ROOM_GUEST_RUN", "/usr/local/sbin/magbot-guest-run");
     c.agent_ctl = env("MAG_ROOM_AGENT_CTL", "/usr/local/sbin/magbot-agent-ctl");
     c.sudo = env("MAG_ROOM_NO_SUDO") != "1";
@@ -45,13 +47,7 @@ struct Config {
     c.s23_port = (int)envl("MAG_S23_PORT", 18721);
     c.s23_token_file = env("MAG_S23_TOKEN_FILE", "/run/mag-s23/token");
     c.browser_binary = env("MAG_BROWSER_BINARY", "/opt/mag-stack/current/bin/mag-browser");
-    c.access_file = env("MAG_ROOM_ACCESS", c.state_dir + "/access.json");
-    c.max_steps = (int)envl("MAG_ROOM_MAX_STEPS", 48);
-    c.turn_budget_s = (int)envl("MAG_ROOM_RUN_BUDGET_S", 3600);
-    c.tool_timeout_s = (int)envl("MAG_ROOM_TOOL_TIMEOUT_S", 900);
-    // An answer writes at most 8192 tokens: the room keeps that much of the
-    // context free for it (llm::kOutputTokens).
-    c.max_tokens = (int)std::clamp(envl("MAG_ROOM_MAX_TOKENS", 8192), 1L, 8192L);
+    c.access_file = c.state_dir + "/access.json";
     return c;
   }
 };
@@ -95,10 +91,6 @@ public:
   void unsubscribe(const std::shared_ptr<Subscriber> &s) {
     std::lock_guard<std::mutex> lk(mu_);
     subs_.erase(s);
-  }
-  size_t subscribers() {
-    std::lock_guard<std::mutex> lk(mu_);
-    return subs_.size();
   }
 
 private:
@@ -749,40 +741,13 @@ private:
            "Ich prüfe Ergebnisse und verwerfe widerlegte Annahmen. Ohne neuen Beitrag muss ich nicht reden, sofern die Raumeinstellungen Stille erlauben. "
            "Bitten von Chris haben Vorrang; bestehende Berechtigungen gelten unverändert.";
   }
-  // A stock narrator from the time of several bots ("andere Bots sind
-  // Gesprächspartner …"): every one of them began with this sentence.
-  static bool stock_narrator_of_old(const std::string &text) {
-    return starts_with(text, "Ich bin ein eigenständiger Assistent in Chris' Raum; andere Bots sind Gesprächspartner, nicht meine Auftraggeber.");
-  }
-  // A narrator Chris wrote stays as it is (an empty one too). A stock text
-  // from the time of several bots becomes today's, and the three fields it
-  // was once made of leave the record.
+  // A narrator Chris wrote stays as it is (an empty one too).
   static bool ensure_self(Val &b) {
     Val &self = b["self"];
     if (!self.isObj()) self = Val::object();
-    bool changed = false;
-    std::string joined;
-    bool had_legacy = false;
-    for (const char *key : {"who", "care", "pursue"})
-      if (const Val *v = self.find(key)) {
-        had_legacy = true;
-        const std::string text = trim(v->asStr());
-        if (!text.empty()) { if (!joined.empty()) joined += "\n\n"; joined += text; }
-      }
-    if (!self.find("narrator")) {
-      self["narrator"] = clip(had_legacy ? joined : default_narrator(), 1200);
-      changed = true;
-    }
-    if (stock_narrator_of_old(jstr(self, "narrator"))) {
-      self["narrator"] = default_narrator();
-      changed = true;
-    }
-    if (had_legacy) {
-      self.obj->erase(std::remove_if(self.obj->begin(), self.obj->end(), [](const auto &kv) {
-        return kv.first == "who" || kv.first == "care" || kv.first == "pursue"; }), self.obj->end());
-      changed = true;
-    }
-    return changed;
+    if (self.find("narrator")) return false;
+    self["narrator"] = default_narrator();
+    return true;
   }
 
   static Val default_bot(const char *id, const char *name) {
@@ -847,16 +812,12 @@ private:
       }
     settings_ = read_json(cfg.state_dir + "/settings.json");
     if (!settings_.isObj()) settings_ = Val::object();
-    // Settings from the time of several bots leave the file with the next save.
-    settings_.obj->erase(std::remove_if(settings_.obj->begin(), settings_.obj->end(), [](const auto &kv) {
-      return kv.first == "bot_rounds" || kv.first == "context_off"; }), settings_.obj->end());
     // Turns of the bot's own require explicit opt-in. By default the bot
     // knows the room is readable, without assuming anyone is online now.
     if (!settings_.find("auto_chat")) settings_["auto_chat"] = false;
     if (!settings_.find("auto_chat_visible")) settings_["auto_chat_visible"] = true;
     // The bot may leave a turn of its own out with an invisible PASS (default: on).
     if (!settings_.find("pass_enabled")) settings_["pass_enabled"] = true;
-    if (!settings_.find("show_self_orientation")) settings_["show_self_orientation"] = false;
     // The will line in the chat is owner display only. Missing means visible,
     // so an older "Gedanken" flag that defaulted to off does not hide it.
     if (!settings_.find("show_will_line")) settings_["show_will_line"] = true;
@@ -871,18 +832,11 @@ private:
       bots_.push(default_bot("lena", "Gemma"));
       changed = true;
     }
-    std::set<std::string> ids, assigned_vms;
     for (auto &b : *bots_.arr) {
-      ids.insert(jstr(b, "id"));
       // An interrupted spawn never assigned an owned VM to this bot.
       // Leave any half-created guest to the host's orphan cleanup.
       if (!jstr(b, "vm_pending").empty()) {
         b["vm_pending"] = "";
-        changed = true;
-      }
-      const std::string vm = jstr(b, "vm");
-      if (!vm.empty() && !assigned_vms.insert(vm).second) {
-        b["vm"] = "";
         changed = true;
       }
       changed = ensure_self(b) || changed;

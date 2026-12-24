@@ -101,7 +101,6 @@ public:
         return http::send_file(fd, r, room_.cfg.web_dir + p, "text/html; charset=utf-8", h);
       }
       if (starts_with(p, "/static/") || starts_with(p, "/app/")) return static_file(fd, r);
-      if (p == "/api/version") { Val v = Val::object(); v["version"] = version_; return http::send_json(fd, 200, v); }
       if (p == "/api/state") return state(fd, r, who);
       if (p == "/api/messages") return messages(fd, r);
       // Never put private orientation in the shared state/messages/SSE payload.
@@ -135,20 +134,6 @@ public:
         return http::send_json(fd, 200, w, {{"Cache-Control", "private, no-store"}});
       }
       if (starts_with(p, "/api/bot/") && ends_with(p, "/memory")) return memory_get(fd, r);
-      if (starts_with(p, "/api/shot/")) {
-        // The browser as a step left it: <message>-<step>.jpg.
-        const std::string name = p.substr(10);
-        const size_t dash = name.rfind('-');
-        if (dash == std::string::npos || !is_id(name.substr(0, dash)) || !ends_with(name, ".jpg") ||
-            name.find_first_not_of("0123456789", dash + 1) != name.size() - 4)
-          return http::send_error(fd, 404, "Kein Bild");
-        const std::string path = room_.cfg.state_dir + "/shots/" + name;
-        struct stat st{};
-        if (stat(path.c_str(), &st) != 0) return http::send_error(fd, 404, "Kein Bild");
-        http::Headers h;
-        h.push_back({"Cache-Control", "private, max-age=86400"});
-        return http::send_file(fd, r, path, "image/jpeg", h);
-      }
       if (p == "/api/skills") { Val v = Val::object(); v["skills"] = room_.skills(); return http::send_json(fd, 200, v); }
       if (p == "/api/routines") {
         // The routines with when they run next, and the rules of approval with what was spent today.
@@ -167,13 +152,6 @@ public:
         if (!who.owner()) return http::send_error(fd, 403, "Nur für den Besitzer");
         Val v = Val::object();
         v["plugins"] = plugins_.list();
-        return http::send_json(fd, 200, v);
-      }
-      if (p == "/api/vault/logins") {
-        // Chris's kept logins: site and account, never the password.
-        if (!who.owner()) return http::send_error(fd, 403, "Nur für den Besitzer");
-        Val v = Val::object();
-        v["logins"] = vault_.logins();
         return http::send_json(fd, 200, v);
       }
       if (p == "/api/pay/cards") {
@@ -200,7 +178,7 @@ public:
 
     // Everything below changes something.
     if (r.method == "POST" && engine_.training() &&
-        (p == "/api/message" || p == "/api/room/clear" || p == "/api/stt" ||
+        (p == "/api/message" || p == "/api/room/clear" ||
          starts_with(p, "/api/3d/") || starts_with(p, "/api/video/") ||
          (starts_with(p, "/api/bot/") && ends_with(p, "/model"))))
       return http::send_error(fd, 423, "Trainingslauf aktiv. Bitte danach erneut senden.");
@@ -227,7 +205,6 @@ public:
       if (!who.owner()) return http::send_error(fd, 403, "Nur für den Besitzer");
       return voiceover_bake(fd, r);
     }
-    if (r.method == "POST" && p == "/api/stt") return stt(fd, r);
     if ((r.method == "POST" || r.method == "DELETE") && p == "/api/stt/live") return stt_live(fd, r);
     if (r.method == "POST" && starts_with(p, "/api/3d/") && ends_with(p, "/cancel")) {
       // A 3D job or the film of a scene: each is cancelled where it runs.
@@ -430,28 +407,6 @@ public:
         return http::send_json(fd, 200, v);
       }
     }
-    if (starts_with(p, "/api/vault/logins/")) {
-      // Chris's kept logins: changed, removed, or one password shown to him on his tap.
-      std::string rest = p.substr(18), what;
-      if (const size_t cut = rest.find('/'); cut != std::string::npos) { what = rest.substr(cut + 1); rest = rest.substr(0, cut); }
-      if (r.method == "DELETE") return vault_.remove_login(rest) ? http::send_ok(fd) : http::send_error(fd, 404, "Login nicht gefunden");
-      if (r.method == "PUT") {
-        Val in = jparse(r.body);
-        const bool ok = vault_.change_login(rest, jstr(in, "user"), jstr(in, "password"));
-        in = Val();
-        return ok ? http::send_ok(fd) : http::send_error(fd, 404, "Login nicht gefunden");
-      }
-      if (r.method == "POST" && what == "reveal") {
-        Val login = vault_.open_login(rest);
-        if (!login.isObj()) return http::send_error(fd, 404, "Login nicht gefunden");
-        Val v = Val::object();
-        v["password"] = jstr(login, "password");
-        http::Headers h;
-        h.push_back({"Cache-Control", "no-store"});
-        return http::send_json(fd, 200, v, h);
-      }
-      return http::send_error(fd, 405, "Ändern, löschen oder zeigen");
-    }
     if (r.method == "POST" && starts_with(p, "/api/pay/fill/")) {
       // At a checkout in a bot's browser: the chosen card, with the security
       // code Chris gives now, typed into the page by the room.
@@ -532,7 +487,6 @@ public:
       const std::string why = engine_.restore_vm(bot, id);
       return why.empty() ? http::send_ok(fd) : http::send_error(fd, 409, why);
     }
-    if (r.method == "POST" && starts_with(p, "/api/vm/") && ends_with(p, "/run")) return vm_run(fd, r);
     if (r.method == "DELETE" && starts_with(p, "/api/vm/") && ends_with(p, "/file")) return vm_delete(fd, r);
     return http::send_error(fd, 404, "Nicht gefunden");
   }
@@ -890,7 +844,6 @@ private:
     if (!is_id(id)) return http::send_error(fd, 400, "Ungültige Nachricht");
     Val removed;
     if (!room_.remove(id, &removed)) return http::send_error(fd, 404, "Nachricht nicht gefunden");
-    forget_shots(id);
     idol_.forget(removed);
     scenes_.forget(removed);
     engine_.forget(id);
@@ -902,10 +855,6 @@ private:
     Val report = engine_.clear(&removed);
     idol_.purge();
     scenes_.purge();
-    {
-      std::error_code ec;
-      std::filesystem::remove_all(room_.cfg.state_dir + "/shots", ec); // the pictures of browser steps go with their messages
-    }
     Val v = Val::object();
     v["ok"] = true;
     v["removed"] = (double)removed.size();
@@ -1071,12 +1020,6 @@ private:
     return "";
   }
 
-  // A deleted message takes the pictures of its browser steps along.
-  void forget_shots(const std::string &id) {
-    std::error_code ec;
-    for (auto &f : std::filesystem::directory_iterator(room_.cfg.state_dir + "/shots", ec))
-      if (starts_with(f.path().filename().string(), id + "-")) std::filesystem::remove(f.path(), ec);
-  }
   std::map<std::string, int64_t> naming_; // group -> until when its figures' names are waited for
 
   // What a cut-out object is, as the bot that saw it began its description
@@ -1859,7 +1802,6 @@ private:
       if (const Val *v = in.find("auto_chat"); v && v->type == Val::BOOL) s["auto_chat"] = v->b;
       if (const Val *v = in.find("auto_chat_visible"); v && v->type == Val::BOOL) s["auto_chat_visible"] = v->b;
       if (const Val *v = in.find("pass_enabled"); v && v->type == Val::BOOL) s["pass_enabled"] = v->b;
-      if (const Val *v = in.find("show_self_orientation"); v && v->type == Val::BOOL) s["show_self_orientation"] = v->b;
       if (const Val *v = in.find("show_will_line"); v && v->type == Val::BOOL) s["show_will_line"] = v->b;
       if (const Val *v = in.find("web"); v && v->type == Val::BOOL) { s["web"] = v->b; net = true; }
       if (const Val *v = in.find("assist"); v && v->isObj()) s["assist"] = Assist::clean_rules(*v);
@@ -1916,10 +1858,6 @@ private:
       slug = lower(rename);
       const std::string problem = site::name_problem(rename);
       if (!problem.empty()) return http::send_error(fd, 400, problem);
-      const Val all = room_.bots();
-      for (auto &o : all.asArr())
-        if (jstr(o, "id") != id && (site::slug_of(o) == slug || jstr(o, "id") == slug))
-          return http::send_error(fd, 409, "Diesen Namen trägt schon ein anderer Bot.");
     }
     // Which plugins the bot may use, and how freely.
     if (const Val *v = in.find("plugins")) {
@@ -1943,13 +1881,7 @@ private:
         }
       }
       if (const Val *v = in.find("enabled"); v && v->type == Val::BOOL) { b["enabled"] = v->b; disabled = !v->b; }
-      if (const Val *v = in.find("thinking"); v && v->type == Val::BOOL) {
-        b["thinking"] = v->b;
-        // Persist the displayed default even if the user only touched the
-        // Thinking switch; otherwise "Kurz" is only a visual placeholder.
-        if (v->b && jstr(b, "effort").empty()) b["effort"] = "low";
-      }
-      if (const Val *v = in.find("effort"); v && (v->asStr() == "low" || v->asStr() == "medium" || v->asStr() == "high")) b["effort"] = v->asStr();
+      if (const Val *v = in.find("thinking"); v && v->type == Val::BOOL) b["thinking"] = v->b;
       if (const Val *v = in.find("persona"); v && v->type == Val::STR) b["persona"] = clip(v->str, 2000);
       if (const Val *self = in.find("self"); self && self->isObj()) {
         if (!b["self"].isObj()) b["self"] = Val::object();
@@ -1958,18 +1890,7 @@ private:
       }
     });
     if (!ok) return http::send_error(fd, 503, "Bot-Einstellungen nicht gespeichert.");
-    if (renamed) {
-      // A name in use belongs to its bot alone, not to another one's past.
-      const Val all = room_.bots();
-      for (auto &o : all.asArr())
-        if (jstr(o, "id") != id)
-          room_.update_bot(jstr(o, "id"), [&](Val &b) {
-            Val *old = b.find("aliases");
-            if (!old || !old->isArr()) return;
-            old->arr->erase(std::remove_if(old->arr->begin(), old->arr->end(), [&](const Val &a) { return a.asStr() == slug; }), old->arr->end());
-          });
-      engine_.sync_vm_contexts();
-    }
+    if (renamed) engine_.sync_vm_contexts();
     if (disabled) engine_.stop(id);
     engine_.settings_changed();
     http::send_ok(fd);
@@ -2109,56 +2030,6 @@ private:
     return vm::valid_name(vm) ? vm : "";
   }
 
-  // One command as user bot, its output streamed as it comes. The last line
-  // is a record (0x1e + JSON): exit code and the directory the shell ended
-  // in, so the next command starts there. Closing the request stops it.
-  void vm_run(int fd, const http::Request &r) {
-    const std::string vm = vm_of_path(r.path);
-    const Val in = jparse(r.body);
-    const std::string command = jstr(in, "command");
-    std::string cwd = jstr(in, "cwd");
-    if (vm.empty()) return http::send_error(fd, 404, "Dieser Bot hat keine VM");
-    if (trim(command).empty() || command.size() > 16000) return http::send_error(fd, 400, "Befehl fehlt oder ist zu lang");
-    if (cwd.empty() || cwd[0] != '/' || cwd.size() > 2000) cwd = "~";
-    if (!http::write_all(fd, "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\n"
-                             "X-Accel-Buffering: no\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n"))
-      return;
-    Cancel cancel;
-    std::atomic<bool> finished{false};
-    // The reader left (Stop, closed sheet): end the command in the VM.
-    std::thread watcher([&] {
-      while (!finished) {
-        pollfd p{fd, POLLIN | POLLRDHUP, 0};
-        char byte;
-        if (poll(&p, 1, 300) > 0 && ((p.revents & (POLLHUP | POLLRDHUP | POLLERR)) || recv(fd, &byte, 1, MSG_PEEK | MSG_DONTWAIT) == 0)) {
-          cancel.stop();
-          return;
-        }
-      }
-    });
-    std::string where = cwd;
-    const std::string script = "trap 'printf \"\\036cwd %s\\n\" \"$PWD\"' EXIT\ncd " + (cwd == "~" ? cwd : shell_quote(cwd)) + " 2>/dev/null || cd ~\n" + command + "\n";
-    const auto res = guests_.exec(vm, script, 900, &cancel, [&](const std::string &chunk) {
-      std::string text = chunk;
-      // The shell's own last word: where it ended. Not part of the output.
-      for (size_t at = text.find("\x1e" "cwd "); at != std::string::npos; at = text.find("\x1e" "cwd ")) {
-        const size_t end = text.find('\n', at);
-        where = trim(text.substr(at + 5, end == std::string::npos ? std::string::npos : end - at - 5));
-        text.erase(at, end == std::string::npos ? std::string::npos : end - at + 1);
-      }
-      if (!text.empty() && !http::write_all(fd, mj::utf8_fix(text))) cancel.stop();
-    });
-    finished = true;
-    watcher.join();
-    Val tail = Val::object();
-    tail["exit"] = res.code;
-    tail["cwd"] = where;
-    if (res.cancelled) tail["cancelled"] = true;
-    if (res.timed_out) tail["timeout"] = true;
-    if (res.failed_to_start) tail["error"] = res.out;
-    http::write_all(fd, "\x1e" + mj::dump(tail) + "\n");
-  }
-
   // A script in the VM that prints one JSON document about a path below the
   // bot's home; anything outside is refused there.
   http::ClientResult vm_python(const std::string &vm, const std::string &code, const std::string &path, int timeout_s, size_t cap) {
@@ -2296,27 +2167,6 @@ private:
       url += "?seq=" + std::to_string(atoi(r.param("seq").c_str())) + "&lang=" + url_encode(r.param("lang")) + (r.param("end") == "1" ? "&end=1" : "");
     }
     stt_answer(fd, http::fetch(url, opt));
-  }
-
-  // A finished recording in any format ffmpeg reads.
-  void stt(int fd, const http::Request &r) {
-    if (r.body.size() < 200) return http::send_error(fd, 400, "Keine Aufnahme");
-    const std::string base = room_.cfg.state_dir + "/uploads/stt-" + random_hex(8);
-    struct Cleanup {
-      std::string base;
-      ~Cleanup() { for (const char *ext : {".audio", ".pcm"}) unlink((base + ext).c_str()); }
-    } cleanup{base};
-    if (!write_atomic(base + ".audio", r.body, 0600)) return http::send_error(fd, 500, "Aufnahme konnte nicht gespeichert werden");
-    RunOptions run_opt;
-    run_opt.timeout_s = 120;
-    if (run({"ffmpeg", "-nostdin", "-v", "error", "-y", "-i", base + ".audio", "-ar", "16000", "-ac", "1", "-f", "s16le", base + ".pcm"}, run_opt).code != 0)
-      return http::send_error(fd, 415, "Aufnahmeformat wird nicht unterstützt");
-    http::ClientOptions opt;
-    opt.method = "POST";
-    opt.timeout_s = 600;
-    opt.headers.push_back({"Content-Type", "application/octet-stream"});
-    if (!read_file(base + ".pcm", opt.body, 40u << 20)) return http::send_error(fd, 413, "Die Aufnahme ist zu lang");
-    stt_answer(fd, http::fetch(room_.cfg.stt_url + "/v1/transcribe?lang=" + url_encode(r.param("lang")), opt));
   }
 
   // ---- bridge (192.168.122.1:8767): only for the bot VMs -----------------

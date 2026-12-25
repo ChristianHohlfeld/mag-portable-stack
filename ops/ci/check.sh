@@ -105,4 +105,8 @@ sha256sum --quiet -c <<'SUMS'
 ba8e6985669488981ccf40c0cefe3aba80722cb6c92de7ad628b0bd717faf2b6  mag-room/web/static/xterm.css
 bdaefa370b1bfc42ee88d46fe6072400902a4d4b2d45cd93438dda9b23c97089  mag-room/web/static/xterm-addon-fit.js
 SUMS
+# CI names single tests of the room; each has to exist.
+for name in $(grep -oE 'RoomContract\.test_\w+' .github/workflows/ci.yml | cut -d. -f2); do
+  grep -q "def $name(" mag-room/tests/test_native.py || { echo "ci.yml names a test that is gone: $name" >&2; exit 1; }
+done
 echo 'static checks ok'

@@ -234,7 +234,7 @@
     }
     // A browser step shows no raw input or output (the long address, the list
     // of elements) and no picture, only a failure in one line. The browser
-    // itself is live below the group (goalBrowser).
+    // itself is live below the group (taskBrowser).
     if (step.tool.startsWith('browser_')) {
       node.classList.add('browser-step');
       node.dataset.bot = m.from;
@@ -308,24 +308,24 @@
     return { entries, state, status, current, first, last, finished: state === 'running' ? Date.now() : last?.t1 || last?.t0 || first,
       hasBrowser: entries.some(({ p }) => isBrowser(p)), awaitingApproval: approval >= 0 };
   }
-  function goalGroup(m) {
+  function taskGroup(m) {
     const info = groupInfo(m);
     if (!info.entries.length) return null;
     const manual = groupPrefs.get(m.id);
-    const node = el('details', { class: 'goal-group ' + info.state, dataset: { since: info.first } });
-    const duration = el('span', { class: 'goal-duration', text: MAG.stopwatch(info.finished - info.first) });
-    const latest = el('span', { class: 'goal-latest', text: info.last?.title || info.last?.tool || '' });
+    const node = el('details', { class: 'task-group ' + info.state, dataset: { since: info.first } });
+    const duration = el('span', { class: 'task-duration', text: MAG.stopwatch(info.finished - info.first) });
+    const latest = el('span', { class: 'task-latest', text: info.last?.title || info.last?.tool || '' });
     const status = info.status;
     node.classList.toggle('attention', info.awaitingApproval || status === 'Mit Fehlern');
     const count = info.entries.length === 1 ? '1 Schritt' : info.entries.length + ' Schritte';
     node.append(el('summary', { 'aria-label': 'Auftragsschritte ' + status + ', ' + count },
-      el('span', { class: 'goal-status-dot' }),
-      el('span', { class: 'goal-count', text: count }),
-      el('span', { class: 'goal-status', text: status }),
+      el('span', { class: 'task-status-dot' }),
+      el('span', { class: 'task-count', text: count }),
+      el('span', { class: 'task-status', text: status }),
       duration,
-      el('span', { class: 'goal-chevron', html: MAG.icons.chev }),
+      el('span', { class: 'task-chevron', html: MAG.icons.chev }),
       latest));
-    const body = el('div', { class: 'goal-steps' });
+    const body = el('div', { class: 'task-steps' });
     info.entries.forEach(({ i }, j) => {
       const step = buildStep(m, i);
       if (j === info.current) step.classList.add('current');
@@ -342,18 +342,18 @@
     });
     return node;
   }
-  function goalBrowser(m) {
+  function taskBrowser(m) {
     const info = groupInfo(m);
     if (!info.hasBrowser || S.you.role !== 'owner') return null;
-    const node = el('details', { class: 'goal-browser' });
+    const node = el('details', { class: 'task-browser' });
     const active = info.state === 'running' && !info.awaitingApproval;
     const summary = el('summary', {}, el('span', { text: 'Live-Browser' }),
-      el('span', { class: 'goal-browser-caption', text: active ? 'Live bedienen' : 'Öffnen' }),
-      el('span', { class: 'goal-chevron', html: MAG.icons.chev }));
+      el('span', { class: 'task-browser-caption', text: active ? 'Live bedienen' : 'Öffnen' }),
+      el('span', { class: 'task-chevron', html: MAG.icons.chev }));
     // His tap on the summary is his choice; a later step does not undo it.
     summary.addEventListener('click', () => browserPrefs.set(m.id, !node.open));
     node.append(summary);
-    const slot = el('div', { class: 'goal-browser-slot' });
+    const slot = el('div', { class: 'task-browser-slot' });
     node.append(slot);
     // The browser is deliberately BELOW, never inside the foldable step
     // history. It stays accessible when the task summary is collapsed.
@@ -364,13 +364,13 @@
     node.open = browserPrefs.get(m.id) ?? active;
     return node;
   }
-  const locateStep = (m, index) => nodes.get(m.id)?.querySelector('.goal-group .step[data-part="' + index + '"]');
+  const locateStep = (m, index) => nodes.get(m.id)?.querySelector('.task-group .step[data-part="' + index + '"]');
   function refreshGroup(m) {
-    const article = nodes.get(m.id), fresh = goalGroup(m);
+    const article = nodes.get(m.id), fresh = taskGroup(m);
     if (!article || !fresh) return;
-    const old = article.querySelector('.goal-group');
-    const oldBrowser = article.querySelector('.goal-browser');
-    const browser = goalBrowser(m);
+    const old = article.querySelector('.task-group');
+    const oldBrowser = article.querySelector('.task-browser');
+    const browser = taskBrowser(m);
     if (old) old.replaceWith(fresh);
     else {
       const body = article.querySelector(':scope > .body');
@@ -381,7 +381,7 @@
     // from the page he types into, and reset what he opened. Only the caption
     // and, unless he chose himself, the open state follow the task.
     if (oldBrowser && browser) {
-      const caption = oldBrowser.querySelector('.goal-browser-caption'), next = browser.querySelector('.goal-browser-caption');
+      const caption = oldBrowser.querySelector('.task-browser-caption'), next = browser.querySelector('.task-browser-caption');
       if (caption && next) caption.textContent = next.textContent;
       if (oldBrowser.open !== browser.open) oldBrowser.open = browser.open;
     } else if (oldBrowser) oldBrowser.remove();
@@ -938,9 +938,9 @@
         if (p.k === 'step') {
           if (!placed) {
             placed = true;
-            const group = goalGroup(m);
+            const group = taskGroup(m);
             if (group) body.append(group);
-            const browser = goalBrowser(m);
+            const browser = taskBrowser(m);
             if (browser) body.append(browser);
           }
         } else body.append(buildPart(m, i));
@@ -1142,7 +1142,7 @@
     if (old) {
       preserveEditors(old, node);
       // Keep what the reader opened (the step group and its browser remember it themselves).
-      old.querySelectorAll('details[open]:not(.goal-group, .goal-browser)').forEach((d) => {
+      old.querySelectorAll('details[open]:not(.task-group, .task-browser)').forEach((d) => {
         const twin = node.querySelector('details[data-part="' + d.dataset.part + '"]');
         if (twin) twin.open = true;
       });
@@ -1212,8 +1212,8 @@
       const step = m?.parts?.[+node.dataset.part];
       if (step && node.querySelector('.time')) node.querySelector('.time').textContent = stepTime(step);
     });
-    list.querySelectorAll('.goal-group.running').forEach((node) => {
-      const target = node.querySelector('.goal-duration');
+    list.querySelectorAll('.task-group.running').forEach((node) => {
+      const target = node.querySelector('.task-duration');
       if (target) target.textContent = MAG.stopwatch(Date.now() - +node.dataset.since);
     });
   }, 1000);
@@ -1286,7 +1286,7 @@
     if (!node) return;
     flush();
     // Every step lives in its task group.
-    if (!node.querySelector('.goal-group')) upsert(m, false);
+    if (!node.querySelector('.task-group')) upsert(m, false);
     else refreshGroup(m);
   });
   MAG.on('step_output', (m, part, text) => {

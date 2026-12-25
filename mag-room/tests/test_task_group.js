@@ -9,8 +9,8 @@ const path = require('path');
 const { JSDOM } = require('jsdom');
 const root = path.join(__dirname, '..', 'web', 'app');
 const read = (f) => fs.readFileSync(path.join(root, f), 'utf8');
-const messages = read('messages.js').replace(/\}\)\(\);\s*$/, 'window.__testGoalTimeline = {renderAll, upsert, refreshGroup};})();');
-assert(messages.includes('__testGoalTimeline'), 'test hooks must load inside the timeline closure');
+const messages = read('messages.js').replace(/\}\)\(\);\s*$/, 'window.__testTimeline = {renderAll, upsert, refreshGroup};})();');
+assert(messages.includes('__testTimeline'), 'test hooks must load inside the timeline closure');
 const html = `<!doctype html><html><head><style>${read('app.css')}</style></head><body>
 <main id="scroll" style="width:390px"><button id="older" hidden></button>
 <div id="empty" hidden></div><div id="list"></div><div id="activity"></div></main>
@@ -25,7 +25,7 @@ window.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
 const dom = new JSDOM(html, { url: 'https://mag.test/', pretendToBeVisual: true, runScripts: 'dangerously' });
 const { window } = dom, { document, MAG } = window;
 if (document.readyState !== 'complete') document.dispatchEvent(new window.Event('DOMContentLoaded'));
-const S = MAG.state, test = window.__testGoalTimeline;
+const S = MAG.state, test = window.__testTimeline;
 assert(test && typeof test.renderAll === 'function', 'timeline test hook not installed');
 S.you = { role: 'owner', name: 'Chris' };
 S.bots = [{ id: 'lena', name: 'Gemma' }];
@@ -47,20 +47,20 @@ const first = {
 };
 S.messages.set(first.id, first);
 test.renderAll();
-let groups = document.querySelectorAll('.goal-group');
+let groups = document.querySelectorAll('.task-group');
 assert.strictEqual(groups.length, 1, 'one answer -> one group, not two cards');
 assert(groups[0].open, 'live task defaults expanded');
 assert(groups[0].classList.contains('running'));
-assert.strictEqual(groups[0].querySelector('.goal-count').textContent, '2 Schritte');
-assert.strictEqual(groups[0].querySelectorAll('.goal-steps > .step').length, 2);
-assert.strictEqual(groups[0].querySelectorAll('.goal-steps > .step.current').length, 1);
+assert.strictEqual(groups[0].querySelector('.task-count').textContent, '2 Schritte');
+assert.strictEqual(groups[0].querySelectorAll('.task-steps > .step').length, 2);
+assert.strictEqual(groups[0].querySelectorAll('.task-steps > .step.current').length, 1);
 assert.strictEqual(groups[0].querySelector('.step.current .title').textContent, 'Tippt Suchbegriff');
 assert.strictEqual(window.getComputedStyle(groups[0].querySelector('.step:not(.current)')).display, 'none',
                    'while running, old steps must not fill the chat');
-assert.strictEqual(document.querySelectorAll('.goal-browser').length, 1);
-assert.strictEqual(groups[0].contains(document.querySelector('.goal-browser')), false,
+assert.strictEqual(document.querySelectorAll('.task-browser').length, 1);
+assert.strictEqual(groups[0].contains(document.querySelector('.task-browser')), false,
                    'live browser must be available BELOW the foldable step history');
-assert(document.querySelector('.goal-browser').open, 'live browser available while working');
+assert(document.querySelector('.task-browser').open, 'live browser available while working');
 
 groups[0].querySelector('summary').click();
 assert(!groups[0].open);
@@ -69,12 +69,12 @@ first.parts.push(step('consent', 'Braucht Freigabe', 'running', t + 4000, null, 
   id: 'approval1', server: 'example', tool: 'write', args: '{}',
 }));
 test.upsert(first, false);
-assert(document.querySelector('.goal-group .step.current.asking .ask'),
+assert(document.querySelector('.task-group .step.current.asking .ask'),
        'approval card cannot be hidden by collapsing old work');
 
-assert(document.querySelector('.goal-group').open, 'a new approval reopens collapsed work');
-assert.equal(document.querySelector('.goal-status').textContent, 'Freigabe nötig');
-const allow = document.querySelector('.goal-group .ask .yes');
+assert(document.querySelector('.task-group').open, 'a new approval reopens collapsed work');
+assert.equal(document.querySelector('.task-status').textContent, 'Freigabe nötig');
+const allow = document.querySelector('.task-group .ask .yes');
 MAG.api = async () => { throw Error('offline'); };
 allow.click();
 assert(allow.disabled);
@@ -89,10 +89,10 @@ const second = {id: '0003', from: 'lena', role: 'bot', ts: t + 7000,
 S.messages.set(second.id, second);
 test.upsert(first, false);
 test.upsert(second, true);
-const group = (m) => document.querySelector('[data-id="' + m.id + '"] .goal-group');
-const status = (m) => group(m).querySelector('.goal-status').textContent;
-assert.strictEqual(document.querySelectorAll('.goal-group').length, 2, 'one group per answer');
-assert.strictEqual(group(first).querySelector('.goal-count').textContent, '3 Schritte');
+const group = (m) => document.querySelector('[data-id="' + m.id + '"] .task-group');
+const status = (m) => group(m).querySelector('.task-status').textContent;
+assert.strictEqual(document.querySelectorAll('.task-group').length, 2, 'one group per answer');
+assert.strictEqual(group(first).querySelector('.task-count').textContent, '3 Schritte');
 assert.strictEqual(group(second).querySelector('.step.current .title').textContent, 'Scrollt auf der Seite');
 assert.strictEqual(status(first), 'Ausgeführt');
 assert.strictEqual(status(second), 'Läuft');
@@ -103,8 +103,8 @@ second.parts[0].state = 'ok'; second.parts[0].t1 = t + 8000;
 second.state = 'done';
 test.upsert(second, false);
 assert.strictEqual(group(second).open, false, 'finished work auto-collapses');
-assert(group(second).querySelector('.goal-duration').textContent, 'duration not visible');
-const launcher = () => document.querySelector('[data-id="0003"] .goal-browser');
+assert(group(second).querySelector('.task-duration').textContent, 'duration not visible');
+const launcher = () => document.querySelector('[data-id="0003"] .task-browser');
 assert(launcher(), 'collapsed history must not hide browser launcher');
 group(second).querySelector('summary').click();
 assert(group(second).open && group(second).classList.contains('history-open'), 'history is expandable on tap');
@@ -129,7 +129,7 @@ assert(launcher().open, 'his choice survives a rebuilt message');
 
 // Mobile: stable narrow layout, no forced minimum widths or hidden live controls.
 assert(read('app.css').includes('@media (max-width: 430px)'), 'phone-specific compact group style missing');
-assert(read('app.css').includes('.goal-browser-slot > .live { width: 100%; max-width: 100%'),
+assert(read('app.css').includes('.task-browser-slot > .live { width: 100%; max-width: 100%'),
        'live browser must remain inside available phone width');
 assert.strictEqual(document.getElementById('scroll').style.width, '390px');
 
@@ -168,4 +168,4 @@ for (const [state, text] of [['stopped', 'Gestoppt'], ['error', 'Fehlgeschlagen'
   assert.equal(status(second), text);
 }
 approvalRestored.finally(() => window.close());
-console.log('goal group timeline ok (desktop state + 390px mobile rules)');
+console.log('task group timeline ok (desktop state + 390px mobile rules)');

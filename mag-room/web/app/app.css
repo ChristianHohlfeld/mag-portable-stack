@@ -83,99 +83,41 @@ svg { width: 20px; height: 20px; flex: none; fill: none; stroke: currentColor; s
 
 /* ---- top bar ------------------------------------------------------------- */
 #top {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: calc(6px + env(safe-area-inset-top)) max(8px, env(safe-area-inset-right)) 6px max(10px, env(safe-area-inset-left));
-  border-bottom: 1px solid var(--line);
-  background: var(--bg);
-  min-width: 0;
-  min-height: 0;
-  overflow: hidden;
+  display: flex; flex: none; align-items: center; gap: 4px; min-width: 0;
+  padding: calc(6px + env(safe-area-inset-top)) max(6px, env(safe-area-inset-right)) 6px max(10px, env(safe-area-inset-left));
+  border-bottom: 1px solid var(--line); background: var(--bg);
 }
-#chips { display: contents; }
-/* A bot in the header: the dot pauses and resumes it, the name opens its sheet.
-   The name is never cut. The status gives up its space first, then hides. */
+#chips { display: flex; flex: 0 1 auto; min-width: 0; }
+#top .spacer { flex: 1 1 0; min-width: 0; }
+/* The bot: its state, and a tap opens its computer. A long name or state is cut, the buttons never are. */
 .chip {
-  display: flex;
-  align-items: stretch;
-  flex: 1 1 auto;
-  min-width: min-content;
-  max-width: max-content;
-  height: 34px;
-  border-radius: 17px;
-  border: 1px solid var(--line);
-  font-size: 14px;
-  overflow: hidden;
+  display: flex; align-items: center; gap: 8px; min-width: 0; height: 36px; padding: 0 13px 0 12px;
+  border-radius: 18px; border: 1px solid var(--line); font-size: 14px; transition: background .12s;
 }
-.chip .open { display: grid; grid-template-columns: max-content max-content minmax(0, max-content); align-items: center; column-gap: 7px; min-width: 0; flex: 1 1 auto; padding: 0 12px 0 3px; transition: background .12s; }
-.chip .open:hover { background: var(--surface); }
-.chip .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--faint); }
-.chip.busy .open { border-color: var(--accent); }
-@media (prefers-reduced-motion: reduce) { .chip.busy .dot { animation: none; } }
-.chip .name { white-space: nowrap; font-weight: 650; }
-.chip .state { min-width: 0; color: var(--muted); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.chip[data-bot="lena"] .name { color: var(--lena); }
+.chip:hover { background: var(--surface); }
+.chip .dot { width: 8px; height: 8px; flex: none; border-radius: 50%; background: var(--faint); }
+.chip .name { min-width: 0; font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.chip .state { flex: 0 1000 auto; min-width: 0; color: var(--muted); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.chip .state:empty { display: none; }
 .chip.ready .dot { background: var(--ok); }
 .chip.busy .dot { background: var(--accent); animation: pulse 1.2s ease-in-out infinite; }
 .chip.wait .dot { background: var(--warn); }
 .chip.bad .dot { background: var(--bad); }
-.chip.off { opacity: .55; }
 .chip.off .dot { background: none; border: 2px solid var(--faint); }
-/* paused: two bars instead of the dot */
-.chip.paused .dot { width: 9px; height: 10px; border-radius: 1px; border: solid var(--muted); border-width: 0 3px; }
+.chip.off .name { color: var(--muted); }
 .chip.nudge { border-color: var(--warn); animation: nudge .4s ease-in-out 2; }
+@media (prefers-reduced-motion: reduce) { .chip.busy .dot, .chip.nudge { animation: none; } }
 @keyframes nudge { 30% { transform: translateX(-3px); } 70% { transform: translateX(3px); } }
 @keyframes pulse { 50% { opacity: .35; transform: scale(.8); } }
-#top .spacer { flex: 1 1 0; min-width: 0; }
 .icon-btn {
   width: 40px; height: 40px; border-radius: 12px;
   display: grid; place-items: center; color: var(--muted); flex: none;
   transition: background .12s, color .12s;
 }
 .icon-btn:hover, .icon-btn:active { background: var(--surface-2); color: var(--text); }
-@media (max-width: 420px) {
-  #top { gap: 4px; }
-  .icon-btn { width: 36px; height: 36px; }
-  .chip .open { gap: 5px; padding-right: 8px; }
-  .chip .state { display: none; }
-}
+#offline { font-size: 12px; color: var(--warn); padding: 0 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #training { padding: 9px 14px; font-size: 13px; line-height: 1.4; background: color-mix(in srgb, var(--accent) 9%, var(--bg)); }
 #training b { color: var(--accent); }
-#offline { font-size: 12px; color: var(--warn); padding: 0 4px; white-space: nowrap; }
-/* The settings action has a reserved tap target even on the narrowest PWA.
-   Bot statuses and optional header actions yield space before settings does. */
-#top { width: 100%; box-sizing: border-box; }
-#top #settings { flex: 0 0 44px; width: 44px; height: 44px; position: relative; z-index: 2; }
-#top .chip { min-width: 0; flex: 1 1 0; max-width: 190px; }
-#top .chip .open { min-width: 0; grid-template-columns: minmax(0,max-content) minmax(0,1fr); }
-#top .chip .state { min-width: 0; }
-@media (max-width: 520px) {
-  #top {
-    flex: none;
-    flex-wrap: wrap;
-    padding-left: max(4px, env(safe-area-inset-left));
-    padding-right: max(4px, env(safe-area-inset-right));
-    gap: 3px;
-  }
-  /* Keep the actions in view even if renamed bots need a scrollable row. */
-  #chips {
-    display: flex;
-    flex: 0 0 100%;
-    min-width: 0;
-    gap: 4px;
-    overflow-x: auto;
-  }
-  #top .chip { flex: 0 0 auto; max-width: none; }
-  #top .chip .open { grid-template-columns: max-content; padding: 0 8px 0 3px; }
-  #top .chip .state, #top .spacer { display: none; }
-  #top #offline { flex: 1 1 0; min-width: 0; }
-  #top #files { margin-left: auto; }
-}
-
-@media (max-width: 345px) {
-  #top .chip .open { font-size: 12px; }
-}
 
 /* ---- timeline ------------------------------------------------------------ */
 #scroll {
@@ -297,52 +239,52 @@ svg { width: 20px; height: 20px; flex: none; fill: none; stroke: currentColor; s
 .msg.user .bubble.routine .tag { display: block; font-size: 12px; opacity: .75; margin-bottom: 2px; }
 
 /* One task = one foldable log, independent from the live browser below it.
-   No extra cards in the chat. Active goals show only their latest step;
+   No extra cards in the chat. Active work shows only its latest step;
    after completion the native <details> is closed until explicitly opened. */
-.goal-group { margin: 8px 0 6px; border: 1px solid var(--line); border-radius: 13px; background: var(--surface); min-width: 0; overflow: hidden; }
-.goal-group.running { border-color: color-mix(in srgb, var(--accent) 36%, var(--line)); }
-.goal-group.paused { border-color: color-mix(in srgb, var(--warn) 38%, var(--line)); }
-.goal-group > summary { list-style: none; display: flex; align-items: center; flex-wrap: wrap; gap: 5px 8px;
+.task-group { margin: 8px 0 6px; border: 1px solid var(--line); border-radius: 13px; background: var(--surface); min-width: 0; overflow: hidden; }
+.task-group.running { border-color: color-mix(in srgb, var(--accent) 36%, var(--line)); }
+.task-group.paused { border-color: color-mix(in srgb, var(--warn) 38%, var(--line)); }
+.task-group > summary { list-style: none; display: flex; align-items: center; flex-wrap: wrap; gap: 5px 8px;
   min-width: 0; min-height: 42px; padding: 8px 11px; cursor: pointer; touch-action: manipulation; }
-.goal-group > summary::-webkit-details-marker, .goal-browser > summary::-webkit-details-marker { display: none; }
-.goal-status-dot { height: 8px; width: 8px; border-radius: 50%; background: var(--ok); flex: none; }
-.goal-group.running .goal-status-dot { background: var(--accent); animation: pulse 1.5s ease-in-out infinite; }
-.goal-group.paused .goal-status-dot, .goal-group.attention .goal-status-dot { background: var(--warn); animation: none; }
-.goal-group:is(.paused,.attention) .goal-status { color: var(--warn); font-weight: 600; }
-.goal-group .goal-count { color: var(--text); font-weight: 650; }
-.goal-status, .goal-count, .goal-duration { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.goal-duration { margin-left: auto; }
-.goal-chevron { flex: none; color: var(--faint); display: grid; place-items: center; transition: transform .15s; }
-.goal-chevron svg { width: 16px; height: 16px; }
-.goal-group[open] > summary > .goal-chevron,
-.goal-browser[open] > summary > .goal-chevron { transform: rotate(90deg); }
-.goal-latest { flex: 1 0 100%; min-width: 0; color: var(--muted); font: 12px/1.35 var(--mono);
+.task-group > summary::-webkit-details-marker, .task-browser > summary::-webkit-details-marker { display: none; }
+.task-status-dot { height: 8px; width: 8px; border-radius: 50%; background: var(--ok); flex: none; }
+.task-group.running .task-status-dot { background: var(--accent); animation: pulse 1.5s ease-in-out infinite; }
+.task-group.paused .task-status-dot, .task-group.attention .task-status-dot { background: var(--warn); animation: none; }
+.task-group:is(.paused,.attention) .task-status { color: var(--warn); font-weight: 600; }
+.task-group .task-count { color: var(--text); font-weight: 650; }
+.task-status, .task-count, .task-duration { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.task-duration { margin-left: auto; }
+.task-chevron { flex: none; color: var(--faint); display: grid; place-items: center; transition: transform .15s; }
+.task-chevron svg { width: 16px; height: 16px; }
+.task-group[open] > summary > .task-chevron,
+.task-browser[open] > summary > .task-chevron { transform: rotate(90deg); }
+.task-latest { flex: 1 0 100%; min-width: 0; color: var(--muted); font: 12px/1.35 var(--mono);
   text-overflow: ellipsis; overflow: hidden; white-space: nowrap; padding-left: 16px; }
-.goal-group[open] .goal-latest, .goal-group.done .goal-latest { display: none; }
-.goal-group.paused:not([open]) .goal-latest { white-space: normal; overflow-wrap: anywhere; }
-.goal-steps { border-top: 1px solid var(--line); }
-.goal-steps > .step { margin: 0; border: 0; border-radius: 0; background: transparent; }
-.goal-steps > .step + .step { border-top: 1px solid var(--line); }
-.goal-group.running:not(.history-open) .goal-steps > .step:not(.current),
-.goal-group.paused:not(.history-open) .goal-steps > .step:not(.current) { display: none; }
-.goal-steps > .step .body { max-height: 52vh; overflow: auto; }
-.goal-steps > .step .title { font-size: 12.5px; }
-.goal-browser { margin: 0 0 9px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); min-width: 0; overflow: hidden; }
-.goal-browser > summary { display: flex; align-items: center; gap: 8px; padding: 8px 11px;
+.task-group[open] .task-latest, .task-group.done .task-latest { display: none; }
+.task-group.paused:not([open]) .task-latest { white-space: normal; overflow-wrap: anywhere; }
+.task-steps { border-top: 1px solid var(--line); }
+.task-steps > .step { margin: 0; border: 0; border-radius: 0; background: transparent; }
+.task-steps > .step + .step { border-top: 1px solid var(--line); }
+.task-group.running:not(.history-open) .task-steps > .step:not(.current),
+.task-group.paused:not(.history-open) .task-steps > .step:not(.current) { display: none; }
+.task-steps > .step .body { max-height: 52vh; overflow: auto; }
+.task-steps > .step .title { font-size: 12.5px; }
+.task-browser { margin: 0 0 9px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); min-width: 0; overflow: hidden; }
+.task-browser > summary { display: flex; align-items: center; gap: 8px; padding: 8px 11px;
   list-style: none; font-size: 12.5px; color: var(--text); min-height: 38px; cursor: pointer; touch-action: manipulation; }
-.goal-browser > summary > .goal-chevron { margin-left: auto; }
-.goal-browser-caption { color: var(--muted); margin-left: auto; font-size: 12px; }
-.goal-browser > summary > .goal-browser-caption + .goal-chevron { margin-left: 0; }
-.goal-browser-slot { min-width: 0; overflow: hidden; border-top: 1px solid var(--line); }
-.goal-browser-slot > .live { width: 100%; max-width: 100%; border: 0; border-radius: 0; }
+.task-browser > summary > .task-chevron { margin-left: auto; }
+.task-browser-caption { color: var(--muted); margin-left: auto; font-size: 12px; }
+.task-browser > summary > .task-browser-caption + .task-chevron { margin-left: 0; }
+.task-browser-slot { min-width: 0; overflow: hidden; border-top: 1px solid var(--line); }
+.task-browser-slot > .live { width: 100%; max-width: 100%; border: 0; border-radius: 0; }
 @media (max-width: 430px) {
-  .goal-group > summary { padding: 9px 10px; gap: 4px 6px; }
-  .goal-status, .goal-count, .goal-duration { font-size: 11.5px; }
-  .goal-latest { padding-left: 14px; font-size: 11.5px; }
-  .goal-steps > .step summary { gap: 5px; padding: 8px; }
-  .goal-steps > .step .title { min-width: 0; }
+  .task-group > summary { padding: 9px 10px; gap: 4px 6px; }
+  .task-status, .task-count, .task-duration { font-size: 11.5px; }
+  .task-latest { padding-left: 14px; font-size: 11.5px; }
+  .task-steps > .step summary { gap: 5px; padding: 8px; }
+  .task-steps > .step .title { min-width: 0; }
 }
-@media (prefers-reduced-motion: reduce) { .goal-group.running .goal-status-dot { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .task-group.running .task-status-dot { animation: none; } }
 
 /* ---- page card: a bot's HTML, running from the bot's own site ----------- */
 .page { margin: 8px 0 10px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); overflow: hidden; }
@@ -564,6 +506,33 @@ audio, video { max-width: 100%; border-radius: 12px; }
 .set select, .set input[type="text"] { background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 7px 10px; max-width: 52%; }
 .set textarea { width: 100%; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; resize: vertical; min-height: 70px; font-size: 15px; }
 .set.col { flex-direction: column; align-items: stretch; gap: 6px; }
+/* Settings: a row that opens (memories, jobs, plugins, the computer) and what is in it. */
+.fold { border-bottom: 1px solid var(--line); }
+.fold:last-child { border-bottom: 0; }
+.fold > summary { display: flex; align-items: center; gap: 10px; min-height: 50px; padding: 0 14px; cursor: pointer; list-style: none; }
+.fold > summary::-webkit-details-marker { display: none; }
+.fold > summary > span { flex: 1; }
+.fold > summary small { color: var(--muted); font-size: 13px; }
+.fold > summary::after { content: ""; width: 7px; height: 7px; border: solid var(--faint); border-width: 0 2px 2px 0; transform: rotate(-45deg); transition: transform .15s; margin-right: 3px; }
+.fold[open] > summary::after { transform: rotate(45deg); }
+.fold > div { border-top: 1px solid var(--line); background: var(--bg); }
+.item { padding: 11px 14px; border-bottom: 1px solid var(--line); }
+.item:last-child { border-bottom: 0; }
+.item > summary { cursor: pointer; }
+.item > summary b { font-weight: 600; }
+.item > summary b.more { color: var(--accent); }
+.item > summary small { display: block; color: var(--muted); font-size: 13px; padding-left: 1.1em; }
+.form { display: flex; flex-direction: column; gap: 8px; margin: 10px 0; }
+.form input, .form textarea, .form select { width: 100%; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; font-size: 16px; /* no zoom on iOS */ }
+.form textarea { resize: vertical; min-height: 62px; }
+.form .btn { align-self: flex-start; }
+.form .pair { justify-content: flex-start; }
+.form .pair label { display: inline-flex; align-items: center; gap: 4px; }
+.form input[type=checkbox] { width: auto; padding: 0; }
+.form [hidden] { display: none; }
+.form.line { flex-direction: row; margin: 0; padding: 10px 14px; }
+.form.line input { flex: 1; min-width: 0; }
+.set small.bad { color: var(--bad); }
 .switch { position: relative; width: 46px; height: 28px; flex: none; }
 .switch input { position: absolute; inset: 0; opacity: 0; margin: 0; cursor: pointer; }
 .switch i { position: absolute; inset: 0; border-radius: 14px; background: var(--surface-2); border: 1px solid var(--line); transition: background .15s; pointer-events: none; }

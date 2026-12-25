@@ -23,14 +23,19 @@
     input.style.height = 'auto';
     input.style.height = Math.min(input.scrollHeight + frame, max) + 'px';
   }
+  let stops = false, sentAt = 0; // sentAt: a double tap on Senden is no Stop
   function refresh() {
     const has3dImage = staged.some((s) => s.att.kind === 'image');
     const training = MAG.state.bots.some(b => b.training);
-    sendBtn.disabled = training || sending || uploading > 0 || failed.length > 0 || (mode3d ? !has3dImage : modeImage ? !input.value.trim()
+    // While the bot works and there is nothing to send, the same button stops it.
+    stops = !sending && !uploading && !failed.length && !staged.length && !input.value.trim() && !mode3d && !modeImage && !modeVideo &&
+      MAG.state.bots.some((b) => b.busy);
+    sendBtn.classList.toggle('stop', stops);
+    sendBtn.disabled = stops ? false : training || sending || uploading > 0 || failed.length > 0 || (mode3d ? !has3dImage : modeImage ? !input.value.trim()
       : modeVideo ? !input.value.trim() : !input.value.trim() && !staged.length);
     sendBtn.setAttribute('aria-busy', String(sending));
-    sendBtn.setAttribute('aria-label', training ? 'Trainingslauf aktiv' : sending ? 'Wird gesendet' : mode3d ? '3D-Modell erstellen' : modeImage ? 'Bild erzeugen' : modeVideo ? 'Video erzeugen' : 'Senden');
-    sendBtn.innerHTML = sending ? '<span class="spin"></span>' : mode3d ? MAG.icons.cube : modeImage ? MAG.icons.image : modeVideo ? MAG.icons.play : MAG.icons.send;
+    sendBtn.setAttribute('aria-label', stops ? 'Antwort stoppen' : training ? 'Trainingslauf aktiv' : sending ? 'Wird gesendet' : mode3d ? '3D-Modell erstellen' : modeImage ? 'Bild erzeugen' : modeVideo ? 'Video erzeugen' : 'Senden');
+    sendBtn.innerHTML = sending ? '<span class="spin"></span>' : stops ? MAG.icons.stop : mode3d ? MAG.icons.cube : modeImage ? MAG.icons.image : modeVideo ? MAG.icons.play : MAG.icons.send;
     input.placeholder = mode3d ? 'Foto zu 3D' : modeImage ? 'Was soll auf dem Bild sein?'
       : modeVideo ? (has3dImage ? 'Was passiert, was hört man?' : 'Was ist zu sehen, was passiert, was hört man?') : 'Nachricht';
   }
@@ -430,7 +435,10 @@
       const files = [...(e.clipboardData?.files || [])];
       if (files.length) { e.preventDefault(); addFiles(files); }
     });
-    sendBtn.addEventListener('click', send);
+    sendBtn.addEventListener('click', () => {
+      if (!stops) { sentAt = Date.now(); return send(); }
+      if (Date.now() - sentAt > 800) MAG.api('POST', '/api/stop', { bot: MAG.state.bots[0].id }).catch((err) => MAG.toast(err.message, true));
+    });
     $('#attach').addEventListener('click', (e) => MAG.menu(e.currentTarget, [
       // An empty accept makes Android offer Files only. The gallery needs image types,
       // and no callback, so several photos can be chosen. A file stays every type.

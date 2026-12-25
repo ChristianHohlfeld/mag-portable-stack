@@ -1,819 +1,334 @@
-// Top bar, the trash button, and the one place for all settings.
+// The header, the bot's computer, the trash button and the settings.
 'use strict';
 (function () {
   const { MAG } = window, { el, $, state: S } = MAG;
-  const owner = () => S.you.role === 'owner';
+  const bot = () => S.bots[0];
   const call = (method, path, body) => MAG.api(method, path, body).catch((err) => { MAG.toast(err.message, true); throw err; });
-
-  // ---- jobs: what a bot does again by itself (the room's routines) ----------
-  // One list for one bot (its sheet) or for all (the settings): see, set up,
-  // change, pause, run now, delete. The same jobs the bot keeps with its
-  // tool `routine`; each runs as its bot's turn, in that bot's VM.
-  const DAYS = ['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'];
-  const WHEN_KINDS = [['daily', 'Täglich'], ['weekdays', 'Werktags'], ['days', 'An Wochentagen'], ['every', 'Alle … Minuten'], ['once', 'Einmal'],
-    ['picture', 'Bei jedem Bild von dir'], ['job_done', 'Wenn ein Auftrag der Grafikkarte fertig ist'], ['file', 'Bei neuer Datei in der VM']];
-  const pad = (n) => String(n).padStart(2, '0');
-  // A job's form: new (one = null) or to change one; done(body) sends it.
-  function jobForm(one, bot, done) {
-    const w = one?.when || {};
-    const days = w.days || [];
-    const kind = w.every_minutes ? 'every' : w.once ? 'once' : w.event ? w.event : days.length === 7 ? 'daily' : days.length === 5 && days[0] === 1 && days[4] === 5 ? 'weekdays' : days.length ? 'days' : 'daily';
-    const at = w.once ? new Date(w.once * 1000) : null;
-    const name = el('input', { type: 'text', maxLength: 80, value: one?.name || '', placeholder: 'Name, z. B. Morgenbriefing', 'aria-label': 'Name' });
-    const text = el('textarea', { rows: 3, maxLength: 2000, placeholder: 'Was jedes Mal zu tun ist, als Bitte an den Bot', 'aria-label': 'Anweisung' });
-    text.value = one?.instruction || '';
-    const how = el('select', { 'aria-label': 'Wann' }, WHEN_KINDS.map(([k, label]) => el('option', { value: k, text: label, selected: k === kind })));
-    const time = el('input', { type: 'time', value: w.time || '07:00', 'aria-label': 'Uhrzeit' });
-    const picks = DAYS.map((d, i) => el('label', { class: 'pill' }, el('input', { type: 'checkbox', value: String(i + 1), checked: days.includes(i + 1) }), ' ' + d));
-    const dayRow = el('span', { class: 'pair' }, ...picks);
-    const minutes = el('input', { type: 'number', min: 1, max: 44640, step: 1, value: String(w.every_minutes || 60), 'aria-label': 'Minuten' });
-    const once = el('input', { type: 'datetime-local', value: at ? at.getFullYear() + '-' + pad(at.getMonth() + 1) + '-' + pad(at.getDate()) + 'T' + pad(at.getHours()) + ':' + pad(at.getMinutes()) : '', 'aria-label': 'Zeitpunkt' });
-    const folder = el('input', { type: 'text', value: w.path || '', placeholder: 'Ordner unter /home/bot (leer: alle), z. B. Downloads', 'aria-label': 'Ordner' });
-    const pattern = el('input', { type: 'text', value: w.pattern || '', placeholder: 'Dateinamen (leer: alle), z. B. *.pdf', 'aria-label': 'Dateinamen' });
-    const show = () => {
-      const k = how.value;
-      time.hidden = !['daily', 'weekdays', 'days'].includes(k);
-      dayRow.hidden = k !== 'days';
-      minutes.hidden = k !== 'every';
-      once.hidden = k !== 'once';
-      folder.hidden = pattern.hidden = k !== 'file';
-    };
-    how.addEventListener('change', show);
-    show();
-    const when = () => {
-      const k = how.value;
-      if (k === 'daily' || k === 'weekdays') return { [k]: time.value };
-      if (k === 'days') return { days: picks.map((p) => p.firstChild).filter((c) => c.checked).map((c) => +c.value), time: time.value };
-      if (k === 'every') return { every_minutes: +minutes.value };
-      if (k === 'once') return { once: once.value.replace('T', ' ') };
-      if (k === 'file') return { event: 'file', path: folder.value.trim(), pattern: pattern.value.trim() };
-      return { event: k };
-    };
-    const go = el('button', { class: 'btn', type: 'submit', text: one ? 'Speichern' : 'Job anlegen' });
-    return el('form', { class: 'form', onsubmit: (e) => {
-      e.preventDefault();
-      go.disabled = true;
-      done({ name: name.value, instruction: text.value, when: when(), bot: bot || one?.bot || S.bots[0]?.id }).finally(() => { go.disabled = false; });
-    } }, name, text, how, time, dayRow, minutes, once, folder, pattern, go);
-  }
-  MAG.jobs = function (bot) {
-    const card = el('div', { class: 'card' });
-    const load = () => MAG.api('GET', '/api/routines').then((out) => {
-      const mine = out.routines.filter((r) => !bot || r.bot === bot);
-      card.replaceChildren();
-      if (!mine.length) card.append(el('div', { class: 'set' }, el('div', { class: 'txt' }, el('small', { text: 'Noch keine Jobs. Leg hier einen an, oder bitte ' + (MAG.bot(bot)?.name || S.bots[0]?.name || 'den Bot') + ' im Chat darum („jeden Morgen um 7 …“).' }))));
-      for (const one of mine) {
-        const act = (what) => () => call(what === 'remove' ? 'DELETE' : 'POST', '/api/routines/' + one.id + (what === 'remove' ? '' : '/' + what)).then(load);
-        const b = MAG.bot(one.bot);
-        const edit = el('details', { class: 'other' }, el('summary', { text: 'Bearbeiten' }),
-          jobForm(one, bot, (body) => call('PUT', '/api/routines/' + one.id, body).then(() => { MAG.toast('Job gespeichert'); load(); })));
-        card.append(el('details', { class: 'mem skill' },
-          el('summary', {}, el('b', { text: one.name }), el('small', { text: ' · ' + one.when_text + (one.paused ? ' · pausiert' : '') })),
-          el('p', {}, one.instruction),
-          el('p', {}, el('small', { text: (one.last ? 'Zuletzt ' + MAG.day(one.last * 1000) + ' · ' : '') + (one.next && !one.paused ? 'Nächstes Mal ' + MAG.day(one.next * 1000) : one.paused ? 'pausiert' : '') + (b?.vm ? ' · läuft in der VM ' + b.vm : '') })),
-          el('span', { class: 'pair' },
-            el('button', { class: 'pill', text: 'Jetzt ausführen', onclick: act('run') }),
-            el('button', { class: 'pill', text: one.paused ? 'Fortsetzen' : 'Pausieren', onclick: act(one.paused ? 'resume' : 'pause') }),
-            el('button', { class: 'pill danger', text: 'Löschen', onclick: async () => { if (await MAG.confirm('Job „' + one.name + '“ löschen?', 'Er läuft danach nicht mehr.', 'Löschen', true)) act('remove')(); } })),
-          edit));
-      }
-      card.append(el('details', { class: 'mem skill add' }, el('summary', {}, el('b', { text: 'Neuer Job' })),
-        jobForm(null, bot, (body) => call('POST', '/api/routines', body).then(() => { MAG.toast('Job angelegt'); load(); }))));
-    }).catch(() => card.replaceChildren(el('div', { class: 'set' }, el('div', { class: 'txt' }, el('small', { text: 'Jobs nicht lesbar.' })))));
-    load();
-    return card;
-  };
-
-  // ---- bot state in words -------------------------------------------------
-  function modelText(b) {
-    const m = b.model || {}, f = m.model || {};
-    const pct = f.total ? Math.floor((f.bytes / f.total) * 100) : 0;
-    switch (m.state) {
-      case 'ready': return 'bereit';
-      case 'downloading': return m.detail && f.bytes >= f.total ? m.detail : 'lädt herunter ' + pct + ' %' + (f.eta ? ' · ' + MAG.dur(f.eta * 1000) : '');
-      case 'missing': return 'Modell fehlt';
-      case 'verifying': return 'wird geprüft' + (f.verified ? ' ' + Math.floor(f.verified * 100) + ' %' : '');
-      case 'unloading': return 'entlädt das Modell';
-      case 'loading': return 'lädt ins RAM';
-      case 'paused': return 'pausiert';
-      case 'stopped': return 'abgeschaltet';
-      case 'failed': return 'Start fehlgeschlagen';
-      case 'corrupt': return 'Datei beschädigt';
-      default: return 'nicht erreichbar';
-    }
-  }
-  const phases = { reading: 'liest', thinking: 'denkt nach', writing: 'schreibt', preparing_tool: 'bereitet Werkzeug vor', tool: 'arbeitet', approval: 'wartet auf dich', login: 'wartet auf deine Anmeldung', paying: 'wartet an der Kasse', warming: 'wärmt auf', resetting: 'leert Kontext' };
-  // The exact weights, e.g. "gpt-oss-120b-heretic-v2 MXFP4".
-  const modelName = (b) => (b.model?.file ? b.model.file.replace(/-([A-Za-z0-9_]+)$/, ' $1') : b.model?.label || '');
-  const siteLink = (b) => (b.site ? el('a', { href: b.site + '/', target: '_blank', rel: 'noopener', text: b.site.replace(/^https?:\/\//, '') }) : null);
-  function chipState(b) {
-    const st = b.model?.state;
-    if (b.training) return ['wait', 'Training'];
-    if (st === 'stopped') return ['off', 'aus'];
-    if (!b.enabled) return ['off paused', 'pausiert'];
-    if (st !== 'ready') {
-      // The chip stays short; the sheet has the details.
-      const f = b.model?.model || {};
-      const short = st === 'downloading' && f.total && f.bytes < f.total ? 'lädt ' + Math.floor((f.bytes / f.total) * 100) + ' %' : modelText(b);
-      return [st === 'failed' || st === 'corrupt' ? 'bad' : st === 'unknown' || !st ? 'off' : 'wait', short];
-    }
-    if (b.busy || b.phase !== 'idle') return ['busy', phases[b.phase] || 'arbeitet'];
-    return ['ready', 'bereit'];
-  }
-  const nudged = {}; // bot -> until when its chip moves
-  // Keep the chip DOM stable between pointerdown and click. Otherwise a
-  // status event can move the buttons under the finger, and the tap that
-  // began on the pause dot lands on Stop (or the other way round).
-  let headerHover = false, headerPress = null, headerDirty = false;
-  function installChipGuard() {
-    const bar = $('#top');
-    if (!bar) return;
-    bar.addEventListener('pointerenter', (e) => {
-      if (e.pointerType !== 'touch') headerHover = true;
-    });
-    bar.addEventListener('pointerleave', () => {
-      headerHover = false;
-      if (!headerPress && headerDirty) paintTop();
-    });
-    bar.addEventListener('pointerdown', (e) => {
-      const button = e.target.closest?.('.chip .tog, .chip .chip-stop');
-      if (!button) return;
-      const chip = button.closest('.chip');
-      headerPress = { id: chip.dataset.bot,
-        action: button.classList.contains('chip-stop') ? 'stop' : 'pause' };
-    }, true);
-    bar.addEventListener('click', (e) => {
-      if (!headerPress) return; // keyboard clicks remain native
-      const button = e.target.closest?.('.chip .tog, .chip .chip-stop');
-      const chip = button?.closest('.chip');
-      const action = button?.classList.contains('chip-stop') ? 'stop' : 'pause';
-      if (!chip || chip.dataset.bot !== headerPress.id || action !== headerPress.action) {
-        e.preventDefault();
-        e.stopImmediatePropagation(); // never forward the gesture to another button
-      }
-      headerPress = null;
-      // Do not replace the click target inside the capturing click handler.
-      // Let its own action run first, then apply the deferred status repaint.
-      if (!headerHover && headerDirty) queueMicrotask(() => {
-        if (!headerPress && !headerHover && headerDirty) paintTop();
-      });
-    }, true);
-    // Pointer release without a click (drag away, lost touch) must not
-    // freeze status forever. Normal click clears the guard immediately.
-    bar.addEventListener('pointerup', () => {
-      const pressed = headerPress;
-      if (pressed) setTimeout(() => {
-        if (headerPress !== pressed) return;
-        headerPress = null;
-        if (!headerHover && headerDirty) paintTop();
-      }, 700);
-    });
-    bar.addEventListener('pointercancel', () => {
-      headerPress = null;
-      if (!headerHover && headerDirty) paintTop();
-    });
-  }
-  // Pause: the bot stops answering, its model stays in memory, so it is back
-  // at once. The room remembers it across reloads and deploys.
-  const pause = (b, on) => MAG.api('PUT', '/api/bot/' + b.id, { enabled: !on })
-    .then(() => MAG.toast(on ? b.name + ' pausiert. Antwortet nicht, bis du fortsetzt.' : b.name + ' ist wieder dabei.'), (err) => MAG.toast(err.message, true));
-  function paintTop() {
-    const notice = $('#training');
-    if (notice) notice.hidden = !S.bots.some(b => b.training);
-    const box = $('#chips');
-    if (!box) return;
-    if (headerHover || headerPress) {
-      // Preserve button geometry under the pointer, but never freeze
-      // activity indicators or leave stale actions enabled.
-      headerDirty = true;
-      for (const chip of box.children) {
-        const b = MAG.bot(chip.dataset.bot);
-        if (!b) continue;
-        const [cls, text] = chipState(b);
-        chip.className = 'chip ' + cls;
-        const open = chip.querySelector('.open'), label = open.querySelector('.state');
-        open.title = b.name + ': ' + text;
-        open.setAttribute('aria-label', open.title);
-        if (label) {
-          if (!label.style.width) label.style.width = label.getBoundingClientRect().width + 'px';
-          label.textContent = text;
-        }
-        const stop = chip.querySelector('.chip-stop');
-        if (stop) {
-          stop.disabled = cls !== 'busy';
-          stop.style.visibility = stop.disabled ? 'hidden' : '';
-        }
-      }
-      return;
-    }
-    headerDirty = false;
-    box.replaceChildren(...S.bots.map((b) => {
-      const [cls, text] = chipState(b);
-      // The name opens the bot's sheet; the dot in front of it pauses the bot
-      // and brings it back. Ready is just the green dot; every other state
-      // says what it is.
-      const stopped = b.model?.state === 'stopped';
-      const tip = stopped ? b.name + ' ist abgeschaltet. Einschalten im Bot-Menü.'
-        : b.enabled ? b.name + ' pausieren: antwortet dann nicht mehr, das Modell bleibt geladen' : b.name + ' fortsetzen';
-      let held = 0, explained = false;
-      const dot = el('button', { class: 'tog', disabled: !owner(), 'aria-label': tip, title: tip, 'aria-pressed': String(!b.enabled),
-        // A long press explains instead of switching.
-        onpointerdown: () => { explained = false; held = setTimeout(() => { explained = true; MAG.toast(tip); }, 550); },
-        onpointerup: () => clearTimeout(held), onpointerleave: () => clearTimeout(held), oncontextmenu: (e) => e.preventDefault(),
-        onclick: () => { if (explained) return; const current = MAG.bot(b.id);
-          if (!current) return;
-          if (current.model?.state === 'stopped') return botSheet(b.id);
-          pause(current, current.enabled); } }, el('span', { class: 'dot' }));
-      const working = b.enabled && (b.busy || b.phase !== 'idle') && !['paused', 'stopped'].includes(b.model?.state);
-      return el('div', { class: 'chip ' + cls + (nudged[b.id] > Date.now() ? ' nudge' : ''), dataset: { bot: b.id } }, dot,
-        el('button', { class: 'open', 'aria-label': b.name + ': ' + text, title: b.name + ': ' + text, onclick: () => botSheet(b.id) },
-          el('span', { class: 'name', text: b.name }), cls === 'ready' ? null : el('span', { class: 'state', text })),
-        working && owner() ? el('button', { class: 'chip-stop', 'aria-label': b.name + ' stoppen', title: b.name + ' stoppen',
-          onclick: () => MAG.api('POST', '/api/stop', { bot: b.id }).catch((err) => MAG.toast(err.message, true)) },
-          MAG.icon('stop')) : null);
-    }));
-    $('#clear').hidden = !owner();
-    document.querySelector('.sheet')?.refresh?.();
-  }
-
-  // ---- trash --------------------------------------------------------------
-  async function clearRoom() {
-    if (!(await MAG.confirm('Raum leeren?', 'Alle Nachrichten, Dateien und 3D-Ergebnisse werden gelöscht und der Kontext des Modells geleert. Es bleibt geladen.', 'Leeren', true))) return;
-    try {
-      const out = await MAG.api('POST', '/api/room/clear', {});
-      const failed = Object.entries(out.bots || {}).filter(([, v]) => v !== 'ok' && v !== 'offline');
-      MAG.toast(failed.length ? 'Raum geleert; Kontext von ' + failed.map(([k]) => MAG.bot(k)?.name || k).join(', ') + ': ' + failed[0][1] : 'Raum und Bot-Kontext geleert', failed.length > 0);
-    } catch (err) {
-      MAG.toast(err.message, true);
-    }
-  }
+  const quiet = () => {}; // call() has already said what went wrong
 
   // ---- building blocks ----------------------------------------------------
   const row = (title, hint, control) => el('div', { class: 'set' }, el('div', { class: 'txt' }, title, hint ? el('small', { text: hint }) : null), control);
-  // Keep the last confirmed value when a save fails. call() reports
-  // the server error. A second edit waits for the outstanding request.
-  function controlChange(initial, property, change) {
+  const note = (text) => el('div', { class: 'set' }, el('div', { class: 'txt' }, el('small', { text })));
+  const group = (title, ...rows) => [el('h3', { text: title }), el('div', { class: 'card' }, ...rows)];
+  // A row that opens: what is needed now and then stays out of the way.
+  const fold = (title, count, body) => el('details', { class: 'fold' }, el('summary', {}, el('span', { text: title }), count), body);
+  // A control keeps the last confirmed value when a save fails.
+  function change(initial, property, save) {
     let saved = initial;
     return async (e) => {
       const node = e.target, next = node[property];
       node.disabled = true;
-      try { await change(next); saved = next; }
-      catch { node[property] = saved; }
-      finally { node.disabled = false; }
+      try { await save(next); saved = next; } catch { node[property] = saved; } finally { node.disabled = false; }
     };
   }
-  const toggle = (on, change, disabled) => el('label', { class: 'switch' }, el('input', { type: 'checkbox', checked: !!on, disabled: !!disabled, onchange: controlChange(!!on, 'checked', change) }), el('i'));
-  const select = (value, options, change) => {
-    const node = el('select', { onchange: controlChange(String(value), 'value', change) }, options.map(([v, label]) => el('option', { value: v, text: label })));
+  const toggle = (label, on, save) => el('label', { class: 'switch' }, el('input', { type: 'checkbox', 'aria-label': label, checked: !!on, onchange: change(!!on, 'checked', save) }), el('i'));
+  const select = (label, value, options, save) => {
+    const node = el('select', { 'aria-label': label, onchange: change(String(value), 'value', save) }, options.map(([v, text]) => el('option', { value: v, text })));
     node.value = String(value);
     return node;
   };
+  const button = (text, run, danger) => el('button', { class: 'pill' + (danger ? ' danger' : ''), type: 'button', text, onclick: async (e) => {
+    const node = e.currentTarget;
+    node.disabled = true;
+    try { await run(); } catch { /* said by call() */ } finally { node.disabled = false; }
+  } });
+  const at = (s) => new Date(s * 1000).toLocaleString('de-DE', { weekday: 'short', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+  const nf = (n, digits = 0) => n.toLocaleString('de-DE', { maximumFractionDigits: digits });
 
+  // ---- the bot's state in words -------------------------------------------
+  const phases = { reading: 'liest', thinking: 'denkt nach', writing: 'schreibt', preparing_tool: 'arbeitet', tool: 'arbeitet', approval: 'wartet auf dich', login: 'wartet auf deine Anmeldung', warming: 'wärmt auf', resetting: 'leert den Kontext' };
+  function stateOf(b) {
+    const m = b?.model || {}, f = m.model || {};
+    if (!b) return ['off', 'nicht erreichbar'];
+    if (b.training) return ['wait', 'Training hat Vorrang'];
+    if (!b.enabled || m.state === 'stopped') return ['off', 'aus'];
+    switch (m.state) {
+      case 'ready': break;
+      case 'loading': return ['wait', 'Modell lädt'];
+      case 'downloading': return ['wait', 'lädt herunter' + (f.total ? ' ' + Math.floor((f.bytes / f.total) * 100) + ' %' : '')];
+      case 'verifying': return ['wait', 'Modell wird geprüft'];
+      case 'unloading': return ['wait', 'Modell wird entladen'];
+      case 'paused': return ['wait', 'angehalten'];
+      case 'missing': return ['bad', 'Modell fehlt'];
+      case 'corrupt': return ['bad', 'Modelldatei beschädigt'];
+      case 'failed': return ['bad', 'Start fehlgeschlagen'];
+      default: return ['off', 'nicht erreichbar'];
+    }
+    if (!b.busy && b.phase === 'idle') return ['ready', 'bereit'];
+    const read = b.phase === 'reading' && b.total > 0 ? ' ' + Math.min(99, Math.floor((100 * b.processed) / b.total)) + ' %' : '';
+    return ['busy', (phases[b.phase] || 'arbeitet') + read];
+  }
+
+  // ---- header -------------------------------------------------------------
+  // One button for the bot: its state, and a tap opens its computer. It is
+  // made once and only its words change, so nothing moves under a finger.
+  let nudged = 0;
+  function paintTop() {
+    const b = bot(), box = $('#chips');
+    $('#training').hidden = !b?.training;
+    if (!box) return;
+    if (!b) { box.replaceChildren(); return; }
+    if (!box.firstChild)
+      box.append(el('button', { class: 'chip', type: 'button', onclick: computerSheet }, el('span', { class: 'dot' }), el('span', { class: 'name' }), el('span', { class: 'state' })));
+    const [cls, text] = stateOf(b), chip = box.firstChild;
+    chip.className = 'chip ' + cls + (nudged > Date.now() ? ' nudge' : '');
+    chip.title = b.name + ': ' + text;
+    chip.setAttribute('aria-label', chip.title);
+    chip.querySelector('.name').textContent = b.name;
+    chip.querySelector('.state').textContent = cls === 'ready' ? '' : text;
+    $('#clear').hidden = false;
+    $('.sheet')?.refresh?.();
+  }
+
+  async function clearRoom() {
+    if (!(await MAG.confirm('Chat leeren?', 'Alle Nachrichten und Dateien des Chats werden gelöscht, und ' + (bot()?.name || 'der Assistent') + ' vergisst das Gespräch. Erinnerungen, Jobs und der Computer bleiben.', 'Leeren', true))) return;
+    const out = await call('POST', '/api/room/clear', {}).catch(() => null);
+    if (!out) return;
+    const failed = Object.values(out.bots || {}).filter((v) => v !== 'ok' && v !== 'offline');
+    MAG.toast(failed.length ? 'Chat geleert, Kontext nicht: ' + failed[0] : 'Chat geleert', failed.length > 0);
+  }
+
+  // ---- the bot's computer: browser, terminal, files -----------------------
+  function computerSheet() {
+    let live = null;
+    const sheet = MAG.sheet('Computer', (content) => {
+      const b = bot();
+      if (!b) return;
+      if (!b.vm) {
+        content.append(el('div', { class: 'card' }, note(b.vm_note === 'creating' ? 'Der Computer wird eingerichtet, das dauert einige Minuten.' : 'Noch kein Computer.' + (b.vm_note ? ' ' + b.vm_note.replace(/^error: /, '') : ''))));
+        if (b.vm_note !== 'creating') content.append(el('div', { class: 'btns' }, button('Einrichten', () => call('POST', '/api/bot/' + b.id + '/vm').then(() => MAG.toast('Wird eingerichtet')))));
+        return;
+      }
+      const box = el('div', { class: 'vm-view' }), tabs = el('div', { class: 'seg vm-tabs' });
+      const views = { browser: ['Browser', MAG.liveView], terminal: ['Terminal', MAG.terminal], files: ['Dateien', MAG.files] };
+      const show = (key) => {
+        live?.stop();
+        live = views[key][1](b.id);
+        box.replaceChildren(live.node);
+        for (const tab of tabs.children) tab.classList.toggle('on', tab.dataset.key === key);
+      };
+      for (const [key, [label]] of Object.entries(views)) tabs.append(el('button', { type: 'button', text: label, dataset: { key }, onclick: () => show(key) }));
+      content.append(tabs, box);
+      if (b.site) content.append(el('p', { class: 'fine' }, 'Website: ', el('a', { href: b.site + '/', target: '_blank', rel: 'noopener', text: b.site.replace(/^https?:\/\//, '') })));
+      show('browser');
+    });
+    sheet.addEventListener('closed', () => live?.stop());
+  }
+
+  // ---- jobs: what the bot does at a time by itself -------------------------
+  const DAYS = ['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'];
+  const pad = (n) => String(n).padStart(2, '0');
+  const localTime = (at) => at.getFullYear() + '-' + pad(at.getMonth() + 1) + '-' + pad(at.getDate()) + 'T' + pad(at.getHours()) + ':' + pad(at.getMinutes());
+  function jobForm(one, save) {
+    const w = one?.when || {}, days = w.days || [];
+    const kind = w.every_minutes ? 'every' : w.once ? 'once' : days.length && days.length < 7 ? (days.join() === '1,2,3,4,5' ? 'weekdays' : 'days') : 'daily';
+    const name = el('input', { type: 'text', maxLength: 80, required: true, value: one?.name || '', placeholder: 'Name, z. B. Morgenbriefing', 'aria-label': 'Name' });
+    const text = el('textarea', { rows: 3, maxLength: 2000, required: true, value: one?.instruction || '', placeholder: 'Was soll jedes Mal erledigt werden?', 'aria-label': 'Auftrag' });
+    const how = el('select', { 'aria-label': 'Wann' }, [['daily', 'Täglich'], ['weekdays', 'Werktags'], ['days', 'An Wochentagen'], ['every', 'Alle … Minuten'], ['once', 'Einmal']].map(([value, label]) => el('option', { value, text: label })));
+    how.value = kind;
+    const time = el('input', { type: 'time', value: w.time || '07:00', 'aria-label': 'Uhrzeit' });
+    const picks = DAYS.map((d, i) => el('input', { type: 'checkbox', value: String(i + 1), checked: days.includes(i + 1) }));
+    const dayRow = el('span', { class: 'pair' }, DAYS.map((d, i) => el('label', { class: 'pill' }, picks[i], ' ' + d)));
+    const minutes = el('input', { type: 'number', min: 1, max: 44640, step: 1, value: String(w.every_minutes || 60), 'aria-label': 'Minuten' });
+    const once = el('input', { type: 'datetime-local', value: w.once ? localTime(new Date(w.once * 1000)) : '', 'aria-label': 'Zeitpunkt' });
+    const show = () => {
+      time.hidden = !['daily', 'weekdays', 'days'].includes(how.value);
+      dayRow.hidden = how.value !== 'days';
+      minutes.hidden = how.value !== 'every';
+      once.hidden = how.value !== 'once';
+    };
+    how.addEventListener('change', show);
+    show();
+    const when = () => ({
+      daily: { daily: time.value }, weekdays: { weekdays: time.value },
+      days: { days: picks.filter((c) => c.checked).map((c) => +c.value), time: time.value },
+      every: { every_minutes: +minutes.value }, once: { once: once.value.replace('T', ' ') },
+    })[how.value];
+    const go = el('button', { class: 'btn', type: 'submit', text: one ? 'Speichern' : 'Anlegen' });
+    return el('form', { class: 'form', onsubmit: (e) => {
+      e.preventDefault();
+      go.disabled = true;
+      save({ name: name.value, instruction: text.value, when: when() }).catch(quiet).finally(() => { go.disabled = false; });
+    } }, name, text, how, time, dayRow, minutes, once, go);
+  }
+  function jobs(count) {
+    const list = el('div');
+    const load = () => MAG.api('GET', '/api/routines').then(({ routines }) => {
+      count.textContent = routines.length || 'keine';
+      list.replaceChildren(...routines.map((one) => {
+        const act = (what) => call('POST', '/api/routines/' + one.id + '/' + what).then(load);
+        return el('details', { class: 'item' },
+          el('summary', {}, el('b', { text: one.name }), el('small', { text: one.when_text + (one.paused ? ' · pausiert' : one.next ? ' · nächstes Mal ' + at(one.next) : '') })),
+          jobForm(one, (body) => call('PUT', '/api/routines/' + one.id, body).then(() => { MAG.toast('Job gespeichert'); return load(); })),
+          el('span', { class: 'pair' },
+            button('Jetzt ausführen', () => act('run')),
+            button(one.paused ? 'Fortsetzen' : 'Pausieren', () => act(one.paused ? 'resume' : 'pause')),
+            button('Löschen', async () => { if (await MAG.confirm('Job „' + one.name + '“ löschen?', 'Er läuft danach nicht mehr.', 'Löschen', true)) await call('DELETE', '/api/routines/' + one.id).then(load); }, true)));
+      }), el('details', { class: 'item' }, el('summary', {}, el('b', { class: 'more', text: 'Neuer Job' })),
+        jobForm(null, (body) => call('POST', '/api/routines', body).then(() => { MAG.toast('Job angelegt'); return load(); }))));
+    }).catch(() => list.replaceChildren(note('Jobs nicht lesbar.')));
+    load();
+    return list;
+  }
+
+  // ---- memories -----------------------------------------------------------
+  function memories(id, count) {
+    const list = el('div'), text = el('input', { type: 'text', maxLength: 500, placeholder: 'Neue Erinnerung', 'aria-label': 'Neue Erinnerung' });
+    const load = () => MAG.api('GET', '/api/bot/' + id + '/memory').then(({ memory }) => {
+      count.textContent = memory.length || 'keine';
+      list.replaceChildren(...memory.map((entry, i) => el('div', { class: 'mem' }, el('span', { text: entry.text }),
+        el('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Vergessen: ' + entry.text, html: MAG.icons.x, onclick: () => call('DELETE', '/api/bot/' + id + '/memory/' + i).then(load, quiet) }))));
+    }).catch(() => list.replaceChildren(note('Erinnerungen nicht lesbar.')));
+    load();
+    return el('div', {}, list, el('form', { class: 'form line', onsubmit: (e) => {
+      e.preventDefault();
+      const value = text.value.trim();
+      if (value) call('POST', '/api/bot/' + id + '/memory', { text: value }).then(() => { text.value = ''; return load(); }).catch(quiet);
+    } }, text, el('button', { class: 'btn', type: 'submit', text: 'Merken' })));
+  }
+
+  // ---- plugins: services in the net that give the bot tools (MCP) ----------
+  function plugins(count) {
+    const list = el('div');
+    const field = (label, props) => el('input', { type: 'text', 'aria-label': label, placeholder: label, autocomplete: 'off', spellcheck: false, ...props });
+    const load = () => MAG.api('GET', '/api/plugins').then(({ plugins: all }) => {
+      count.textContent = all.length || 'keine';
+      const name = field('Name', { maxLength: 60, required: true }), url = field('Adresse (https://…/mcp)', { type: 'url', required: true });
+      const secret = field('Token (falls nötig)', { type: 'password', autocomplete: 'new-password' }), go = el('button', { class: 'btn', type: 'submit', text: 'Verbinden' });
+      list.replaceChildren(...all.map((p) => el('div', { class: 'set' },
+        el('div', { class: 'txt' }, p.name, el('small', { class: p.status === 'ok' ? '' : 'bad', text: p.status === 'ok' ? p.tools.length + ' Werkzeuge' : 'nicht erreichbar' + (p.error ? ': ' + p.error : '') })),
+        el('span', { class: 'pair' },
+          button('Neu laden', () => call('POST', '/api/plugins/' + p.id + '/refresh').then(load)),
+          button('Entfernen', async () => { if (await MAG.confirm(p.name + ' entfernen?', 'Seine Werkzeuge und ein gespeichertes Token sind dann weg.', 'Entfernen', true)) await call('DELETE', '/api/plugins/' + p.id).then(load); }, true)))),
+      el('details', { class: 'item' }, el('summary', {}, el('b', { class: 'more', text: 'Plugin verbinden' })),
+        el('form', { class: 'form', onsubmit: (e) => {
+          e.preventDefault();
+          go.disabled = true;
+          call('POST', '/api/plugins', { name: name.value, url: url.value, auth: secret.value ? 'bearer' : 'none', secret: secret.value })
+            .then(({ plugin }) => { MAG.toast(plugin.status === 'ok' ? plugin.name + ' verbunden' : plugin.name + ' gespeichert, aber nicht erreichbar', plugin.status !== 'ok'); return load(); })
+            .catch(quiet).finally(() => { go.disabled = false; });
+        } }, name, url, secret, go)));
+    }).catch(() => list.replaceChildren(note('Plugins nicht lesbar.')));
+    load();
+    return list;
+  }
+
+  // ---- backup and the state of the bot's computer --------------------------
   // A save's name is its time (UTC) and kind: 20261112T091500Z-manual.
-  const saveKinds = { manual: 'von Hand', chat: 'auf Wunsch im Chat', daily: 'nächtlich', 'vor-wiederherstellung': 'Stand vor einer Wiederherstellung' };
   function saveDate(id) {
     const m = /^(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)(\d\d)Z/.exec(id || '');
-    if (!m) return id || '';
-    return new Date(Date.UTC(+m[1], m[2] - 1, +m[3], +m[4], +m[5], +m[6])).toLocaleString('de-DE', { dateStyle: 'medium', timeStyle: 'short' });
+    return m ? new Date(Date.UTC(+m[1], m[2] - 1, +m[3], +m[4], +m[5], +m[6])).toLocaleString('de-DE', { dateStyle: 'medium', timeStyle: 'short' }) : id || '';
   }
-
-  // ---- one bot ------------------------------------------------------------
-  function botSheet(id) {
-    let live = null;
-    const opened = MAG.sheet(MAG.bot(id)?.name || id, (content, sheet) => {
-      const b = MAG.bot(id);
-      if (!b) return;
-      const status = el('div', { class: 'card' }), acts = el('div', { class: 'btns' }), actsTitle = el('h3', { text: 'Steuerung' });
-      const actsHint = el('p', { class: 'fine', text: 'Pausiert: antwortet nicht mehr, das Modell bleibt im Arbeitsspeicher und ist sofort zurück. Abgeschaltet: das Modell ist entladen und der Arbeitsspeicher frei; Einschalten lädt es neu. Beides bleibt über Neuladen und Updates hinweg so.' });
-      // Status and controls follow the live state; the rest is built once.
-      sheet.refresh = () => {
-        const b = MAG.bot(id);
-        if (!b) return;
-        sheet.querySelector('header h2').textContent = b.name;
-        const m = b.model || {}, f = m.model || {};
-        const info = el('dl', { class: 'kv' });
-        const add = (k, v) => { if (v !== undefined && v !== null && v !== '') info.append(el('dt', { text: k }), v instanceof Node ? el('dd', {}, v) : el('dd', { text: String(v) })); };
-        add('Name', b.name);
-        add('Modell', modelName(b));
-        add('Website', siteLink(b));
-        add('Zustand', modelText(b) + (!b.enabled && m.state !== 'stopped' ? ' · pausiert, antwortet nicht' : ''));
-        if (m.state === 'downloading' && f.total) add('Download', MAG.bytes(f.bytes) + ' von ' + MAG.bytes(f.total) + (f.rate > 1 ? ' · ' + MAG.bytes(f.rate) + '/s' : ''));
-        if (m.detail && m.state !== 'downloading') add('Hinweis', m.detail);
-        if (m.draft) add('Drafter (MTP)', m.draft.active ? 'aktiv' : m.draft.ok ? 'bereit, aktiv nach Neustart' : 'nicht vorhanden');
-        if (m.mmproj && !b.vision) add('Bilder sehen', m.mmproj.ok ? 'bereit, aktiv nach Neustart' : m.mmproj.total ? 'wird geladen ' + Math.floor(((m.mmproj.bytes || 0) / m.mmproj.total) * 100) + ' %' : 'nicht vorhanden');
-        else add('Bilder', b.vision ? 'sieht sie selbst' : 'sieht sie nicht');
-        if (m.state === 'ready') {
-          const [activity, phase] = chipState(b);
-          if (activity === 'busy') {
-            const progress = b.total > 0 ? `${b.processed} / ${b.total} Kontext-Token`
-              : b.generated_tokens > 0 ? `${b.generated_tokens} erzeugte Token` : '';
-            add('Aktivität', progress ? phase + ' · ' + progress : phase);
-          }
-          add('Kontext', b.ctx_tokens ? b.ctx_tokens.toLocaleString('de-DE') + ' Token' : 'leer');
-          if (b.ctx_budget) add('Verlaufsziel', b.ctx_budget.toLocaleString('de-DE') + ' Token');
-          if (m.ctx > 0) add('Modellfenster', m.ctx.toLocaleString('de-DE') + ' Token');
-          if (b.tps) add('Tempo', b.tps.toFixed(1).replace('.', ',') + ' Tokens/s');
-          if (b.cache_tokens > 0) add('KV-Cache', b.cache_tokens.toLocaleString('de-DE') + ' wiederverwendete Tokens');
-          if (b.prompt_ms > 0 && b.prefill_tokens > 0)
-            add('Neu gelesen', b.prefill_tokens.toLocaleString('de-DE') + ' Token · ' +
-              Math.round(1000 * b.prefill_tokens / b.prompt_ms).toLocaleString('de-DE') + ' Token/s');
-          if (b.prompt_ms > 0) add('Prompt-Lesen', (b.prompt_ms / 1000).toFixed(1).replace('.', ',') + ' s');
-        }
-        const goal = b.goal;
-        if (goal?.state) {
-          add('Browser-Auftrag', MAG.goalStatus(goal));
-          if (goal.text) add('Ziel', goal.text);
-          if (goal.url && goal.state === 'active') add('Letzte Seite', goal.url);
-          if (goal.error) add('Auftrags-Hinweis', goal.error);
-        }
-        if (m.numa !== undefined) add('Rechner', 'NUMA ' + m.numa + ' · nur CPU');
-        add('VM', b.vm_note === 'creating' ? 'wird erstellt …' : b.vm || 'keine (nur Chat)');
-        if (b.vm_note && b.vm_note !== 'creating') add('VM-Fehler', b.vm_note.replace(/^error: /, ''));
-        // A reset of the bot, step by step, and in words if it did not work.
-        const reset = b.reset;
-        if (reset?.state === 'running')
-          add('Zurücksetzen', el('span', {}, el('span', { class: 'spin' }), ' ' + ({ stop: 'Antwort wird beendet …', memory: 'Gedächtnis wird geleert …', vm: 'VM ' + reset.vm + ' wird neu erstellt, das dauert einige Minuten …' }[reset.step] || 'läuft …')));
-        if (reset?.state === 'failed') add('Zurücksetzen', 'nicht gelungen: ' + (reset.error || 'unbekannter Fehler'));
-        // Saves of the VM: one under way, how the last ended, a restore step by step.
-        const back = b.restore;
-        if (b.saving) add('Sicherung', el('span', {}, el('span', { class: 'spin' }), ' VM wird gesichert, sie läuft dabei weiter …'));
-        else if (b.save_note) add('Sicherung', b.save_note);
-        if (back?.state === 'running') add('Wiederherstellen', el('span', {}, el('span', { class: 'spin' }), ' VM wird auf den Stand vom ' + saveDate(back.save) + ' gesetzt …'));
-        if (back?.state === 'failed') add('Wiederherstellen', 'nicht gelungen: ' + (back.error || 'unbekannter Fehler'));
-        if (sheet.saves && sheet.savesBusy !== (b.saving || back?.state === 'running')) sheet.saves();
-        if (m.restart_pending) add('Neustart', 'neue Startparameter warten auf einen Neustart');
-        status.replaceChildren(info);
-        if (m.state === 'downloading' && f.total) status.append(el('div', { class: 'set' }, el('div', { class: 'txt' }, el('div', { class: 'progress' }, el('i', { style: 'width:' + (f.bytes / f.total) * 100 + '%' })))));
-        acts.replaceChildren();
-        if (owner()) {
-          if (b.busy) acts.append(el('button', { class: 'btn', text: 'Antwort stoppen', onclick: () => call('POST', '/api/stop', { bot: id }) }));
-          const model = (action, label, danger) => el('button', { class: 'btn' + (danger ? ' danger' : ''), text: label, onclick: () => call('POST', '/api/bot/' + id + '/model', { action }).then(() => MAG.toast(label + ' angefordert')) });
-          // Two ways to take a bot out. Paused: it stops answering, its model
-          // stays in memory. Switched off: the model server stops and frees its
-          // memory; the weights stay on disk.
-          if (m.state !== 'stopped') acts.append(el('button', { class: 'btn', text: b.enabled ? 'Pausieren' : 'Fortsetzen', onclick: () => pause(b, b.enabled) }));
-          if (m.state === 'paused') acts.append(model('thaw', 'Modell auftauen'));
-          if (m.state === 'stopped' || m.state === 'failed') acts.append(model('start', 'Einschalten'));
-          else {
-            if (m.state === 'ready') acts.append(el('button', { class: 'btn', text: 'Modell neu laden', onclick: async () => {
-              if (await MAG.confirm(b.name + 's Modell neu laden?', 'Eine laufende Antwort wird abgebrochen. Das Modell wird entladen und neu geladen. Auch das erneute Verarbeiten des Chat-Kontexts kann mehrere Minuten dauern.', 'Modell neu laden', true))
-                call('POST', '/api/bot/' + id + '/model', { action: 'restart' }).then(() => MAG.toast('Modell neu laden angefordert'));
-            } }));
-            acts.append(el('button', { class: 'btn danger', text: 'Abschalten', onclick: async () => {
-              if (await MAG.confirm(b.name + ' abschalten?', 'Das Modell wird aus dem Arbeitsspeicher entladen und antwortet nicht mehr. Die Modelldatei bleibt. Einschalten lädt es neu, das dauert je nach Modell einige Minuten.', 'Abschalten', true))
-                call('POST', '/api/bot/' + id + '/model', { action: 'stop' }).then(() => MAG.toast(b.name + ' wird abgeschaltet'));
-            } }));
-          }
-          // Back to its first day: a new VM from the golden image, nothing remembered.
-          if (reset?.state !== 'running' && back?.state !== 'running' && b.vm_note !== 'creating')
-            acts.append(el('button', { class: 'btn danger', text: reset?.state === 'failed' ? 'Noch einmal zurücksetzen' : 'Zurücksetzen', onclick: async () => {
-              if (await MAG.confirm(b.name + ' zurücksetzen?', 'Die VM wird gelöscht und neu erstellt: alle Dateien, Programme, Browser-Daten und die veröffentlichte Website sind weg, ebenso das Gedächtnis und der Gesprächskontext von ' + b.name + '. Eine laufende Antwort bricht sofort ab. Name, Adresse und Modell bleiben. Das lässt sich nicht rückgängig machen.', 'Zurücksetzen', true))
-                call('POST', '/api/vm/' + id + '/reset').then(() => MAG.toast(b.name + ' wird zurückgesetzt'));
-            } }));
-          if (!b.vm && b.vm_note !== 'creating' && !reset)
-            acts.append(el('button', { class: 'btn', text: 'VM erstellen', onclick: () => call('POST', '/api/bot/' + id + '/vm').then(() => MAG.toast('VM wird erstellt (einige Minuten)')) }));
-        }
-        actsTitle.hidden = acts.hidden = actsHint.hidden = !acts.children.length;
-      };
-      content.append(el('h3', { text: 'Status' }), status, actsTitle, acts, actsHint);
-      sheet.refresh();
-
-      // Browser and shell first: the same controls for every bot, before the
-      // long settings. The view starts when a tab is chosen, not on open.
-      if (b.vm && MAG.liveView) {
-        const box = el('div', { class: 'vm-view' }), tabs = el('div', { class: 'seg vm-tabs' });
-        const views = { browser: ['Browser', MAG.liveView], terminal: ['Terminal', MAG.terminal], files: ['Dateien', MAG.files] };
-        const show = (key) => {
-          live?.stop();
-          live = views[key][1](id);
-          box.replaceChildren(live.node);
-          for (const tab of tabs.children) tab.classList.toggle('on', tab.dataset.key === key);
-        };
-        for (const [key, [label]] of Object.entries(views))
-          if (key === 'browser' || owner()) tabs.append(el('button', { type: 'button', text: label, dataset: { key }, onclick: () => show(key) }));
-        content.append(el('h3', { text: 'VM ' + b.vm }), tabs, box);
-      }
-
-      if (owner()) {
-        // The name is the address: the site follows it, earlier names lead there.
-        const zone = S.zone ? '.' + S.zone : '';
-        const name = el('input', { type: 'text', value: b.name, maxLength: 24, autocapitalize: 'words', autocomplete: 'off', spellcheck: false, 'aria-label': 'Name' });
-        const rename = () => {
-          const wanted = name.value.trim();
-          if (!wanted || wanted === MAG.bot(id)?.name) return;
-          call('PUT', '/api/bot/' + id, { name: wanted }).then(() => MAG.toast('Heißt jetzt ' + wanted)).catch(() => { name.value = MAG.bot(id)?.name || ''; });
-        };
-        name.addEventListener('change', rename);
-        name.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); name.blur(); } });
-        content.append(el('h3', { text: 'Verhalten' }), el('div', { class: 'card' },
-          row('Name', 'Buchstaben, Ziffern, Bindestrich. Die Website folgt dem Namen (name' + zone + '), frühere Namen leiten weiter.', name),
-          // The model's actual capability decides the control.
-          b.model?.thinking_control === 'toggle'
-            ? row('Nachdenken', 'Schneller ohne; nur bei Bedarf einschalten.',
-                toggle(b.thinking, (v) => call('PUT', '/api/bot/' + id, { thinking: v })))
-            : null,
-          el('div', { class: 'set col' }, el('div', { class: 'txt' }, 'Art', el('small', { text: 'Wie dieser Bot arbeiten soll. Das ist eine Vorgabe.' })),
-            el('textarea', { value: b.persona || '', placeholder: 'z. B. Antworte knapp und direkt.', onchange: (e) => call('PUT', '/api/bot/' + id, { persona: e.target.value }).then(() => MAG.toast('Gespeichert')) }))));
-        // Private bot profile stays distinct from persona and next to it,
-        // not among the room-wide switches in Einstellungen.
-        content.append(el('h3', { text: 'Selbstbild' }),
-          el('div', { class: 'card' }, selfProfile(b)),
-          el('p', { class: 'fine', text: 'Die Aufgabe ist die Nachricht im Chat.' }),
-          el('h3', { text: 'Eigenes Ziel' }), willCard(b));
-        // One voice and playback rate per bot, using the existing per-speaker
-        // browser preferences. Nothing is copied to server-side bot settings.
-        const voiceCard = el('div', { class: 'card' });
-        content.append(el('h3', { text: 'Stimme und Tempo' }), voiceCard);
-        if (!MAG.voices?.possible()) {
-          voiceCard.append(el('div', { class: 'set' }, el('div', { class: 'txt' },
-            el('small', { text: 'Dieser Browser kann die lokalen Stimmen nicht laden.' }))));
-        } else {
-          const loading = el('small', { text: 'Stimmen werden geladen …' });
-          voiceCard.append(el('div', { class: 'set' }, loading));
-          MAG.voices.options().then((options) => {
-            if (!voiceCard.isConnected) return;
-            const now = MAG.voices.of(id);
-            voiceCard.replaceChildren(
-              row('Stimme', null, select(now.voice, options.map((o) => [o.id, o.label]),
-                (voice) => MAG.voices.set(id, { voice }))),
-              row('Tempo', null, select(String(now.rate),
-                MAG.voices.rates.map((rate) => [String(rate), String(rate).replace('.', ',') + '×']),
-                (rate) => MAG.voices.set(id, { rate: +rate }))));
-          }).catch(() => { if (voiceCard.isConnected) loading.textContent = 'Stimmen nicht lesbar.'; });
-        }
-
-        // Plugins: which of the connected services this bot may use, and how freely.
-        const plug = el('div', { class: 'card' });
-        const plugTitle = el('h3', { text: 'Plugins', hidden: true });
-        content.append(plugTitle, plug);
-        const loadPlugins = () => MAG.api('GET', '/api/plugins').then((out) => {
-          const mine = MAG.bot(id)?.plugins || {};
-          const save = (next) => call('PUT', '/api/bot/' + id, { plugins: next }).then(loadPlugins, loadPlugins);
-          plugTitle.hidden = plug.hidden = !out.plugins.length;
-          plug.replaceChildren(...out.plugins.map((p) => {
-            const b = mine[p.id], off = new Set(b?.off || []), always = new Set(b?.always || []);
-            const change = (patch) => save({ ...mine, [p.id]: { approval: b.approval, off: [...off], always: [...always], ...patch } });
-            const head = row(p.name, p.status === 'ok' ? p.tools.length + ' Werkzeuge' : 'nicht erreichbar: ' + (p.error || ''),
-              toggle(!!b, (on) => { const next = { ...mine }; if (on) next[p.id] = { approval: 'ask' }; else delete next[p.id]; return save(next); }));
-            if (!b) return head;
-            // With the owner's own account behind it, nothing is changed unasked, whatever is chosen here.
-            const how = p.auth === 'connector' ? el('small', { text: 'Änderungen immer mit Nachfrage' })
-              : select(b.approval, [['ask', 'Änderungen: nachfragen'], ['auto', 'Änderungen: ohne Nachfrage']], (v) => change({ approval: v }));
-            // Every tool that is on stands at the head of the bot's prompt and is read once after each change.
-            const cost = p.tools.reduce((sum, t) => sum + (off.has(t.name) ? 0 : t.tokens || 0), 0);
-            const tools = el('details', { class: 'mem tools' },
-              el('summary', {}, el('small', { text: 'Werkzeuge (' + (p.tools.length - off.size) + ' von ' + p.tools.length + ' an · etwa ' + (Math.round(cost / 100) * 100).toLocaleString('de-DE') + ' Tokens im Kontext)' })),
-              p.tools.map((t) => el('label', { class: 'tool' },
-                el('input', { type: 'checkbox', checked: !off.has(t.name), onchange: (e) => { if (e.target.checked) off.delete(t.name); else off.add(t.name); change({}); } }),
-                el('span', {}, el('b', { text: t.title || t.name }), el('small', { text: (t.read_only ? 'liest nur' : always.has(t.name) ? 'ändert etwas · immer erlaubt' : 'ändert etwas') + (t.description ? ' · ' + t.description : '') })),
-                always.has(t.name) ? el('button', { class: 'pill', text: 'Wieder nachfragen', onclick: (e) => { e.preventDefault(); always.delete(t.name); change({}); } }) : null)));
-            return el('div', { class: 'plugin' }, head, el('div', { class: 'set' }, el('div', { class: 'txt' }, how)), tools);
-          }));
-        }).catch(() => { plugTitle.hidden = plug.hidden = true; });
-        loadPlugins();
-
-        const mem = el('div', { class: 'card' }, el('div', { class: 'set' }, el('div', { class: 'txt' }, el('small', { text: 'Lädt …' }))));
-        const note = owner() ? el('textarea', { rows: 2, maxLength: 500,
-          placeholder: 'Was sich dieser Bot dauerhaft merken soll …',
-          'aria-label': 'Neue Erinnerung für ' + (b.name || id) }) : null;
-        const add = owner() ? el('button', { class: 'btn', type: 'submit', text: 'Erinnerung hinzufügen' }) : null;
-        const form = owner() ? el('form', { class: 'mem-add form', onsubmit: (e) => {
-          e.preventDefault();
-          const text = note.value.trim();
-          if (!text || add.disabled) return;
-          add.disabled = true;
-          call('POST', '/api/bot/' + id + '/memory', { text }).then(() => {
-            note.value = '';
-            MAG.toast('Für ' + (b.name || id) + ' gespeichert');
-            return loadMemory();
-          }).catch(() => {}).finally(() => { add.disabled = false; });
-        } }, note, add) : null;
-        content.append(el('h3', { text: 'Erinnerungen' }), mem, form);
-        const loadMemory = () => MAG.api('GET', '/api/bot/' + id + '/memory').then((out) => {
-          mem.replaceChildren();
-          if (!out.memory.length) mem.append(el('div', { class: 'set' }, el('div', { class: 'txt' }, el('small', { text: 'Noch nichts gemerkt.' }))));
-          out.memory.forEach((entry, i) => mem.append(el('div', { class: 'mem' },
-            el('span', { text: entry.text }),
-            owner() ? el('button', { class: 'icon-btn', type: 'button',
-              'aria-label': 'Erinnerung ' + (i + 1) + ' vergessen', html: MAG.icons.x,
-              onclick: () => call('DELETE', '/api/bot/' + id + '/memory/' + i)
-                .then(loadMemory).catch(() => {}) }) : null)));
-        }).catch(() => mem.replaceChildren(el('div', { class: 'set' },
-          el('div', { class: 'txt' }, el('small', { text: 'Erinnerungen nicht lesbar.' })))));
-        loadMemory();
-      }
-
-      if (owner()) content.append(el('h3', { text: 'Jobs' }), MAG.jobs(id),
-        el('p', { class: 'fine', text: 'Was ' + b.name + ' regelmäßig oder bei einem Ereignis von selbst tut, als eigener Zug' + (b.vm ? ', in der VM ' + b.vm : '') + '. Läuft auch nach Neustarts weiter; was ausfiel, holt der Raum einmal nach (bis 12 Stunden). ' + b.name + ' kann Jobs auch selbst anlegen und ändern, mit deiner Freigabe.' }));
-
-      if (owner() && b.vm) {
-        // Saves of the VM: everything the bot has in it (files, programs,
-        // browser data, its site), daily and whenever Chris asks; a restore
-        // keeps the state it replaces as a save of its own.
-        const list = el('div', { class: 'card' });
-        content.append(el('h3', { text: 'Sicherungen der VM' }), list,
-          el('p', { class: 'fine', text: 'Jede Nacht und auf Wunsch: alles, was ' + b.name + ' in der VM hat (Dateien, Programme, Browser-Daten, Website). Die VM läuft beim Sichern weiter. Wiederherstellen setzt die VM auf den Stand der Sicherung; der jetzige Stand bleibt vorher als Sicherung erhalten. Zurücksetzen lässt die Sicherungen stehen.' }));
-        sheet.saves = () => {
-          const now = MAG.bot(id);
-          sheet.savesBusy = !!(now?.saving || now?.restore?.state === 'running');
-          return MAG.api('GET', '/api/vm/' + id + '/saves').then((out) => {
-            const busy = sheet.savesBusy;
-            list.replaceChildren(el('div', { class: 'set' }, el('div', { class: 'txt' }, out.saves.length ? out.saves.length + (out.saves.length === 1 ? ' Sicherung' : ' Sicherungen') : el('small', { text: 'Noch keine Sicherung.' })),
-              el('button', { class: 'btn', text: 'Jetzt sichern', disabled: busy, onclick: () => call('POST', '/api/vm/' + id + '/save').then(() => MAG.toast('VM von ' + b.name + ' wird gesichert')) })));
-            for (const one of out.saves)
-              list.append(el('div', { class: 'set' }, el('div', { class: 'txt' }, saveDate(one.id), el('small', { text: (saveKinds[one.kind] || one.kind) + ' · ' + MAG.bytes(one.bytes) })),
-                el('button', { class: 'btn', text: 'Wiederherstellen', disabled: busy, onclick: async () => {
-                  if (await MAG.confirm('VM von ' + b.name + ' wiederherstellen?', 'Die VM wird angehalten und auf den Stand vom ' + saveDate(one.id) + ' gesetzt: Dateien, Programme, Browser-Daten und Website wie damals. Der jetzige Stand bleibt als Sicherung erhalten. Eine laufende Antwort bricht ab; das Gespräch und die Erinnerungen bleiben.', 'Wiederherstellen', true))
-                    call('POST', '/api/vm/' + id + '/restore', { save: one.id }).then(() => MAG.toast(b.name + ': VM wird wiederhergestellt'));
-                } })));
-          }).catch(() => list.replaceChildren(el('div', { class: 'set' }, el('div', { class: 'txt' }, el('small', { text: 'Sicherungen nicht lesbar.' })))));
-        };
-        sheet.saves();
-      }
-    });
-    opened.addEventListener('closed', () => live?.stop());
+  function backup() {
+    const line = el('small', { text: '…' });
+    const now = button('Jetzt sichern', () => call('POST', '/api/backup').then(() => { MAG.toast('Sicherung läuft'); setTimeout(draw, 1500); }));
+    const draw = () => MAG.api('GET', '/api/backup').then((b) => {
+      line.textContent = b.running ? 'läuft gerade …' : (b.last_success ? 'zuletzt ' + at(b.last_success) : 'noch nie') + (b.healthy ? '' : ' · veraltet');
+      now.hidden = b.running;
+      if (b.running) setTimeout(() => line.isConnected && draw(), 10000);
+    }).catch(() => { line.textContent = 'nicht lesbar'; });
+    draw();
+    return el('div', { class: 'set' }, el('div', { class: 'txt' }, 'Sicherung', line), now);
   }
-
-  // Owner-only narrator, using the existing bot self API. A failed save
-  // leaves the draft untouched; no old fields are copied by the browser.
-  function selfProfile(bot) {
-    const path = '/api/bot/' + encodeURIComponent(bot.id);
-    const group = el('div', { class: 'self-profile' });
-    const field = el('textarea', { rows: 6, maxLength: 1200, disabled: true,
-      'aria-label': 'Innerer Erzähler', placeholder: 'Wie dieser Bot sich selbst beschreibt' });
-    const status = el('small', { class: 'fine', text: 'Wird geladen …', role: 'status' });
-    let loaded = false, saved = '', pending = Promise.resolve(), changed = false;
-    const save = () => {
-      if (!loaded) return;
-      const value = field.value;
-      pending = pending.then(async () => {
-        if (saved === value) return;
-        status.textContent = 'Speichert …';
-        try {
-          await call('PUT', path, { self: { narrator: value } });
-          saved = value;
-          status.textContent = 'Gespeichert';
-        } catch {
-          status.textContent = 'Nicht gespeichert – erneut versuchen';
-        }
-      });
+  function machine(b, sheet) {
+    const state = el('small'), list = el('div');
+    const load = () => MAG.api('GET', '/api/vm/' + b.id + '/saves').then(({ saves }) => list.replaceChildren(...saves.map((one) =>
+      row('Stand vom ' + saveDate(one.id), MAG.bytes(one.bytes), button('Wiederherstellen', async () => {
+        if (await MAG.confirm('Computer wiederherstellen?', 'Dateien, Programme und Browser sind danach wieder wie am ' + saveDate(one.id) + '. Der jetzige Stand bleibt als Sicherung erhalten.', 'Wiederherstellen', true))
+          await call('POST', '/api/vm/' + b.id + '/restore', { save: one.id }).then(() => MAG.toast('Wird wiederhergestellt'));
+      }))))).catch(() => list.replaceChildren(note('Sicherungen nicht lesbar.')));
+    let before = null;
+    sheet.machine = (b) => {
+      const now = b.reset?.state === 'running' ? 'wird zurückgesetzt …' : b.restore?.state === 'running' ? 'wird wiederhergestellt …' : b.saving ? 'wird gesichert …'
+        : b.reset?.state === 'failed' ? 'Zurücksetzen fehlgeschlagen: ' + (b.reset.error || '') : b.restore?.state === 'failed' ? 'Wiederherstellen fehlgeschlagen: ' + (b.restore.error || '') : b.vm ? 'bereit' : 'nicht eingerichtet';
+      if (now === before) return;
+      state.textContent = before = now;
+      load();
     };
-    field.addEventListener('input', () => { changed = true; });
-    field.addEventListener('blur', save);
-    group.append(el('label', { class: 'self-profile-field' },
-      el('span', { text: 'Innerer Erzähler' }), field),
-      el('div', { class: 'self-profile-status' }, status,
-        el('button', { class: 'pill', text: 'Speichern', onclick: save })));
-    call('GET', path + '/self').then((data) => {
-      if (!owner()) return;
-      saved = typeof data?.narrator === 'string' ? data.narrator : '';
-      if (!changed) field.value = saved;
-      loaded = true;
-      field.disabled = false;
-      status.textContent = '';
-    }).catch(() => { status.textContent = 'Nicht geladen – Einstellungen erneut öffnen'; });
-    return group;
+    return el('div', {}, el('div', { class: 'set' }, el('div', { class: 'txt' }, 'Zustand', state)), list,
+      row('Zurücksetzen', 'Neuer, leerer Computer; auch Gespräch und Erinnerungen sind weg', button('Zurücksetzen', async () => {
+        if (await MAG.confirm(b.name + ' zurücksetzen?', 'Alle Dateien, Programme, Anmeldungen und die Website auf dem Computer werden gelöscht, ebenso Gespräch und Erinnerungen. Das lässt sich nicht rückgängig machen.', 'Zurücksetzen', true))
+          await call('POST', '/api/vm/' + b.id + '/reset').then(() => MAG.toast('Wird zurückgesetzt'));
+      }, true)));
   }
 
-  // Durable goal state is separate from the narrator and persona.
-  function willCard(bot) {
-    const path = '/api/bot/' + encodeURIComponent(bot.id) + '/will';
-    const card = el('div', { class: 'card' });
-    const goal = el('textarea', { rows: 2, maxLength: 800, disabled: true, 'aria-label': 'Eigenes Ziel' });
-    const done = el('textarea', { rows: 2, maxLength: 600, disabled: true, 'aria-label': 'Erledigt wenn' });
-    const state = el('small', { text: 'Wird geladen …', role: 'status' });
-    const progress = el('small', { class: 'fine' });
-    const last = el('small', { class: 'fine' });
-    const save = el('button', { class: 'btn', text: 'Speichern', disabled: true });
-    const hold = el('button', { class: 'btn', text: 'Anhalten', disabled: true });
-    const drop = el('button', { class: 'btn danger', text: 'Leeren', disabled: true });
-    const form = el('div', { class: 'set col' },
-      el('label', { class: 'self-profile-field' }, el('span', { text: 'Ziel' }), goal),
-      el('label', { class: 'self-profile-field' }, el('span', { text: 'Erledigt wenn' }), done),
-      el('div', { class: 'self-profile-status' }, state),
-      el('div', { class: 'set col' }, progress, last),
-      el('div', { class: 'btns' }, save, hold, drop));
-    card.append(form);
-    const render = (w, overwrite = true) => {
-      if (overwrite) { goal.value = w.text || ''; done.value = w.done_when || ''; }
-      state.textContent = 'Stand: ' + ({ none: 'Kein eigenes Ziel', open: 'Offen', held: 'Angehalten', blocked: 'Blockiert',
-        done: 'Erledigt / aufgegeben' }[w.status] || w.status || 'Unbekannt') +
-        (w.by ? ' · von ' + (w.by === 'owner' ? 'Chris' : 'diesem Bot') : '');
-      progress.textContent = 'Fortschritt: ' + (w.progress || '–') + ' · Schritte: ' + (w.steps || 0) + '/8';
-      last.textContent = 'Letzter Schritt: ' + (w.last_tool || '–') +
-        (w.last_tool ? ' · ' + (w.last_ok ? 'erfolgreich' : 'fehlgeschlagen') : '');
-      goal.disabled = done.disabled = save.disabled = drop.disabled = false;
-      hold.disabled = w.status !== 'open';
-    };
-    let busy = false;
-    const action = async (kind) => {
-      if (busy) return;
-      busy = true;
-      for (const control of [save, hold, drop]) control.disabled = true;
-      try {
-        const result = await call('PUT', path, { action: kind, ...(kind === 'save'
-          ? { text: goal.value, done_when: done.value } : {}) });
-        render(result);
-      } catch {
-        // Keep the user's text and offer retry.
-        save.disabled = drop.disabled = false;
-        hold.disabled = false;
-      } finally { busy = false; }
-    };
-    save.addEventListener('click', () => action('save'));
-    hold.addEventListener('click', () => action('hold'));
-    drop.addEventListener('click', async () => {
-      if (await MAG.confirm('Eigenes Ziel leeren?', 'Dieses Ziel wird entfernt.', 'Leeren', true))
-        action('drop');
-    });
-    call('GET', path).then(render).catch(() => { state.textContent = 'Ziel nicht lesbar.'; });
-    return card;
-  }
-
-  // ---- settings: everything in one place ----------------------------------
+  // ---- settings -----------------------------------------------------------
   function settingsSheet() {
     MAG.sheet('Einstellungen', (content, sheet) => {
-      const s = S.settings;
-      content.append(el('h3', { text: 'Modell' }), el('div', { class: 'card' }, S.bots.map((b) =>
-        el('div', { class: 'set', onclick: (e) => { if (!e.target.closest('label, a')) botSheet(b.id); }, style: 'cursor:pointer' },
-          el('div', { class: 'txt' }, b.name, el('small', { text: modelName(b) + ' · ' + modelText(b) }), b.site ? el('small', {}, siteLink(b)) : null),
-          owner() ? toggle(b.enabled, (v) => call('PUT', '/api/bot/' + b.id, { enabled: v })) : null))));
+      const b = bot(), s = S.settings;
+      if (!b) return void content.append(note('Der Raum ist gerade nicht erreichbar.'));
+      const put = (patch) => call('PUT', '/api/bot/' + b.id, patch);
+      const count = () => el('small', { text: '' });
 
-      // What the bot does by itself, without a message from Chris.
-      content.append(el('h3', { text: 'Eigenständigkeit' }), el('div', { class: 'card' },
-        row('Eigenständig reden', 'Meldet sich auch ohne neue Nachricht und ohne geöffneten Browser. Nach einer Ruhepause zeitnah wieder.',
-          toggle(s.auto_chat === true, (v) => call('PUT', '/api/settings', { auto_chat: v }), !owner())),
-        row('Selbst beenden (PASS)', 'Ein: Darf eine eigenständige Runde mit unsichtbarem PASS auslassen. Aus: Soll weiterreden; nur deine Eingabe oder technische Fehler unterbrechen.',
-          toggle(s.pass_enabled !== false, (v) => call('PUT', '/api/settings', { pass_enabled: v }), !owner())),
-        row('Mitlesen bekannt', 'Weiß, dass du den Chat später lesen kannst, ohne anzunehmen, dass du gerade online bist.',
-          toggle(s.auto_chat_visible !== false, (v) => call('PUT', '/api/settings', { auto_chat_visible: v }), !owner()))));
-      content.append(el('h3', { text: 'Netzzugriff' }), el('div', { class: 'card' },
-        row('Internet', 'Websuche und Browser dürfen ins Netz', toggle(s.web !== false, (v) => call('PUT', '/api/settings', { web: v }), !owner()))));
+      // Assistant
+      const state = el('small'), speed = el('dd');
+      const power = toggle('An', b.enabled && b.model?.state !== 'stopped', async (on) => {
+        await put({ enabled: on });
+        if (on && bot()?.model?.state === 'stopped') await call('POST', '/api/bot/' + b.id + '/model', { action: 'start' });
+      });
+      const name = el('input', { type: 'text', value: b.name, maxLength: 24, autocomplete: 'off', spellcheck: false, 'aria-label': 'Name',
+        onkeydown: (e) => { if (e.key === 'Enter') e.target.blur(); }, onchange: change(b.name, 'value', (v) => put({ name: v.trim() }).then(() => MAG.toast('Gespeichert'))) });
+      const persona = el('textarea', { rows: 3, maxLength: 2000, value: b.persona || '', placeholder: 'z. B. Antworte knapp und direkt.', 'aria-label': 'Anweisungen',
+        onchange: change(b.persona || '', 'value', (v) => put({ persona: v }).then(() => MAG.toast('Gespeichert'))) });
+      const kept = count(), planned = count(), linked = count();
+      content.append(...group('Assistent',
+        el('div', { class: 'set' }, el('div', { class: 'txt' }, 'Eingeschaltet', state), power),
+        row('Name', null, name),
+        b.model?.thinking_control === 'toggle' ? row('Nachdenken', 'Gründlicher, dafür langsamer', toggle('Nachdenken', b.thinking, (v) => put({ thinking: v }))) : null,
+        el('div', { class: 'set col' }, el('div', { class: 'txt' }, 'Anweisungen', el('small', { text: 'Gelten für jede Antwort' })), persona),
+        fold('Erinnerungen', kept, memories(b.id, kept)),
+        fold('Jobs', planned, jobs(planned))));
 
-      // This switch affects the entire room; the self-profile lives in the
-      // bot's own sheet, under Selbstbild.
-      if (owner()) content.append(el('h3', { text: 'Gedanken' }), el('div', { class: 'card' },
-        row('Wille-Zeile', 'Im Chat unter jeder Bot-Antwort: Ziel, letzter Schritt und, aufgeklappt, der Erzähler. Ausblenden versteckt nur diese Zeile. Erzähler, Ziel und Schritte bleiben.',
-          toggle(s.show_will_line !== false, (v) => call('PUT', '/api/settings', { show_will_line: v })))));
+      // Rights
+      content.append(...group('Rechte',
+        row('Internet', 'Suche und Browser', toggle('Internet', s.web !== false, (v) => call('PUT', '/api/settings', { web: v }))),
+        row('Ohne Rückfrage arbeiten', 'Senden, löschen, veröffentlichen. Käufe fragen immer.', toggle('Ohne Rückfrage arbeiten', s.assist?.auto, (v) => call('PUT', '/api/settings', { assist: { auto: v } }))),
+        fold('Plugins', linked, plugins(linked))));
+
+      // This device
       const theme = localStorage.getItem('mag-theme') || 'auto', size = localStorage.getItem('mag-size') || '16';
-      content.append(el('h3', { text: 'Darstellung' }), el('div', { class: 'card' },
-        row('Farben', null, select(theme, [['auto', 'Wie das Gerät'], ['dark', 'Dunkel'], ['light', 'Hell']], (v) => { localStorage.setItem('mag-theme', v); applyLook(); })),
-        row('Schriftgröße', null, select(size, [['15', 'Klein'], ['16', 'Normal'], ['18', 'Groß'], ['20', 'Sehr groß']], (v) => { localStorage.setItem('mag-size', v); applyLook(); })),
-        row('Bildschirm wach halten', MAG.screenAwake?.supported
-          ? 'Verhindert das automatische Sperren, solange MAG sichtbar ist. Für die installierte PWA standardmäßig an; im Hintergrund aus. Der Energiesparmodus kann es verhindern.'
-          : 'Auf diesem Gerät oder in dieser Browserversion nicht verfügbar.',
-          toggle(MAG.screenAwake?.enabled() || false, async (v) => {
-            const ok = await MAG.screenAwake.set(v);
-            if (v && !ok) MAG.toast('Bildschirm-Wachhaltung nicht verfügbar (z. B. Energiesparmodus oder Browser).', true);
-          }, !MAG.screenAwake?.supported))));
-
+      const device = [
+        row('Farben', null, select('Farben', theme, [['auto', 'Wie das Gerät'], ['dark', 'Dunkel'], ['light', 'Hell']], (v) => { localStorage.setItem('mag-theme', v); applyLook(); })),
+        row('Schriftgröße', null, select('Schriftgröße', size, [['15', 'Klein'], ['16', 'Normal'], ['18', 'Groß'], ['20', 'Sehr groß']], (v) => { localStorage.setItem('mag-size', v); applyLook(); }))];
+      if (MAG.voices?.possible()) {
+        const now = MAG.voices.get(), voice = el('span', { class: 'pair' });
+        MAG.voices.options().then((options) => voice.append(
+          select('Stimme', now.voice, options.map((o) => [o.id, o.label]), (v) => MAG.voices.set({ voice: v })),
+          select('Tempo', now.rate, MAG.voices.rates.map((r) => [String(r), nf(r, 2) + '×']), (v) => MAG.voices.set({ rate: +v })))).catch(quiet);
+        device.push(row('Vorlesen', null, voice));
+      }
       if (S.features.push && 'serviceWorker' in navigator && 'PushManager' in window) {
-        const state = el('small', { text: 'wird geprüft …' });
-        const sw = toggle(false, (v) => setPush(v).then(() => sheet.rebuild()));
-        content.append(el('h3', { text: 'Mitteilungen' }), el('div', { class: 'card' }, el('div', { class: 'set' }, el('div', { class: 'txt' }, 'Auf diesem Gerät', state), sw)));
-        pushState().then((on) => { sw.firstChild.checked = on; state.textContent = Notification.permission === 'denied' ? 'im Browser blockiert' : on ? 'bei fertigen langen Antworten und Fehlern' : 'aus'; });
+        const push = toggle('Mitteilungen', false, (v) => setPush(v).then(async () => { if ((await pushState()) !== v) throw new Error('unverändert'); }));
+        pushState().then((on) => { push.firstChild.checked = on; });
+        device.push(row('Mitteilungen', window.Notification?.permission === 'denied' ? 'im Browser blockiert' : 'Wenn eine lange Antwort fertig ist', push));
       }
+      content.append(...group('Dieses Gerät', ...device));
 
-      // Approvals per action and the auto mode; the routines the bot runs by itself.
-      if (owner()) {
-        const rulesCard = el('div', { class: 'card' });
-        content.append(el('h3', { text: 'Freigaben' }), rulesCard,
-          el('p', { class: 'fine', text: 'Vor Senden, Kaufen, Löschen, Veröffentlichen und neuen oder geänderten Jobs fragt der Bot um Freigabe. „Fragen“ zeigt eine Karte im Chat. Der Auto-Modus erlaubt alles, was auf „Fragen“ steht, ohne Rückfrage; Käufe nur innerhalb der Grenzen, „Nie“ bleibt nie. Jede Entscheidung steht im Journal. Kartennummern und Passwörter bekommt der Bot nie.' }),
-          el('h3', { text: 'Jobs' }), MAG.jobs(null));
-        const kinds = [['send', 'Senden'], ['buy', 'Kaufen'], ['delete', 'Löschen'], ['publish', 'Veröffentlichen'], ['routine', 'Job einrichten']];
-        const euros = [[0, 'keine'], [10, '10 €'], [25, '25 €'], [50, '50 €'], [100, '100 €'], [250, '250 €'], [500, '500 €']];
-        const loadAssist = () => MAG.api('GET', '/api/routines').then((out) => {
-          const r = out.rules, save = (patch) => call('PUT', '/api/settings', { assist: Object.assign({ auto: r.auto, rules: r.rules, once_eur: r.once_eur, day_eur: r.day_eur }, patch) }).then(loadAssist);
-          rulesCard.replaceChildren(
-            row('Auto-Modus', 'Der Bot arbeitet ohne Rückfrage, in diesen Regeln und Grenzen', toggle(r.auto, (v) => save({ auto: v }))),
-            ...kinds.map(([k, label]) => row(label, null, select(r.rules[k], [['ask', 'Fragen'], ['auto', 'Ohne Nachfrage'], ['never', 'Nie']], (v) => save({ rules: Object.assign({}, r.rules, { [k]: v }) })))),
-            row('Höchstens je Kauf', 'Darüber kommt immer eine Karte', select(r.once_eur, euros, (v) => save({ once_eur: +v }))),
-            row('Höchstens je Tag', 'Heute freigegeben: ' + r.spent_today.toLocaleString('de-DE', { style: 'currency', currency: 'EUR' }), select(r.day_eur, euros.concat([[1000, '1000 €']]), (v) => save({ day_eur: +v }))));
-          // What was decided lately, also what the auto mode allowed by itself.
-          if (out.journal?.length)
-            rulesCard.append(el('details', { class: 'mem skill' }, el('summary', {}, el('b', { text: 'Zuletzt entschieden' }), el('small', { text: ' · ' + out.journal.length })),
-              ...out.journal.map((j) => el('p', {}, el('small', { text: MAG.day(j.ts * 1000) + ' · ' + (MAG.bot(j.bot)?.name || j.bot) + ' · ' + (j.decision === 'allow' ? 'erlaubt' : 'nicht erlaubt') + ' (' + j.why + ')' }),
-                el('br'), (j.amount_eur ? j.amount_eur.toLocaleString('de-DE', { style: 'currency', currency: 'EUR' }) + ' · ' : '') + j.what))));
-        }).catch(() => {});
-        loadAssist();
+      // System
+      const facts = el('dl', { class: 'kv' }), fact = (k, v) => facts.append(el('dt', { text: k }), v instanceof Node ? v : el('dd', { text: v }));
+      fact('Modell', b.model?.label || b.model?.file || '–');
+      fact('Tempo', speed);
+      const media = el('dd', { text: '…' });
+      fact('Bilder, Videos, 3D', media);
+      fact('Version', MAG.version);
+      MAG.api('GET', '/api/system').then((info) => { media.textContent = info.idol ? 'bereit' : 'nicht erreichbar'; }, () => { media.textContent = 'unbekannt'; });
+      content.append(...group('System', facts, backup(),
+        fold('Computer', null, machine(b, sheet)),
+        row('Modell neu laden', 'Dauert einige Minuten', button('Neu laden', async () => {
+          if (await MAG.confirm('Modell neu laden?', 'Eine laufende Antwort bricht ab.', 'Neu laden', true))
+            await call('POST', '/api/bot/' + b.id + '/model', { action: 'restart' }).then(() => MAG.toast('Modell wird neu geladen'));
+        }))));
 
-        // Payment cards, sealed on the server; the bot never sees them. At a checkout the room types the chosen one into the page.
-        const cardsCard = el('div', { class: 'card' });
-        content.append(el('h3', { text: 'Zahlung' }), cardsCard,
-          el('p', { class: 'fine', text: 'Karten liegen verschlüsselt auf dem Server (AES-256-GCM); die Prüfnummer wird nie gespeichert, du gibst sie an der Kasse. Der Bot sieht nur Marke und die letzten vier Ziffern. PayPal und Co.: über die Anmeldekarte im Chat.' }));
-        const loadCards = () => MAG.api('GET', '/api/pay/cards').then((out) => {
-          cardsCard.replaceChildren(...out.cards.map((c) => row(c.brand + ' •••• ' + c.last4, c.exp + (c.name ? ' · ' + c.name : ''),
-            el('button', { class: 'pill danger', text: 'Löschen', onclick: () => call('DELETE', '/api/pay/cards/' + c.id).then(loadCards) }))));
-          const number = el('input', { type: 'text', inputMode: 'numeric', autocomplete: 'cc-number', placeholder: 'Kartennummer', 'aria-label': 'Kartennummer' });
-          const exp = el('input', { type: 'text', inputMode: 'numeric', autocomplete: 'cc-exp', placeholder: 'MM/JJ', 'aria-label': 'Ablauf', maxLength: 7 });
-          const holder = el('input', { type: 'text', autocomplete: 'cc-name', placeholder: 'Name auf der Karte', 'aria-label': 'Name auf der Karte' });
-          const save = el('button', { class: 'btn', text: 'Karte speichern', onclick: () => {
-            save.disabled = true;
-            call('POST', '/api/pay/cards', { number: number.value, exp: exp.value, name: holder.value }).then(() => { number.value = exp.value = holder.value = ''; loadCards(); }, () => { save.disabled = false; });
-          } });
-          cardsCard.append(el('details', { class: 'mem skill add' }, el('summary', {}, el('b', { text: 'Karte hinzufügen' })), el('div', { class: 'form' }, number, exp, holder, save)));
-        }).catch(() => {});
-        loadCards();
-      }
-
-      // What the bot wrote down for itself: how it does recurring work.
-      const skills = el('div', { class: 'card' }, el('div', { class: 'set' }, el('div', { class: 'txt' }, el('small', { text: 'wird geladen …' }))));
-      content.append(el('h3', { text: 'Skills' }), skills);
-      const loadSkills = () => MAG.api('GET', '/api/skills').then((out) => {
-        skills.replaceChildren();
-        if (!out.skills.length) skills.append(el('div', { class: 'set' }, el('div', { class: 'txt' }, el('small', { text: 'Noch keiner. Der Bot speichert hier, wie er wiederkehrende Arbeit erledigt.' }))));
-        for (const skill of out.skills)
-          skills.append(el('details', { class: 'mem skill' }, el('summary', {}, el('b', { text: skill.name }), el('small', { text: ' · ' + (MAG.bot(skill.by)?.name || skill.by || '') })),
-            el('p', {}, el('b', { text: 'Wann: ' }), skill.when), el('p', {}, el('b', { text: 'Schritte: ' }), skill.steps),
-            el('p', {}, el('b', { text: 'Prüfen: ' }), skill.verify), el('p', {}, el('b', { text: 'Freigabe: ' }), skill.approval),
-            owner() ? el('button', { class: 'pill danger', text: 'Löschen', onclick: () => call('DELETE', '/api/skills/' + encodeURIComponent(skill.name)).then(loadSkills) }) : null));
-      }).catch(() => {});
-      loadSkills();
-      // Plugins: remote services (MCP servers) the bot may use. Whether it gets one is set in its sheet.
-      if (owner()) {
-        const plugins = el('div', { class: 'card' }, el('div', { class: 'set' }, el('div', { class: 'txt' }, el('small', { text: 'wird geladen …' }))));
-        content.append(el('h3', { text: 'Plugins' }), plugins);
-        const field = (label, props) => { const input = el(props.rows ? 'textarea' : 'input', { 'aria-label': label, placeholder: label, autocomplete: 'off', spellcheck: false, ...props }); return input; };
-        const loadPlugins = () => MAG.api('GET', '/api/plugins').then((out) => {
-          plugins.replaceChildren();
-          if (!out.plugins.length) plugins.append(el('div', { class: 'set' }, el('div', { class: 'txt' }, el('small', { text: 'Noch keines. Ein Plugin ist ein Dienst im Netz, der dem Bot Werkzeuge gibt (MCP).' }))));
-          for (const p of out.plugins) {
-            const users = S.bots.filter((b) => b.plugins?.[p.id]).map((b) => b.name);
-            const busy = (button, work) => { button.disabled = true; return work().then(loadPlugins, loadPlugins); };
-            plugins.append(el('details', { class: 'mem skill' },
-              el('summary', {}, el('b', { text: p.name }), el('small', { class: p.status === 'ok' ? '' : 'bad', text: ' · ' + (p.status === 'ok' ? p.tools.length + ' Werkzeuge' : 'nicht erreichbar') + (users.length ? ' · ' + users.join(', ') : ' · nicht gegeben') })),
-              el('p', {}, el('b', { text: 'Adresse: ' }), p.url),
-              p.status === 'ok' ? null : el('p', { class: 'bad' }, el('b', { text: 'Fehler: ' }), p.error || 'unbekannt'),
-              p.guide ? el('p', {}, el('b', { text: 'Hinweis für den Bot: ' }), p.guide) : null,
-              el('p', {}, el('b', { text: 'Werkzeuge: ' }), p.tools.map((t) => t.name + (t.read_only ? '' : ' (ändert etwas)')).join(', ') || 'keine'),
-              el('span', { class: 'pair' },
-                el('button', { class: 'pill', text: 'Werkzeuge neu lesen', onclick: (e) => busy(e.currentTarget, () => call('POST', '/api/plugins/' + p.id + '/refresh')) }),
-                el('button', { class: 'pill danger', text: 'Entfernen', onclick: async (e) => {
-                  const button = e.currentTarget;
-                  if (await MAG.confirm(p.name + ' entfernen?', 'Der Bot verliert seine Werkzeuge. Ein gespeichertes Token wird gelöscht.', 'Entfernen', true)) busy(button, () => call('DELETE', '/api/plugins/' + p.id));
-                } }))));
-          }
-          const name = field('Name', { type: 'text', maxLength: 60 }), url = field('Adresse (https://…/mcp)', { type: 'url', inputMode: 'url' });
-          const secret = field('Token', { type: 'password', hidden: true }), header = field('Name des Headers', { type: 'text', hidden: true });
-          const guide = field('Hinweis für den Bot (wofür das Plugin da ist)', { rows: 2, maxLength: 4000 });
-          const auth = select('none', [['none', 'Ohne Anmeldung'], ['bearer', 'Mit Token (Bearer)'], ['header', 'Mit eigenem Header']], (v) => { secret.hidden = v === 'none'; header.hidden = v !== 'header'; });
-          const connect = el('button', { class: 'btn', text: 'Verbinden', onclick: () => {
-            connect.disabled = true;
-            call('POST', '/api/plugins', { name: name.value, url: url.value, auth: auth.value, header: header.value, secret: secret.value, guide: guide.value })
-              .then((out) => { MAG.toast(out.plugin.status === 'ok' ? out.plugin.name + ' verbunden: ' + out.plugin.tools.length + ' Werkzeuge' : out.plugin.name + ' gespeichert, aber nicht erreichbar', out.plugin.status !== 'ok'); loadPlugins(); },
-                () => { connect.disabled = false; });
-          } });
-          plugins.append(el('details', { class: 'mem skill add' }, el('summary', {}, el('b', { text: 'Plugin verbinden' })), el('div', { class: 'form' }, name, url, auth, header, secret, guide, connect),
-            el('p', {}, el('small', { text: 'Der Raum spricht den Dienst von diesem Rechner aus an. Ein Token bleibt auf dem Server und erreicht weder die Seite noch einen Bot. Welcher Bot das Plugin nutzen darf, stellst du bei ihm ein.' }))));
-        }).catch(() => {});
-        loadPlugins();
-      }
-      // Global reading settings concern only the owner's voice. Bot voice
-      // selectors now live in their own sheets; storage keys are unchanged.
-      if (MAG.voices) {
-        const voices = el('div', { class: 'card' });
-        content.append(el('h3', { text: 'Vorlesen' }), voices);
-        if (!MAG.voices.possible()) voices.append(el('div', { class: 'set' }, el('div', { class: 'txt' }, 'Stimme des Geräts', el('small', { text: 'Dieser Browser kann die lokalen Stimmen nicht laden.' }))));
-        else MAG.voices.options().then((options) => {
-          const now = MAG.voices.of('chris');
-          voices.append(row('Meine Stimme', null, el('span', { class: 'pair' },
-            select(now.voice, options.map((o) => [o.id, o.label]), (v) => MAG.voices.set('chris', { voice: v })),
-            select(String(now.rate), MAG.voices.rates.map((rate) => [String(rate), String(rate).replace('.', ',') + '×']),
-              (rate) => MAG.voices.set('chris', { rate: +rate })))));
-          voices.append(el('div', { class: 'set' }, el('div', { class: 'txt' }, el('span', { class: 'voice-state', text: MAG.voices.state() }),
-            el('small', { text: 'Die Stimmen laufen nur in diesem Browser (Supertonic 3, Deutsch und Englisch). Das Sprachmodell wird einmal im Hintergrund geladen (rund 400 MB) und bleibt dann auf dem Gerät; der Server macht dafür nichts.' }))));
-        }).catch(() => voices.append(el('div', { class: 'set' }, 'Stimmen nicht lesbar.')));
-      }
-
-      const sys = el('dl', { class: 'kv' }, el('dt', { text: 'Version' }), el('dd', { text: MAG.version }));
-      content.append(el('h3', { text: 'System' }), el('div', { class: 'card' }, sys));
-      MAG.api('GET', '/api/system').then((info) => {
-        sys.append(el('dt', { text: 'Foto zu 3D' }), el('dd', { text: info.idol ? 'bereit (MI50)' : 'nicht erreichbar' }));
-        sys.append(el('dt', { text: '3D-Szenen' }), el('dd', { text: info.scene ? 'bereit (Blender, CPU)' : 'nicht erreichbar' }));
-        if (info.backup) sys.append(el('dt', { text: 'Backup' }), el('dd', { text: info.backup.healthy ? 'aktuell · ' + MAG.day(info.backup.last_success * 1000) : 'veraltet' }));
-      }).catch(() => {});
-      if (owner()) {
-        // Everything at once, as a bot does it when asked in the chat: the
-        // room, Gitea and configuration, and a save of every bot VM.
-        const backup = el('div', { class: 'card' });
-        content.append(el('h3', { text: 'Sicherung' }), backup, el('p', { class: 'fine', text: 'Nachts automatisch; hier oder im Chat („mach ein Backup“) jederzeit. Gesichert werden Chat, Dateien, Erinnerungen, Skills, Einstellungen, Gitea und Konfiguration (verschlüsselt, restic) und jede Bot-VM mit allem darin. Modelle werden nicht gesichert; sie werden neu geladen. Eine VM stellst du in ihrem Bot-Blatt wieder her.' }));
-        const draw = () => MAG.api('GET', '/api/backup').then((b) => {
-          const vms = b.bots.map((one) => one.name + ': ' + (one.saves.length ? one.saves.length + ' · zuletzt ' + saveDate(one.saves[0].id) : 'noch keine'));
-          backup.replaceChildren(el('div', { class: 'set' }, el('div', { class: 'txt' },
-            b.running ? el('span', {}, el('span', { class: 'spin' }), ' Sicherung läuft …') : 'Zuletzt: ' + (b.last_success ? MAG.day(b.last_success * 1000) : 'nie') + (b.healthy ? '' : ' (veraltet)'),
-            el('small', { text: (b.last_error ? 'Letzter Fehler: ' + b.last_error + ' · ' : '') + 'VMs: ' + (vms.join(' · ') || 'keine') })),
-            el('button', { class: 'btn', text: 'Jetzt alles sichern', disabled: b.running, onclick: () => call('POST', '/api/backup').then(() => { MAG.toast('Sicherung läuft'); setTimeout(draw, 1500); }) })));
-          // The whole server, for a new machine: only from here.
-          const s = b.system || {}, where = { local: 'auf mags eigener Platte (schützt nicht vor einem Plattenschaden)', usb: 'auf der USB-Platte', configured: 'am eingerichteten Ziel' }[s.target];
-          backup.append(el('div', { class: 'set' }, el('div', { class: 'txt' },
-            s.running ? el('span', {}, el('span', { class: 'spin' }), ' Gesamtsystem wird gesichert …') : 'Gesamtsystem: ' + (s.last_success ? MAG.day(s.last_success * 1000) + (where ? ' · ' + where : '') : 'noch nie'),
-            el('small', { text: s.healthy === false && s.last_error ? 'Fehler: ' + s.last_error : 'Betriebssystem, Dienste, jede VM, alle Daten; für neue Hardware. Nur auf Knopfdruck.' })),
-            el('button', { class: 'btn', text: 'Gesamtsystem sichern', disabled: !!s.running, onclick: () => call('POST', '/api/backup', { scope: 'system' }).then(() => { MAG.toast('Gesamtsicherung läuft'); setTimeout(draw, 1500); }) })));
-          if (b.running || s.running) setTimeout(() => backup.isConnected && draw(), 15000);
-        }).catch(() => backup.replaceChildren(el('div', { class: 'set' }, el('div', { class: 'txt' }, el('small', { text: 'Sicherung nicht lesbar.' })))));
-        draw();
-      }
-      if (owner()) content.append(el('h3', { text: 'Raum' }), el('div', { class: 'btns' }, el('button', { class: 'btn danger', text: 'Raum und Bot-Kontext leeren', onclick: clearRoom })));
+      // The parts that follow the live state.
+      sheet.refresh = () => {
+        const b = bot();
+        if (!b) return;
+        state.textContent = stateOf(b)[1] + (b.model?.state === 'failed' && b.model.detail ? ': ' + b.model.detail : '');
+        speed.textContent = b.tps ? nf(b.tps, 1) + ' Token/s' : '–';
+        if (!power.firstChild.disabled) power.firstChild.checked = b.enabled && b.model?.state !== 'stopped';
+        sheet.machine(b);
+      };
+      sheet.refresh();
     });
   }
 
@@ -850,7 +365,6 @@
   }
 
   document.addEventListener('DOMContentLoaded', () => {
-    installChipGuard();
     $('#clear').addEventListener('click', clearRoom);
     $('#settings').addEventListener('click', settingsSheet);
     // The keyboard shrinks the visual viewport, not the layout viewport.
@@ -864,7 +378,6 @@
   MAG.on('bots', paintTop);
   MAG.on('settings', paintTop);
   MAG.on('online', (on) => { $('#offline').hidden = on; });
-  // A bot that cannot answer right now: its chip in the header says why and
-  // moves once. Nothing covers the chat.
-  MAG.on('notice', (ev) => { if (ev.bot) nudged[ev.bot] = Date.now() + 1200; if (ev.text) MAG.toast(ev.text); paintTop(); });
+  // The bot cannot answer right now: its chip says why and moves once.
+  MAG.on('notice', (ev) => { if (ev.bot) nudged = Date.now() + 1200; if (ev.text) MAG.toast(ev.text); paintTop(); });
 })();

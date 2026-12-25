@@ -110,10 +110,9 @@ jobs:
       - name: Live browser (gestures, keyboard only from a tap, HTTPS picture)
         run: |
           npm install --prefix /tmp/mag-live-jsdom jsdom@26.1.0 playwright-core@1.56.1
-          NODE_PATH=/tmp/mag-live-jsdom/node_modules node mag-room/tests/test_chat_header.js
+          NODE_PATH=/tmp/mag-live-jsdom/node_modules python3 mag-room/tests/test_page.py
           NODE_PATH=/tmp/mag-live-jsdom/node_modules MAG_SKIP_CHROME=1 node mag-room/tests/test_live_view.js
           NODE_PATH=/tmp/mag-live-jsdom/node_modules node mag-room/tests/test_web_ui.js
-          NODE_PATH=/tmp/mag-live-jsdom/node_modules node mag-room/tests/test_chip_pointer.js
           NODE_PATH=/tmp/mag-live-jsdom/node_modules node mag-room/tests/test_generation_push.js
           NODE_PATH=/tmp/mag-live-jsdom/node_modules node --no-warnings mag-room/tests/test_share_target.js
           NODE_PATH=/tmp/mag-live-jsdom/node_modules node mag-room/tests/test_code_editor.js
@@ -124,9 +123,8 @@ jobs:
           node --check mag-room/web/app/messages.js
           node --check mag-room/web/app/tts-worker.js
           node mag-room/tests/test_bot_name_prefix.js
-          node mag-room/tests/test_routine_coalesce.js
           node mag-room/tests/test_browser_body_null.js
-          NODE_PATH=/tmp/mag-live-jsdom/node_modules node mag-room/tests/test_goal_group.js
+          NODE_PATH=/tmp/mag-live-jsdom/node_modules node mag-room/tests/test_task_group.js
           NODE_PATH=/tmp/mag-live-jsdom/node_modules node mag-room/tests/test_delivery.js
       - name: Phone control daemon (not part of a release; the room's phone tools are tested against it)
         run: python3 devices/s23/tests/test_s23ctl.py

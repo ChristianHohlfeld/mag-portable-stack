@@ -80,57 +80,6 @@ assert.strictEqual(file.multiple, true);
 
 const index = fs.readFileSync(path.join(root, '..', 'index.html'), 'utf8');
 assert(!index.includes('id="activity"'), 'bot activity must stay out of the chat and composer');
-const panels = read('panels.js');
-assert(panels.includes("class: 'chip-stop'"), 'stopping a busy bot remains one tap away');
-assert(panels.includes("'/api/stop'"), 'header stop must hit backend stop endpoint');
-
-// One model, one bot: what it does by itself is one compact settings group.
-// Every field persists through the server.
-assert(panels.includes("el('h3', { text: 'Modell' })"), 'the settings name the one model');
-assert(panels.includes("el('h3', { text: 'Eigenständigkeit' })"), 'one settings group: the bot speaking by itself');
-assert(panels.includes("row('Eigenständig reden'"), 'background chat has an explicit opt-in');
-assert(panels.includes("toggle(s.auto_chat === true"), 'background chat uses persisted setting');
-assert(panels.includes("row('Selbst beenden (PASS)'"), 'voluntary stopping is a separate option');
-assert(panels.includes("toggle(s.pass_enabled !== false"), 'PASS setting is persisted');
-assert(panels.includes("row('Mitlesen bekannt'"), 'room readership appears in same group');
-assert(panels.includes("toggle(s.auto_chat_visible !== false"), 'observer-awareness persists independently');
-// A model that can think has a real off switch.
-assert(!panels.includes("id === 'lena'"), 'thinking UI must not depend on bot identity');
-assert(panels.includes("b.model?.thinking_control === 'toggle'"), 'a model that can think gets the off switch');
-assert(!/effort|Denktiefe/.test(panels), 'no depth of thought: the one model has a switch only');
-// Execute the real private settings group in jsdom, without exposing it as a global.
-const selfProfileSource = panels.slice(panels.indexOf('  function selfProfile(bot)'), panels.indexOf('  // ---- settings: everything'));
-const profileCalls = [], profileToasts = [];
-let rejectProfile = true;
-const fakeCall = async (method, url, body) => {
-  profileCalls.push({ method, url, body });
-  if (method === 'GET') return { narrator: 'Original' };
-  if (rejectProfile) { profileToasts.push('failed'); throw Error('offline'); }
-};
-const makeProfile = new Function('el', 'call', 'owner', selfProfileSource + '\nreturn selfProfile;')(MAG.el, fakeCall, () => true);
-async function checkPrivateProfile() {
-  const group = makeProfile({ id: 'custom-id', name: 'Renamed bot' });
-  document.body.append(group);
-  await new Promise(resolve => setTimeout(resolve, 0));
-  const input = group.querySelector('textarea');
-  assert.strictEqual(input.value, 'Original');
-  input.value = 'New draft';
-  input.dispatchEvent(new window.Event('blur'));
-  await new Promise(resolve => setTimeout(resolve, 0));
-  assert.strictEqual(input.value, 'New draft', 'failed save retains typed text');
-  assert.strictEqual(profileToasts.length, 1);
-  assert(group.textContent.includes('Nicht gespeichert'));
-  rejectProfile = false;
-  group.querySelector('button').click();
-  await new Promise(resolve => setTimeout(resolve, 0));
-  assert.strictEqual(input.value, 'New draft');
-  assert.deepStrictEqual(profileCalls.at(-1), { method: 'PUT', url: '/api/bot/custom-id', body: { self: { narrator: 'New draft' } } });
-  input.value = '';
-  input.dispatchEvent(new window.Event('blur'));
-  await new Promise(resolve => setTimeout(resolve, 0));
-  assert.deepStrictEqual(profileCalls.at(-1).body, { self: { narrator: '' } });
-  group.remove();
-}
 // Keep ordinary fields usable and private credentials masked. This includes
 // the #615 privacy check without losing the prior Stop assertions.
 const browserSrc = fs.readFileSync(path.join(root, '..', '..', 'native', 'browser.cpp'), 'utf8');
@@ -145,8 +94,6 @@ assert(!browserSrc.includes('cc-exp|pin|otp/i'), 'no broad substring PIN/OTP rul
 assert(browserSrc.includes('const bool append_mode'), 'typing into focused fields must permit append with proof');
 
 
-checkPrivateProfile().then(() => {
-  window.close();
-  console.log('web ui ok');
-  process.exit(0);
-}, err => { console.error(err); window.close(); process.exit(1); });
+window.close();
+console.log('web ui ok');
+process.exit(0);

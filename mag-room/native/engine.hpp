@@ -1552,10 +1552,11 @@ private:
     return false;
   }
 
-  // What an answer shows as looked up although nothing was looked up in this
-  // turn: a terminal with its output, or a source nobody named. `known` is
-  // what the bot was given (messages, results). "" when there is nothing.
-  static std::string unproven(const std::string &text, const std::string &known) {
+  // What an answer shows as looked up although it was not: a terminal with its
+  // output in a turn without a step, or a source that stands in nothing the
+  // bot was given (`known`: messages, results; its own words prove nothing).
+  // "" when there is nothing.
+  static std::string unproven(const std::string &text, const std::string &known, bool worked) {
     if (text.find("```html") != std::string::npos) return ""; // a page it writes, with its own links
     bool block = false, command = false;
     std::istringstream lines(text);
@@ -1564,7 +1565,7 @@ private:
       if (starts_with(l, "```")) { block = !block; command = false; continue; }
       if (!block || l.empty()) continue;
       if (starts_with(l, "$ ") || starts_with(l, "bot@")) command = true;
-      else if (command && l[0] != '#') return "eine Terminalausgabe";
+      else if (command && !worked && l[0] != '#') return "eine Terminalausgabe";
     }
     for (size_t at = text.find("://"); at != std::string::npos; at = text.find("://", at + 3)) {
       size_t end = at + 3;
@@ -2288,12 +2289,12 @@ private:
         // The answer. Once per turn a bot that stopped short is sent on: it
         // wrote a call as text, said nothing, or only announced its next step.
         const bool silent = trim(reply::strip_speaker_tags(res.content)).empty() || reply::name_only(res.content, names());
-        if (const std::string claim = t.steps || reminded || !offered.count("web_search") ? "" : unproven(res.content, given(b.wire["messages"])); !claim.empty()) {
+        if (const std::string claim = reminded || !offered.count("web_search") ? "" : unproven(res.content, given(b.wire["messages"]), t.steps > 0); !claim.empty()) {
           reminded = t.must_call = true;
           logf("engine: " + b.id + " showed something it had not looked up; sent to look");
           retake(t, "", text0, shown0, name);
-          remind(b, t, "Du hast " + claim + " angegeben, ohne in dieser Antwort nachzusehen. Chris sieht den Text nicht. Sieh jetzt mit dem passenden "
-                       "Werkzeug wirklich nach und antworte dann nur mit dem, was es ergeben hat.");
+          remind(b, t, "Du hast " + claim + " angegeben, ohne dort nachgesehen zu haben. Was du früher geschrieben hast, ist kein Beleg. Chris sieht den Text nicht. "
+                       "Sieh jetzt mit dem passenden Werkzeug wirklich nach und antworte dann nur mit dem, was es ergeben hat.");
           continue;
         }
         if (sent_to_look) { // it did not look even now: nothing invented stays

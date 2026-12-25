@@ -733,10 +733,19 @@ class RoomContract(unittest.TestCase):
             r.idle()
             chats = r.lena.chats()[before:]
             self.assertEqual([c.get("tool_choice") for c in chats], [None, "required", None])
-            self.assertIn("ohne in dieser Antwort nachzusehen", chats[1]["messages"][-1]["content"])
+            self.assertIn("ohne dort nachgesehen zu haben", chats[1]["messages"][-1]["content"])
             answer = [m for m in r.messages() if m["from"] == "lena"][-1]
             self.assertNotIn("Erfunden", json.dumps(answer, ensure_ascii=False))
             self.assertEqual([p["k"] for p in answer["parts"] if p["k"] == "step"], ["step"])
+        # Half of it looked up: the other half's source is still no proof, also when the bot named it before.
+        script = iter([look, "Ubuntu, und erfunden laut https://halb.example.org/.", look, "Nur Ubuntu."])
+        r.lena.reply = lambda body: next(script, "")
+        before = len(r.lena.chats())
+        r.say("Und beides zusammen?")
+        r.idle()
+        self.assertEqual([c.get("tool_choice") for c in r.lena.chats()[before:]], [None, None, "required", None])
+        self.assertIn("Nur Ubuntu.", r.texts("lena")[-1])
+        self.assertNotIn("halb.example.org", r.texts("lena")[-1])
         # It does not look even then: the room says so, nothing invented stays.
         r.lena.reply = lambda body: "Erfunden, siehe https://nirgends.example.org/."
         before = len(r.lena.chats())

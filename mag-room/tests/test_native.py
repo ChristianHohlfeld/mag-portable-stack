@@ -30,7 +30,6 @@ sys.path.insert(0, str(HERE))
 from fake_idol import FakeIdol  # noqa: E402
 from fake_llama import FakeLlama, text_of  # noqa: E402
 from fake_mcp import FakeMcp  # noqa: E402
-from fake_scene import FakeScene  # noqa: E402
 
 BIN = pathlib.Path(os.environ.get("MAGROOM_BIN", ROOT / "build/magroom"))
 # A whole picture (1x1), and what arrives when a JPEG is cut off in its picture data.
@@ -201,17 +200,17 @@ class Room:
     def __init__(self, connect_events=True, vm="agent1", provision_vm=False, gateway=False, **env):
         self.connect_events = connect_events
         self.tmp = pathlib.Path(tempfile.mkdtemp(prefix="magroom-"))
-        self.lena, self.idol, self.scene = FakeLlama("Gemma"), FakeIdol(), FakeScene()
+        self.lena, self.idol = FakeLlama("Gemma"), FakeIdol()
         self.port = free_port()
         self.events = []
         # Nothing here may reach the real host: no sudo, a temp dir as "VM",
-        # no firewall helper, no model supervisor, no Idol or scene worker.
+        # no firewall helper, no model supervisor, no Idol worker.
         self.env = dict(os.environ, MAG_ROOM_STATE=str(self.tmp / "state"), MAG_ROOM_WEB=str(ROOT / "mag-room/web"),
                         MAG_ROOM_PORT=str(self.port), MAG_ROOM_BRIDGE_PORT="0", MAG_ROOM_GATEWAY="direct",
                         MAG_ROOM_GOAL_RETRY_BASE_S="1200",  # isolate tests; explicit recovery test overrides
                         MAG_LLM_PORT_LENA=str(self.lena.port),
                         MAG_MODELS_STATUS=str(self.tmp / "no-status.json"), MAG_MODELS_CONTROL=str(self.tmp / "control"),
-                        MAG_IDOL_URL="http://127.0.0.1:%d" % self.idol.port, MAG_SCENE_URL="http://127.0.0.1:%d" % self.scene.port,
+                        MAG_IDOL_URL="http://127.0.0.1:%d" % self.idol.port,
                         MAG_TEST_ALLOW_LOCAL_OWNER="1", MAG_ROOM_VERSION="test",
                         MAG_ROOM_NO_SUDO="1", MAG_ROOM_GUEST_RUN=str(HERE / "fake_guest_run"),
                         MAG_ROOM_AGENT_CTL="/bin/false", MAG_ROOM_AUTO_VM="0", MAG_ROOM_NETMODE="/bin/true",
@@ -388,7 +387,6 @@ esac
             self.gateway.wait(timeout=5)
         self.lena.close()
         self.idol.close()
-        self.scene.close()
         shutil.rmtree(self.tmp, ignore_errors=True)
 
 
@@ -1523,12 +1521,10 @@ class RoomContract(unittest.TestCase):
         r.say("hallo")
         r.idle()
         sys = r.lena.chats()[-1]["messages"][0]["content"]
-        self.assertNotIn("3D-Szenen\\n", sys, "specific project/domain examples must not steer every reply")
-        self.assertNotIn("three.js", sys)
+        self.assertNotIn("three.js", sys, "specific project/domain examples must not steer every reply")
         self.assertNotIn("bei Amazon:", sys)
         names = {t["function"]["name"] for t in r.lena.chats()[-1]["tools"]}
-        self.assertIn("models_3d", names)
-        self.assertIn("scene_3d", names)
+        self.assertIn("photo_to_3d", names)
         self.assertIn("browser_open", names)
 
     def test_finished_html_becomes_a_live_page_on_the_bots_site(self):
@@ -1737,270 +1733,6 @@ class RoomContract(unittest.TestCase):
         self.assertEqual(step[-1]["state"], "error")
         self.assertIn("Löschen fehlgeschlagen", step[-1]["output"])
 
-    def test_video_microphone_takes_and_bake_are_non_destructive(self):
-        """Three fixed lanes become a new mixed audio lane and MP4; source remains byte-identical."""
-        if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
-            self.skipTest("ffmpeg/ffprobe not installed")
-        r = self.room
-        raw_video = r.tmp / "original.mp4"
-        subprocess.run(["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
-                        "-f", "lavfi", "-i", "color=c=blue:s=64x64:r=10",
-                        "-f", "lavfi", "-i", "sine=frequency=180:sample_rate=44100",
-                        "-t", "1.2", "-c:v", "mpeg4", "-c:a", "aac", "-shortest", str(raw_video)],
-                       check=True, timeout=25)
-        original_bytes = raw_video.read_bytes()
-        code, staged = r.api("POST", "/api/upload?name=original.mp4", raw=original_bytes)
-        self.assertEqual(code, 201, staged)
-        stored = staged["file"]
-        message = r.say("Film mit Tonspuren", attachments=[stored], to=["absent"])["id"]
-
-        def audio_sample(freq, ext="m4a"):
-            target = r.tmp / ("track%d.%s" % (freq, ext))
-            args = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
-                    "-f", "lavfi", "-i", "sine=frequency=%d:sample_rate=44100" % freq, "-t", "1.0"]
-            args += ["-c:a", "libopus", "-f", "webm"] if ext == "weba" else ["-c:a", "aac"]
-            subprocess.run(args + [str(target)], check=True, timeout=25)
-            return target.read_bytes()
-
-        def upload(lane, raw, mime="audio/mp4"):
-            return r.api("POST", "/api/video/voiceover?message=" + message +
-                         "&video=" + stored + "&lane=" + lane, raw=raw,
-                         headers={"Content-Type": mime})
-
-        # Voice, melody and effects are separate immutable source files.
-        voice_old_bytes = audio_sample(300)
-        code, voice_old = upload("voice", voice_old_bytes)
-        self.assertEqual(code, 201, voice_old)
-        self.assertEqual(voice_old["voiceover_lane"], "voice")
-        voice_new_bytes = audio_sample(400)
-        code, voice = upload("voice", voice_new_bytes)
-        self.assertEqual(code, 201, voice)
-        code, melody = upload("melody", audio_sample(800, "weba"), "audio/webm;codecs=opus")
-        self.assertEqual(code, 201, melody)
-        self.assertEqual((melody["kind"], melody["mime"], melody["voiceover_lane"]),
-                         ("audio", "audio/webm", "melody"))
-        code, effects = upload("effects", audio_sample(1200))
-        self.assertEqual(code, 201, effects)
-
-        # The new voice take replaces the old one in the message and file
-        # store; melody/effects and the byte-identical original are untouched.
-        self.assertNotEqual(voice_old["file"], voice["file"])
-        state_after_replace = r.api("GET", "/api/state")[1]
-        replaced = next(x for x in state_after_replace["messages"] if x["id"] == message)
-        voice_takes = [a for a in replaced["attachments"] if a.get("voiceover_lane") == "voice"]
-        self.assertEqual([a["file"] for a in voice_takes], [voice["file"]])
-        self.assertEqual(r.api("GET", "/api/file/" + voice_old["file"])[0], 404,
-                         "superseded source no longer occupies disk or the file gallery")
-        self.assertEqual(upload("music", voice_new_bytes)[0], 400)
-        self.assertEqual(upload("voice", b"not audio bytes" * 60)[0], 422)
-        self.assertEqual(r.api("POST", "/api/video/voiceover?message=" + message +
-                               "&video=" + stored + "&lane=voice", raw=voice_new_bytes,
-                               headers={"Content-Type": "application/octet-stream"})[0], 415)
-        self.assertEqual(r.api("POST", "/api/video/voiceover?message=" + message +
-                               "&video=another.mp4&lane=voice", raw=voice_new_bytes,
-                               headers={"Content-Type": "audio/mp4"})[0], 404)
-
-        lanes = {"voice": voice["file"], "melody": melody["file"], "effects": effects["file"]}
-        self.assertEqual(r.api("POST", "/api/video/bake", {
-            "message": message, "video": stored, "lanes": {}, "mode": "mix"})[0], 400)
-        self.assertEqual(r.api("POST", "/api/video/bake", {
-            "message": message, "video": stored, "lanes": {"voice": melody["file"]}, "mode": "mix"})[0], 404)
-        self.assertEqual(r.api("POST", "/api/video/bake", {
-            "message": message, "video": stored, "lanes": lanes, "mode": "notvalid"})[0], 400)
-
-        for mode in ("mix", "replace"):
-            code, baked = r.api("POST", "/api/video/bake", {
-                "message": message, "video": stored, "lanes": lanes, "mode": mode})
-            self.assertEqual(code, 201, baked)
-            mixed, video = baked["mix"], baked["video"]
-            self.assertEqual((mixed["kind"], mixed["voiceover_kind"], mixed["voiceover_for"]),
-                             ("audio", "mix", stored))
-            self.assertEqual((video["kind"], video["voiceover_kind"], video["voiceover_mode"]),
-                             ("video", "baked", mode))
-            self.assertEqual(video["voiceover_mix"], mixed["file"])
-            self.assertEqual(video["voiceover_lanes"], lanes)
-            result = pathlib.Path(r.env["MAG_ROOM_STATE"]) / "files" / video["file"]
-            mixfile = pathlib.Path(r.env["MAG_ROOM_STATE"]) / "files" / mixed["file"]
-            self.assertTrue(result.exists())
-            self.assertTrue(mixfile.exists())
-            tracks = subprocess.check_output(["ffprobe", "-v", "error",
-                "-select_streams", "a", "-show_entries", "stream=codec_type",
-                "-of", "csv=p=0", str(result)], timeout=10).decode().splitlines()
-            self.assertEqual(tracks, ["audio", "audio"], "mix is one lane, original survives as alternate")
-            mix_tracks = subprocess.check_output(["ffprobe", "-v", "error",
-                "-select_streams", "a", "-show_entries", "stream=codec_type",
-                "-of", "csv=p=0", str(mixfile)], timeout=10).decode().splitlines()
-            self.assertEqual(mix_tracks, ["audio"], "three sources reduce to one new audio master")
-
-        state = r.api("GET", "/api/state")[1]
-        saved = next(x for x in state["messages"] if x["id"] == message)
-        self.assertEqual(len(saved["attachments"]), 8)  # original + 3 active lanes + 2*(mix + mp4)
-        self.assertEqual(saved["voiceover_active"], video["file"],
-                         "latest bake must be the canonical active card video")
-        self.assertEqual(saved["attachments"][0]["file"], stored)
-        # Returning to the original changes only the selected version,
-        # not the stored takes or older baked MP4s.
-        self.assertEqual(r.api("POST", "/api/video/restore",
-                               {"message": message, "video": stored})[0], 200)
-        restored = next(m for m in r.api("GET", "/api/state")[1]["messages"]
-                        if m["id"] == message)
-        self.assertEqual(restored["voiceover_active"], "")
-        self.assertEqual(len(restored["attachments"]), 8)
-        folder = pathlib.Path(r.env["MAG_ROOM_STATE"]) / "files"
-        self.assertEqual((folder / stored).read_bytes(), original_bytes)
-        self.assertFalse((folder / voice_old["file"]).exists(), "old voice lane is retired")
-        self.assertEqual((folder / voice["file"]).read_bytes(), voice_new_bytes)
-        for a in saved["attachments"]:
-            self.assertEqual(r.api("GET", "/api/file/" + a["file"])[0], 200)
-        self.assertEqual(r.api("DELETE", "/api/message/" + message)[0], 200)
-        for a in saved["attachments"]:
-            self.assertFalse((folder / a["file"]).exists())
-
-    def test_melody_file_upload_dual_cue_and_non_destructive_mix(self):
-        """File audio can begin later in the film AND later inside the song."""
-        if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
-            self.skipTest("ffmpeg/ffprobe not installed")
-        import array
-        import math
-        import sys
-
-        r = self.room
-        film = r.tmp / "cue-film.mp4"
-        # Original has a soundtrack: preserve it as MP4 alternate; include it
-        # in mix mode, but exclude it from replace-mode timing analysis.
-        subprocess.run(["ffmpeg", "-nostdin", "-hide_banner", "-v", "error", "-y",
-                        "-f", "lavfi", "-i", "color=c=blue:s=64x64:r=10",
-                        "-f", "lavfi", "-i", "sine=frequency=160:sample_rate=44100",
-                        "-t", "1.8", "-c:v", "mpeg4", "-c:a", "aac", "-shortest", str(film)],
-                       check=True, timeout=25)
-        original_bytes = film.read_bytes()
-        code, original = r.api("POST", "/api/upload?name=cue-film.mp4", raw=original_bytes)
-        self.assertEqual(code, 201)
-        vid = original["file"]
-        message = r.say("Film mit Musik", attachments=[vid], to=["absent"])["id"]
-
-        song = r.tmp / "melodie.wav"
-        # 220 Hz in the first 0.8 s, 1000 Hz afterwards: cropping FROM 0.9 s
-        # must expose only the latter frequency in the baked timeline.
-        subprocess.run(["ffmpeg", "-nostdin", "-hide_banner", "-v", "error", "-y",
-                        "-f", "lavfi", "-i", "sine=frequency=220:duration=0.8",
-                        "-f", "lavfi", "-i", "sine=frequency=1000:duration=2.0",
-                        "-filter_complex", "[0:a][1:a]concat=n=2:v=0:a=1[a]",
-                        "-map", "[a]", "-c:a", "pcm_s16le", str(song)],
-                       check=True, timeout=25)
-        self.assertGreater(float(subprocess.check_output(["ffprobe", "-v", "error",
-            "-show_entries", "format=duration", "-of", "default=nw=1:nk=1",
-            str(song)]).decode()), 1.8, "music is longer than video")
-        path = ("/api/video/voiceover?message=" + message +
-                "&video=" + vid + "&lane=melody&name=melodie.wav")
-        code, wav = r.api("POST", path, raw=song.read_bytes(),
-                          headers={"Content-Type": "audio/wav"})
-        self.assertEqual(code, 201)
-        self.assertEqual((wav["voiceover_lane"], wav["voiceover_at"],
-                          wav["voiceover_from"]), ("melody", 0, 0))
-        self.assertEqual(r.api("POST", path.replace("melodie.wav", "fake.txt"),
-                                raw=song.read_bytes(),
-                                headers={"Content-Type": "application/octet-stream"})[0], 415)
-
-        # The extension fallback supports browser File objects whose MIME is
-        # empty; a new file supersedes ONLY the melody lane, not the video.
-        mp3 = r.tmp / "melodie.mp3"
-        subprocess.run(["ffmpeg", "-nostdin", "-hide_banner", "-v", "error", "-y",
-                        "-i", str(song), "-c:a", "libmp3lame", "-q:a", "4", str(mp3)],
-                       check=True, timeout=25)
-        code, music = r.api("POST", path.replace("melodie.wav", "melodie.mp3"),
-                            raw=mp3.read_bytes(),
-                            headers={"Content-Type": "application/octet-stream"})
-        self.assertEqual(code, 201)
-        self.assertEqual((music["kind"], music["mime"]), ("audio", "audio/mpeg"))
-        self.assertEqual(r.api("GET", "/api/file/" + wav["file"])[0], 404)
-        self.assertEqual(r.api("POST", "/api/video/voiceover/cue", {
-            "message": message, "video": vid, "file": wav["file"],
-            "at": 0.45, "from": 0.9})[0], 404)
-        self.assertEqual(r.api("POST", "/api/video/voiceover/cue", {
-            "message": message, "video": vid, "file": music["file"],
-            "at": -1, "from": 0})[0], 400)
-        self.assertEqual(r.api("POST", "/api/video/voiceover/cue", {
-            "message": message, "video": vid, "file": music["file"],
-            "at": 30, "from": 0})[0], 400)
-        code, offsets = r.api("POST", "/api/video/voiceover/cue", {
-            "message": message, "video": vid, "file": music["file"],
-            "at": 0.45, "from": 0.9})
-        self.assertEqual((code, offsets), (200, {"at": 0.45, "from": 0.9}))
-        r.stop()
-        r.start()
-        updated = next(m for m in r.messages() if m["id"] == message)
-        cue = next(a for a in updated["attachments"] if a.get("voiceover_lane") == "melody")
-        self.assertEqual((cue["voiceover_at"], cue["voiceover_from"]), (0.45, 0.9))
-
-        code, audio_only = r.api("POST", "/api/video/bake", {
-            "message": message, "video": vid, "lanes": {"melody": music["file"]},
-            "mode": "replace"})
-        self.assertEqual(code, 201, audio_only)
-        output = pathlib.Path(r.env["MAG_ROOM_STATE"]) / "files" / audio_only["video"]["file"]
-        audio = subprocess.check_output(["ffmpeg", "-nostdin", "-hide_banner",
-            "-v", "error", "-i", str(output), "-map", "0:a:0", "-ac", "1",
-            "-ar", "8000", "-f", "s16le", "-"], timeout=25)
-        samples = array.array("h")
-        samples.frombytes(audio)
-        if sys.byteorder != "little":
-            samples.byteswap()
-
-        # Missing PTS on adelay's silent prefix once caused the muxer to
-        # discard that prefix and shorten the mixed stream by the cue offset.
-        self.assertGreaterEqual(len(samples), int(8000 * 1.7),
-                                "mixed audio must cover the entire video timeline")
-        def segment(start, end):
-            return samples[int(8000 * start):int(8000 * end)]
-
-        def rms(seq):
-            return math.sqrt(sum(v * v for v in seq) / max(1, len(seq)))
-
-        self.assertLess(rms(segment(0.10, 0.30)), 65,
-                        "melody must be silent before its VIDEO cue")
-        later = segment(0.70, 0.95)
-        self.assertGreater(rms(later), 120, "melody begins at the video cue")
-        crossings = sum(later[i - 1] < 0 <= later[i]
-                        for i in range(1, len(later)))
-        # This window is 0.25 seconds: 1000 Hz yields about 250
-        # positive zero crossings (220 Hz only about 55).
-        self.assertGreater(crossings, 170,
-                           "source FROM 0.9 s plays the 1000 Hz half, not the earlier 220 Hz")
-        self.assertLess(crossings, 320,
-                        "melody must not run at a wildly different playback rate")
-        tracks = subprocess.check_output(["ffprobe", "-v", "error", "-select_streams", "a",
-            "-show_entries", "stream=codec_type", "-of", "csv=p=0", str(output)],
-            timeout=10).decode().splitlines()
-        self.assertEqual(tracks, ["audio", "audio"], "original audio is kept as alternate track")
-
-        # All three lanes and original soundtrack still combine as before.
-        def mic_track(freq):
-            p = r.tmp / ("cue-mic%d.m4a" % freq)
-            subprocess.run(["ffmpeg", "-nostdin", "-hide_banner", "-v", "error", "-y",
-                            "-f", "lavfi", "-i", "sine=frequency=%d:duration=0.8" % freq,
-                            "-c:a", "aac", str(p)], check=True, timeout=25)
-            return p.read_bytes()
-
-        tracks = {"melody": music["file"]}
-        for lane, freq in (("voice", 300), ("effects", 1300)):
-            code, a = r.api("POST", "/api/video/voiceover?message=" + message +
-                            "&video=" + vid + "&lane=" + lane, raw=mic_track(freq),
-                            headers={"Content-Type": "audio/mp4"})
-            self.assertEqual(code, 201)
-            tracks[lane] = a["file"]
-        code, baked = r.api("POST", "/api/video/bake", {
-            "message": message, "video": vid, "lanes": tracks, "mode": "mix"})
-        self.assertEqual(code, 201, baked)
-        self.assertEqual(baked["video"]["voiceover_lanes"], tracks)
-        stored = pathlib.Path(r.env["MAG_ROOM_STATE"]) / "files"
-        self.assertEqual((stored / vid).read_bytes(), original_bytes)
-        self.assertEqual((stored / music["file"]).read_bytes(), mp3.read_bytes())
-        self.assertTrue((stored / baked["mix"]["file"]).exists())
-        self.assertTrue((stored / baked["video"]["file"]).exists())
-        self.assertEqual(r.api("DELETE", "/api/message/" + message)[0], 200)
-        self.assertFalse((stored / vid).exists())
-        self.assertFalse((stored / music["file"]).exists())
-
     def test_tool_work_continues_only_with_marker_success_and_progress(self):
         r = self.room
         calls = iter([{"content": "Schritt eins.", "tool_calls": [{"name": "remember", "arguments": {"fact": "eins"}}]},
@@ -2185,56 +1917,11 @@ class RoomContract(unittest.TestCase):
     def test_a_photo_is_ordered_as_it_is_without_being_looked_at(self):
         r = self.room
         # Two people side by side, ordered like any photo: one job of the photo as it is, nothing split unasked.
-        r.idol.pieces = 2
         photo = r.api("POST", "/api/upload?name=wir.png", raw=PNG)[1]
         one = r.api("POST", "/api/message", {"text": "", "attachments": [photo["file"]], "mode": "3d", "quality": "fast"})[1]["model3d"]
         r.wait(lambda: [m for m in r.messages() if m["id"] == one][0]["state"] == "done", "one model")
         made = [m for m in r.messages() if m["id"] == one][0]["model3d"]
-        self.assertEqual((len(r.idol.jobs), r.idol.selected, made["source"], "scene" in made), (1, [], "wir.png", False))
-
-    def test_the_whole_room_of_a_photo_becomes_one_scene_of_its_objects(self):
-        r = self.room
-        place = [dict(x=-0.4, z=1.5, tall=0.8, lift=0.0), dict(x=0.6, z=2.5, tall=0.4, lift=0.9), dict(x=0.0, z=2.0, tall=1.0, lift=0.0)]
-        walls = dict(left=-1.5, right=1.8, back=3.2, height=2.5, floor=[0.5, 0.4, 0.3], wall=[0.8, 0.8, 0.8])
-
-        def order(index, group="0123456789abcdef"):
-            photo = r.api("POST", "/api/upload?name=objekt-%d.png" % index, raw=PNG)[1]
-            scene = dict(group=group, index=index, count=3, room=walls, **place[index])
-            return r.api("POST", "/api/message", {"text": "", "attachments": [photo["file"]], "mode": "3d", "quality": "fast", "scene": scene})[1]["model3d"]
-
-        scenes = lambda: [m for m in r.messages() if (m.get("model3d") or {}).get("kind") == "scene"]
-        # The page asked where every object stands (the worker's scene mode), then orders each by itself.
-        photo = r.api("POST", "/api/upload?name=bad.png", raw=PNG)[1]
-        self.assertEqual((r.api("POST", "/api/3d/select", {"file": photo["file"], "scene": True})[0], r.idol.selected[-1]), (200, "scene=1"))
-        r.idol.hold = True
-        first, second, third = order(0), order(1), order(2)
-        message = lambda i: [m for m in r.messages() if m["id"] == i][0]
-        self.assertEqual(message(second)["model3d"]["scene"]["lift"], 0.9)
-        # The first is finished: no scene yet, the others are still under way.
-        r.wait(lambda: message(first)["model3d"]["state"] == "running", "first running")
-        r.idol.hold = {message(i)["model3d"].get("job") for i in (second, third)}   # the others are still under way
-        r.wait(lambda: message(first)["state"] == "done", "first done")
-        time.sleep(1.0)
-        self.assertEqual((scenes(), r.scene.specs), ([], []))
-        r.idol.hold = False
-        r.wait(lambda: message(third)["state"] == "done" and scenes(), "the room is put together", 40)
-        # All are through: the room is one scene, each object where it stood, as tall as it was, turned as the photo saw it.
-        spec = r.scene.specs[-1]
-        self.assertEqual((len(r.scene.specs), spec["title"], spec["room"]["back"], spec["light"]), (1, "Raum aus dem Foto", 3.2, "studio"))
-        self.assertEqual([(a["name"], a["at"], a["tall"], a["lift"], a["seen_from"]) for a in spec["actors"]],
-                         [("Objekt 1", [1.5, 0.4], 0.8, 0, [0.6, 0.3, 0.74]), ("Objekt 2", [2.5, -0.6], 0.4, 0.9, [0.6, 0.3, 0.74]), ("Objekt 3", [2, 0], 1, 0, [0.6, 0.3, 0.74])])
-        scene = scenes()[0]["model3d"]
-        self.assertEqual((scene["group"], scene["state"], scene["spec"]["room"]["height"], [a["name"] for a in scene["spec"]["actors"]]),
-                         ("0123456789abcdef", "ready", 2.5, ["Objekt 1", "Objekt 2", "Objekt 3"]))
-        # Once: a restart of the room does not build it again, and what is no scene part builds none.
-        r.stop()
-        r.start()
-        time.sleep(1.0)
-        self.assertEqual((len(scenes()), len(r.scene.specs)), (1, 1))
-        photo = r.api("POST", "/api/upload?name=allein.png", raw=PNG)[1]
-        self.assertEqual(r.api("POST", "/api/message", {"text": "", "attachments": [photo["file"]], "mode": "3d", "quality": "fast", "scene": {"group": "x"}})[0], 201)
-        r.wait(lambda: all(m["state"] != "streaming" for m in r.messages()), "plain job done")
-        self.assertEqual(len(r.scene.specs), 1)
+        self.assertEqual((len(r.idol.jobs), r.idol.selected, made["source"]), (1, [], "wir.png"))
 
     def test_a_picture_from_words_becomes_an_ordinary_image_of_the_chat(self):
         r = self.room
@@ -2425,196 +2112,6 @@ class RoomContract(unittest.TestCase):
         self.assertEqual((code, why["error"], message(third)["state"]), (409, "Den 3D-Auftrag gibt es nicht mehr. Bitte das Foto noch einmal schicken.", "error"))
         photo = [m for m in r.messages() if m["from"] == "chris"][0]             # the message with the photo is no job
         self.assertEqual(r.api("POST", "/api/3d/%s/retry" % photo["id"]), (409, {"error": "Das ist kein 3D-Auftrag."}))
-
-    def test_bots_build_a_3d_scene_from_the_models_in_the_chat(self):
-        r = self.room
-        files = pathlib.Path(r.env["MAG_ROOM_STATE"]) / "files"
-
-        def message(message_id):
-            return [m for m in r.messages() if m["id"] == message_id][0]
-
-        def scenes():
-            return [m for m in r.messages() if m.get("model3d", {}).get("kind") == "scene"]
-        # A model in the chat: the result of a photo-to-3D job.
-        photo = r.api("POST", "/api/upload?name=wald.png", raw=PNG)[1]
-        out = r.api("POST", "/api/message", {"text": "", "attachments": [photo["file"]], "mode": "3d", "quality": "fast"})[1]
-        r.wait(lambda: message(out["model3d"])["state"] == "done", "3D job done")
-        model = message(out["model3d"])["attachments"][0]
-        cast = [{"name": "Gnom", "model": model["name"], "part": 1}, {"name": "Fuchs", "model": "3d-000000", "part": 2}]
-        walk = [{"actor": "Fuchs", "do": "walk_to", "target": "Gnom"}, {"actor": "Gnom", "do": "wave"}]
-
-        def build(**what):
-            return {"name": "scene_3d", "arguments": dict({"title": "Fuchs besucht Gnom"}, **what)}
-        script = iter([
-            {"content": "Ich sehe nach, welche Modelle es gibt.", "tool_calls": [{"name": "models_3d", "arguments": {}}]},
-            # Without saying which figure of the model is meant: the worker refuses, and says why.
-            {"content": "", "tool_calls": [build(actors=[{"name": "Fuchs", "model": model["name"]}], actions=[])]},
-            {"content": "", "tool_calls": [build(actors=cast, actions=walk, ground="snow")]},
-            # Not content with it and at it again in the same answer: one scene per request.
-            {"content": "", "tool_calls": [build(title="Zweiter Versuch", actors=cast, actions=walk)]},
-            "Der Fuchs läuft jetzt zum Gnom."])
-        r.lena.reply = lambda body: next(script)
-        r.say("lass den Fuchs zum Gnom laufen")
-        r.idle()
-        steps = [p for m in r.messages() if m["from"] == "lena" for p in m["parts"] if p["k"] == "step"]
-        self.assertEqual([(s["tool"], s["state"]) for s in steps], [("models_3d", "ok"), ("scene_3d", "error"), ("scene_3d", "ok"), ("scene_3d", "error")])
-        self.assertIn("Zu dieser Bitte steht schon eine Szene im Chat", steps.pop()["output"])
-        self.assertEqual(len(r.scene.specs), 2)   # the worker was not asked again
-        self.assertEqual(steps[2]["title"], "Baut die 3D-Szene Fuchs besucht Gnom")
-        # The bot is told what there is: the model, where it comes from, and what each of its figures is.
-        self.assertIn("1. %s (aus dem Foto wald.png) zeigt 2 Figuren" % model["name"], steps[0]["output"])
-        self.assertIn("part 2: Vierbeiner, länglich und niedrig (länger als hoch), 0.18 hoch, 0.50 lang, steht im Bild rechts", steps[0]["output"])
-        self.assertIn("Die Szene wurde nicht gebaut: Das Modell %s zeigt 2 Figuren." % model["name"], steps[1]["output"])
-        self.assertEqual(r.scene.asked, [model["file"]])
-        # The worker gets the room's file for the name the bot used (with or without its ending), and no order for a film.
-        spec = r.scene.specs[-1]
-        self.assertEqual([(a["name"], a["file"], a["model"], a["part"]) for a in spec["actors"]],
-                         [("Gnom", model["file"], model["name"], 1), ("Fuchs", model["file"], model["name"], 2)])
-        self.assertEqual((spec["ground"], spec["actions"], spec["film"]), ("snow", walk, False))
-        told = r.lena.chats()[-2]["messages"][-1]
-        self.assertEqual(told["role"], "tool")
-        self.assertIn("steht jetzt im Chat (4.5 Sekunden; Darsteller: Gnom (Zweibeiner: 2 Beine, Rumpf, Kopf); Fuchs (Vierbeiner: 4 Beine, Kopf und Schwanz))", told["content"])
-        self.assertIn("Einen Film (MP4) davon lässt er bei Bedarf selbst an der Szene rendern.", told["content"])
-        # The scene is a finished message of its own and plays at once. It keeps how it was made and what was asked for.
-        self.assertEqual(len(scenes()), 1)       # the refused call left nothing in the chat
-        scene = scenes()[0]
-        m3 = scene["model3d"]
-        self.assertEqual((scene["from"], scene["state"], m3["state"], m3["by"], m3["cast"], m3["kinds"], m3["title"]),
-                         ("idol", "done", "ready", "lena", ["Gnom", "Fuchs"], ["Zweibeiner", "Vierbeiner"], "Fuchs besucht Gnom"))
-        recipe = {"title": "Fuchs besucht Gnom", "actors": [{"name": "Gnom", "model": model["name"], "part": 1}, {"name": "Fuchs", "model": model["name"], "part": 2}],
-                  "actions": walk, "ground": "snow"}
-        self.assertEqual((m3["spec"], m3["prompt"]), (recipe, "lass den Fuchs zum Gnom laufen"))
-        self.assertEqual([a["name"] for a in scene["attachments"]], ["szene-000000.glb"])
-        self.assertEqual(r.api("GET", "/api/file/" + scene["attachments"][0]["file"])[1], b"glTF-scene")
-        self.assertGreater(scene["id"], [m for m in r.messages() if m["from"] == "lena"][0]["id"])   # below the answer that made it
-        # No film is rendered that nobody asked for. Chris asks for it at the scene.
-        time.sleep(0.5)
-        self.assertEqual((r.scene.films, r.scene.jobs[m3["job"]]["state"], r.scene.fetched), ([], "built", ["scene.glb"]))
-        r.scene.hold = True
-        self.assertEqual(r.api("POST", "/api/3d/%s/film" % scene["id"])[0], 200)
-        self.assertEqual(r.api("POST", "/api/3d/%s/film" % scene["id"]), (409, {"error": "Der Film wird schon gerendert."}))
-        r.wait(lambda: message(scene["id"])["model3d"].get("steps") == 109, "film rendering")
-        self.assertEqual((message(scene["id"])["state"], message(scene["id"])["model3d"]["phase"], message(scene["id"])["model3d"]["stage"]), ("streaming", 2, "Film rendern"))
-        # The film is rendered by the worker: a restart of the room (every deploy is one) does not end it.
-        r.stop()
-        r.start()
-        time.sleep(0.6)
-        self.assertEqual((message(scene["id"])["state"], message(scene["id"])["model3d"].get("error")), ("streaming", None))
-        r.scene.hold = False
-        r.wait(lambda: message(scene["id"])["state"] == "done", "film done after the restart")
-        done = message(scene["id"])
-        self.assertEqual([(a["name"], a["kind"]) for a in done["attachments"]], [("szene-000000.glb", "model"), ("szene-000000.mp4", "video")])
-        self.assertEqual((done["model3d"]["state"], done["model3d"]["film"], done["model3d"]["took"]), ("done", done["attachments"][1]["file"], 90))
-        self.assertEqual(r.api("GET", "/api/file/" + done["attachments"][1]["file"])[1], b"film")
-        self.assertEqual((r.api("POST", "/api/3d/%s/film" % scene["id"]), r.scene.films), ((409, {"error": "Den Film gibt es schon."}), [m3["job"]]))
-        # The file for Blender is fetched when Chris wants it, once.
-        code, got = r.api("POST", "/api/3d/%s/blend" % scene["id"])
-        self.assertEqual((code, got["file"]["name"], r.api("GET", "/api/file/" + got["file"]["file"])[1]), (200, "szene-000000.blend", b"BLENDER"))
-        self.assertEqual(r.api("POST", "/api/3d/%s/blend" % scene["id"])[1], got)
-        done = message(scene["id"])
-        self.assertEqual(([a["name"] for a in done["attachments"]], r.scene.fetched.count("scene.blend")), (["szene-000000.glb", "szene-000000.mp4", "szene-000000.blend"], 1))
-        self.assertEqual(r.api("POST", "/api/3d/%s/film" % out["model3d"])[0], 404)     # a 3D model is not a scene
-        # The bot has the tools of the stage in every turn.
-        r.lena.reply = None
-        before = len(r.lena.chats())
-        r.say("was gibt es Neues?")
-        r.idle()
-        asked = r.lena.chats()[before]
-        self.assertLessEqual({"models_3d", "scene_3d"}, {t["function"]["name"] for t in asked["tools"]})
-        # A new movement is written right at the scene. The bot reads how the scene was made, so the new one has the same figures.
-        leap = [{"actor": "Fuchs", "do": "jump"}]
-        script = iter([{"content": "", "tool_calls": [build(title="Fuchs springt", actors=cast, actions=leap, ground="snow")]}, "Jetzt springt er."])
-        r.lena.reply = lambda body: next(script)
-        before = len(r.lena.chats())
-        code, sent = r.api("POST", "/api/message", {"text": "Der Fuchs springt über den Gnom", "about": scene["id"]})
-        self.assertEqual((code, sent["message"]["about"]), (201, scene["id"]))
-        self.assertNotIn("mentions", sent["message"])
-        r.idle()
-        asked = text_of(r.lena.chats()[before]["messages"][-1]["content"])
-        note = ('[Sprecher Chris] Der Fuchs springt über den Gnom\n[Chris schreibt das zur 3D-Szene "Fuchs besucht Gnom": Er möchte eine neue Fassung mit denselben Figuren. '
-                "So wurde sie mit scene_3d gebaut: " + json.dumps(recipe, ensure_ascii=False, separators=(",", ":")) +
-                " Baue die neue mit dem Werkzeug scene_3d (nicht als JSON im Text): dieselben actors, die actions nach seinem Wunsch.]")
-        self.assertIn(note, asked)
-        again = scenes()[-1]
-        self.assertEqual((again["model3d"]["title"], again["model3d"]["prompt"], again["model3d"]["spec"]["actions"], again["state"]),
-                         ("Fuchs springt", "Der Fuchs springt über den Gnom", leap, "done"))
-        self.assertEqual(r.scene.films, [m3["job"]])                                     # and no film of it either
-        # A scene from before its recipe was kept with the message: the worker still knows it.
-        r.stop()
-        path = pathlib.Path(r.env["MAG_ROOM_STATE"]) / "messages" / (again["id"] + ".json")
-        old = json.loads(path.read_text())
-        del old["model3d"]["spec"]
-        path.write_text(json.dumps(old))
-        r.start()
-        script = iter(["Mache ich."])
-        before = len(r.lena.chats())
-        r.api("POST", "/api/message", {"text": "und jetzt rückwärts", "about": again["id"]})
-        r.idle()
-        self.assertEqual(message(again["id"])["model3d"]["spec"]["actions"], leap)
-        asked = text_of(r.lena.chats()[before]["messages"][-1]["content"])
-        self.assertIn('"actions":[{"actor":"Fuchs","do":"jump"}]', asked)
-        # The bots read a scene without a film as what it is.
-        self.assertIn('3D-Szene: "Fuchs springt" (4.5 Sekunden; Darsteller: Gnom, Fuchs), gebaut von Gemma. Chris kann sie im Chat drehen und abspielen. '
-                      "Einen Film davon gibt es, wenn Chris ihn an der Szene rendern lässt. Dateien: szene-", asked)
-        # At a 3D model the same line asks for its animation; a message about anything else is an ordinary message.
-        script = iter(["Gern.", "Hm."])
-        before = len(r.lena.chats())
-        r.api("POST", "/api/message", {"text": "lass ihn tanzen", "about": out["model3d"]})
-        r.idle()
-        self.assertIn("[Sprecher Chris] lass ihn tanzen\n[Chris schreibt das zum 3D-Modell %s: Er möchte es animiert sehen. Sieh mit models_3d nach, welche Figuren es zeigt, "
-                      "und baue die Szene mit scene_3d.]" % model["name"], text_of(r.lena.chats()[before]["messages"][-1]["content"]))
-        self.assertNotIn("about", r.api("POST", "/api/message", {"text": "danke", "about": sent["message"]["id"]})[1]["message"])
-        r.idle()
-        # A scene is not a model: the next scene is made of the model again, not of the first scene.
-        script = iter([{"content": "", "tool_calls": [{"name": "models_3d", "arguments": {}}]},
-                       {"content": "", "tool_calls": [build(actors=[{"name": "Fuchs", "model": "", "part": 2}], actions=[{"actor": "Fuchs", "do": "jump"}])]},
-                       "Noch eine."])
-        r.lena.reply = lambda body: next(script)
-        r.say("noch eine Szene, nur mit dem Fuchs")
-        r.idle()
-        steps = [p for m in r.messages() if m["from"] == "lena" for p in m["parts"] if p["k"] == "step"][-2:]
-        self.assertNotIn("szene-", steps[0]["output"])
-        self.assertEqual(r.scene.specs[-1]["actors"][0]["file"], model["file"])   # no name: the newest model
-        # Its film is cancelled: the scene stays in its message. Photo to 3D is not asked about any of this.
-        second = scenes()[-1]
-        r.scene.hold = True
-        self.assertEqual(r.api("POST", "/api/3d/%s/film" % second["id"])[0], 200)
-        r.wait(lambda: message(second["id"])["model3d"].get("steps") == 109, "second film rendering")
-        self.assertEqual(r.api("POST", "/api/3d/%s/cancel" % second["id"])[0], 200)
-        r.wait(lambda: message(second["id"])["state"] == "stopped", "film cancelled")
-        self.assertEqual((message(second["id"])["model3d"]["state"], len(message(second["id"])["attachments"])), ("cancelled", 1))
-        self.assertEqual((r.scene.cancelled, r.idol.cancelled), ([second["model3d"]["job"]], []))
-        # A film that did not come about can be rendered after all.
-        r.scene.hold = False
-        self.assertEqual(r.api("POST", "/api/3d/%s/film" % second["id"])[0], 200)
-        r.wait(lambda: message(second["id"])["state"] == "done", "film rendered after all")
-        self.assertEqual(([a["kind"] for a in message(second["id"])["attachments"]], message(second["id"])["model3d"].get("error")), (["model", "video"], None))
-        # Chris writes again while the bot is still at work: that is a new
-        # request, and it may be answered with another scene. What the bot
-        # wrote before it had read him is still the old request.
-        def meanwhile(body):
-            r.api("POST", "/api/message", {"text": "mach sie bitte länger"})
-            return {"content": "", "tool_calls": [build(title="Zu früh", actors=cast, actions=walk)]}
-        script = iter([{"content": "", "tool_calls": [build(title="Erste", actors=cast, actions=walk)]}, meanwhile,
-                       {"content": "", "tool_calls": [build(title="Länger", actors=cast, actions=walk + walk)]}, "Jetzt ist sie länger."])
-        r.lena.reply = lambda body: (lambda reply: reply(body) if callable(reply) else reply)(next(script))
-        r.say("noch eine Szene mit beiden")
-        r.idle()
-        steps = [p for m in r.messages() if m["from"] == "lena" for p in m["parts"] if p["k"] == "step"][-3:]
-        self.assertEqual([(s["title"], s["state"]) for s in steps],
-                         [("Baut die 3D-Szene Erste", "ok"), ("Baut die 3D-Szene Zu früh", "error"), ("Baut die 3D-Szene Länger", "ok")])
-        self.assertEqual([m["model3d"]["title"] for m in scenes()][-2:], ["Erste", "Länger"])
-        # His second message was answered in that turn: it does not get a turn of its own on top.
-        self.assertEqual(([m for m in r.messages() if m["from"] == "lena"][-1]["text"], next(script, None)), ("Jetzt ist sie länger.", None))
-        # Deleting a scene removes its files and the worker's folder.
-        stored = [files / a["file"] for a in done["attachments"]]
-        self.assertTrue(len(stored) == 3 and all(p.exists() for p in stored))
-        self.assertEqual(r.api("DELETE", "/api/message/" + scene["id"])[0], 200)
-        self.assertFalse(any(p.exists() for p in stored))
-        r.wait(lambda: r.scene.deleted == [done["model3d"]["job"]], "scene folder removed")
-        self.assertEqual(r.idol.deleted, [])
-        r.api("POST", "/api/room/clear", {})
-        r.wait(lambda: r.scene.purges == 1, "scene purge")
 
     def test_plugins_are_remote_tools_the_owner_binds_and_approves(self):
         r = self.room
@@ -3208,26 +2705,6 @@ class RoomContract(unittest.TestCase):
         daemon.kill()
         daemon.wait()
         self.assertEqual(use(("s23_tap", {"x": 1, "y": 2})), [("S23: tippt auf 1, 2", "error", "Fehler: Die S23-Steuerung ist nicht erreichbar. Chris startet sie selbst.")])
-
-    def test_an_object_named_in_a_photo_is_found_by_the_bot_that_sees(self):
-        r = Room(MAG_ROOM_VISION="lena")
-        self.addCleanup(r.close)
-        r.lena.reply = lambda body: "250, 500" if "Wo ist \"Waschbecken\"?" in text_of(body["messages"][-1]["content"]) else "nein"
-        photo = r.api("POST", "/api/upload?name=bad.png", raw=PNG)[1]
-        before = len(r.lena.chats())
-        code, found = r.api("POST", "/api/3d/select", {"file": photo["file"], "name": "Waschbecken"})
-        self.assertEqual((code, len(found["masks"]), r.idol.selected), (200, 1, ["x=0.250000&y=0.500000"]))
-        # Gemma was asked with the image itself in front of the question, off her log: nothing of it stays.
-        asked = r.lena.chats()[before:]
-        self.assertEqual(len(asked), 1)
-        parts = asked[0]["messages"][-1]["content"]
-        self.assertEqual([part["type"] for part in parts], ["image_url", "text"])
-        r.idle()
-        self.assertNotIn("Waschbecken", json.dumps(r.lena.chats()[-1]["messages"][:-1]))
-        self.assertEqual([m["from"] for m in r.messages()], [])
-        # What is not in the photo is not guessed, and the worker is not asked.
-        self.assertEqual(r.api("POST", "/api/3d/select", {"file": photo["file"], "name": "Elefant"}), (409, {"error": "»Elefant« ist im Foto nicht zu finden. Tippe es an."}))
-        self.assertEqual(len(r.idol.selected), 1)
 
     def test_the_bot_reads_the_whole_chat_images_files_and_3d_jobs(self):
         r = Room(MAG_ROOM_VISION="lena")
@@ -5006,6 +4483,13 @@ class RoomContract(unittest.TestCase):
         r.idle(60)
         return r.lena.chats()[before:]
 
+    @staticmethod
+    def _fixed_head(r):
+        """A dense tokenizer (one per character) for which the system prompt and
+        the tool list always count the same: a tool more or less in the room
+        does not move the budgets of these tests."""
+        r.lena.tokens = lambda text: 33000 + len(text) - len(text.partition("<|user|>")[0])
+
     def _assert_whole_pairs(self, messages):
         """Every tool call has its result and every result its call."""
         called, answered = set(), set()
@@ -5066,7 +4550,7 @@ class RoomContract(unittest.TestCase):
         tool pairs stay, and what still does not fit is a clear error."""
         r = Room(connect_events=False, MAG_ROOM_CTX_TOKENS="52000")
         self.addCleanup(r.close)
-        r.lena.chars_per_token = 1  # a dense tokenizer: the prompt is large in tokens
+        self._fixed_head(r)
         r.lena.reply = lambda body: "Notiert."
         for i in range(3):
             r.say("Alte Notiz %d: " % i + ("Vorgeschichte%d " % i) * 220)
@@ -5116,7 +4600,7 @@ class RoomContract(unittest.TestCase):
         done in the same turn."""
         r = Room(connect_events=False, MAG_ROOM_CTX_TOKENS="200000")
         self.addCleanup(r.close)
-        r.lena.chars_per_token = 1
+        self._fixed_head(r)
         r.lena.n_ctx = 64000
         r.lena.reply = lambda body: "Notiert."
         for i in range(3):

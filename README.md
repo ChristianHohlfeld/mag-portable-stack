@@ -4,8 +4,7 @@ MAG is a private chat room on one home server. One owner (Chris, on phone
 and desktop) talks with one local language model, Nemotron 3.5 Lightning, shown in the room as one bot.
 It runs on the CPU with llama.cpp. The bot has its own KVM virtual machine with
 a shell, a real Chrome and a small web site. An AMD MI50 turns photos into
-3D models, words into pictures and pictures (or words) into videos. The bots build
-animated Blender scenes from those models. Dictation runs on the server,
+3D models, words into pictures and pictures (or words) into videos. Dictation runs on the server,
 reading aloud runs on the device. Models, speech and media generation run
 on this host; only web search and plugins Chris connects reach outside.
 The bots ask before they send, buy, delete or publish (or work on their own
@@ -45,7 +44,6 @@ Read next:
 | VM live link | `mag-browser` in each VM, `mag-browser-webrtc` on the host: browser picture and terminal over UDP/WebRTC | `mag-room/native/browser.cpp`, `mag-room/webrtc` |
 | Bot sites | `<name>.bot.stardenburg.de` (tailnet only), uploaded through `mag-bots-publish` | `ops/bots` |
 | MI50 queue | `mag-idol`: photo to 3D (TripoSG, Idol), pictures (FLUX.2 klein 4B), videos with sound (HyperFlow H3 Flash, on all three MI50); one job at a time, 72 W a card | `ops/idol`, `ops/imagegen`, `ops/video/h3` |
-| Scenes | `mag-scene`: pinned Blender on the CPU, rigging, recorded and worked-out motion, films | `ops/scene` |
 | forma | `mag-forma`: forma (B-rep CAD) built from its pinned source, its MCP server over HTTP on 127.0.0.1:8797 for the room's plugins | `ops/forma` |
 | Dictation | `mag-stt`: transcribe.cpp with German Parakeet TDT, CPU only | `mag-room/native/mag_stt.cpp`, `ops/stt` |
 | Reading aloud | Supertonic 3 in the browser alone (onnxruntime-web, WebGPU or WASM), fetched by the browser from Hugging Face and jsDelivr | `mag-room/web/app/speak.js`, `mag-room/web/app/tts-worker.js` |
@@ -63,7 +61,7 @@ Read next:
 | `mag-room/native` | the room and the native helpers (`magroom`, `mag-modeld`, `mag-audit-gateway`, `magbot`, `mag-browser`, `mag-stt`) |
 | `mag-room/web` | the page: plain JavaScript, vendored libraries, no build step |
 | `mag-room/webrtc` | `mag-browser-webrtc` (Go) |
-| `mag-room/tests` | room tests with a fake model, fake guest, fake Idol, fake scene worker and fake MCP server |
+| `mag-room/tests` | room tests with a fake model, fake guest, fake Idol and fake MCP server |
 | `ops/deploy.sh`, `ops/rollback.sh`, `ops/build-targets.sh`, `ops/prune-releases.sh` | releases |
 | `ops/mag-120.service`, `ops/mag-browser-webrtc.service`, `ops/mag-stack-check.*`, `ops/mag-agents-network.service`, `ops/mag-git-gateway.*`, `ops/mag-agent-drift.*` | units of the release |
 | `ops/models` | `models.json`, model units, launcher, downloader, runtime build |
@@ -72,7 +70,6 @@ Read next:
 | `ops/magbot-*`, `ops/firewall.sh`, `ops/mag-agents.nft`, `ops/agent-drift.sh` | VM wrappers and isolation |
 | `ops/bots` | bot sites: publisher, nginx vhost, wildcard certificate |
 | `ops/idol`, `ops/imagegen`, `ops/video` | MI50 worker and weight fetchers |
-| `ops/scene` | scene worker, Blender scripts, motions, face landmarker |
 | `ops/forma` | forma: pinned source build, MCP bridge for the room's plugins |
 | `ops/stt` | speech to text |
 | `ops/private-access`, `ops/nginx`, `ops/tailscale`, `ops/trust` | ingress, TLS, Tailscale, trust roots |
@@ -139,12 +136,9 @@ recorded here, read the upstream model card before relying on it.
 | transcribe.cpp | dictation runtime | pinned in `ops/stt/transcribe.lock`; licence not recorded here |
 | Supertonic 3 (Supertone) | reading aloud, fetched by the browser | weights OpenRAIL-M (`mag-room/web/app/tts-worker.js`) |
 | onnxruntime-web 1.30.0 | reading aloud runtime, fetched by the browser | MIT |
-| MediaPipe face landmarker | faces in scenes | Apache-2.0 (`ops/scene/face/bootstrap.sh`) |
-| CMU Graphics Lab Motion Capture Database (BVH by Bruce Hahne) | `ops/scene/motions.npz` | free for research and commercial use, credit required (`ops/scene/MOTIONS.md`) |
-| Blender 4.5.16 | scenes | pinned in `ops/scene/blender.lock`; licence not recorded here |
 | forma 0.4.5 (wrong-nebula/forma) | B-rep CAD for the bots (plugin) | GPL-3.0-or-later; built from source pinned in `ops/forma/forma.lock`, run as a separate program, never linked into a MAG binary; source archive and licence kept beside the build |
 | NVIDIA Nemotron 3.5 Lightning 30B-A3B (bartowski GGUF) | the one model | OpenMDW-1.1; URLs in `ops/models/models.json` |
-| SAM 2.1 hiera small, Depth Anything V2 metric indoor small | object selection, room depth | not recorded here; revisions pinned in `ops/idol/install.sh` |
+| SAM 2.1 hiera small | object selection | not recorded here; revision pinned in `ops/idol/install.sh` |
 | Idol | splat sampling on the MI50 | not recorded here; installed outside this repository |
 | xterm.js 5.5.0, fit addon 0.10.0 | VM terminal | MIT (`mag-room/web/static/xterm-LICENSE.txt`) |
 | marked 12.0.2 | Markdown | MIT (file header) |

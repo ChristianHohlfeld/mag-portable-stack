@@ -115,9 +115,6 @@ def footprints(scales, turns, least):
     return np.einsum("nij,nj,nkj->nik", turn, 1.0 / (widths * widths), turn).astype(np.float32)
 
 
-SEEN = {}   # "from": the direction from the model to the photo's camera, once it was found
-
-
 def the_photo(job):
     """What the model was made from, for its colours: the square of the photo
     the model was shown (as fine as the photo was taken, when the sampling
@@ -226,13 +223,10 @@ def bake_texture(verts, faces, xyz, alpha, shapes, colors, spacing, size, neighb
     if front is not None:
         # The shape's own picture, laid on it the way TripoSG saw it: no camera to look for.
         camera = front["camera"]
-        SEEN["from"] = camera.forward * -1.0
         print(f"Photo: laid onto the shape as it was made from it; {front['fine'].shape[0]} px across", flush=True)
     elif source is not None:
         strong = alpha > 0.3
         camera = photo_of.fit(xyz[strong], colors[strong], source["prepared"], distance=source["distance"])
-        if camera is not None:
-            SEEN["from"] = camera.forward * -1.0
         print("Photo: " + ("its camera was not found again; colours from the splat alone" if camera is None else
                            f"camera found again (outline {camera.cover:.2f}, colours apart {camera.colour:.3f}); {source['fine'].shape[0]} px across"), flush=True)
     where = np.zeros((len(all_pixels), 3), np.float32) if camera is not None else None
@@ -793,8 +787,7 @@ def reconstruct(input_path: Path, output_dir: Path, quality="normal"):
 
 
 def export(shown, geometry, vmapping, uv_faces, uvs, texture, output_dir, settings, idol_frame):
-    """mesh.glb (the shown mesh with its texture, y up, standing on y = 0),
-    mesh.json (from where the photo looked, in the GLB's axes) and mesh.stl
+    """mesh.glb (the shown mesh with its texture, y up, standing on y = 0) and mesh.stl
     (the finer mesh, z up, 120 mm tall). `idol_frame`: the meshes are in
     Idol's frame (y down), else in TripoSG's (y up)."""
     print("MAG-STEP export", flush=True)
@@ -809,12 +802,6 @@ def export(shown, geometry, vmapping, uv_faces, uvs, texture, output_dir, settin
     mesh.apply_transform(turn)
     mesh.apply_translation([0.0, -float(mesh.bounds[0, 1]), 0.0])
     mesh.export(output_dir / "mesh.glb", file_type="glb")
-    # From where the photo looked at the model, in the axes of the GLB (y up): a
-    # scene made of several models of one photo turns each the way it stood.
-    if "from" in SEEN:
-        import json
-        towards = turn[:3, :3] @ np.asarray(SEEN["from"], np.float64)
-        (output_dir / "mesh.json").write_text(json.dumps({"seen_from": [round(float(v), 4) for v in towards]}))
 
     # Print STL, without colors: +90° X rotates Y-up to Z-up, then scale to mm.
     stl = geometry.copy()
@@ -871,7 +858,7 @@ def reconstruct_shape(output_dir: Path, quality="normal"):
         shown.vertices, shown.faces, None, None, None, None, 1.0, settings["texture"], settings["neighbors"],
         float(os.environ.get("MAG_IDOL_UNWRAP_S", settings["unwrap"])), None,
         {"camera": own, "fine": picture[0], "outline": picture[1], "views": views})
-    # As large as Idol's models are (about one unit at its largest), so it stands among them in a scene.
+    # As large as Idol's models are (about one unit at its largest), so all models are alike in size.
     grow = 1.0 / max(float(np.max(geometry.extents)), 1e-9)
     shown = trimesh.Trimesh(np.asarray(shown.vertices) * grow, shown.faces, process=False)
     geometry = trimesh.Trimesh(np.asarray(geometry.vertices) * grow, geometry.faces, process=False)

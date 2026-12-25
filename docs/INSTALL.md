@@ -3,7 +3,7 @@
 One entry point brings a blank Ubuntu 24.04 server to a running MAG:
 packages, users, kernel settings, Tailscale, TLS and nginx, the audit layer,
 the golden VM image, Gitea, the model runtime and the model,
-speech, voices, Blender, the Idol worker with its weights, the room, the
+speech, the Idol worker with its weights, the room, the
 bot with its VM, and the backups. Fresh means without the data of a lost
 host; to bring a host back *with* its data use
 `ops/backup/system-restore.sh` (see [OPERATIONS.md](OPERATIONS.md)).
@@ -34,8 +34,8 @@ the `deploy` phase, in the background) and the Idol weights.
 
 `sudo ./install.sh --probe` installs on a throwaway server everything that
 runs without a tailnet, a domain, KVM or a GPU: packages, users, the build,
-the audit layer, Gitea, the model runtime, speech, voices,
-Blender and the release with all its services. It leaves out Tailscale, TLS,
+the audit layer, Gitea, the model runtime, speech
+and the release with all its services. It leaves out Tailscale, TLS,
 the golden image, the bot VMs, Idol, Funnel and backups, downloads no model
 (`/etc/mag-stack/no-model-download`), puts a placeholder owner into
 `access.json` and lets the services use every CPU. The room answers on
@@ -118,7 +118,7 @@ records of `MAG_DOMAIN` and `*.MAG_BOTS_ZONE` pointed at the new address.
 | `tls` | nginx's base configuration, ACME renewal units, the room's certificate, the bots' wildcard |
 | `gitea` | `ops/gitea/install.sh` |
 | `runtime` | `ops/models/build-runtime.sh` (pinned llama.cpp, CPU only) |
-| `media` | speech recognizer, Blender and its face landmarker (`ops/stt`, `ops/scene`) |
+| `media` | speech recognizer (`ops/stt`) |
 | `idol` | `ops/idol/env/setup.sh`: the ROCm venv from `requirements.lock`, idol-sdk at its commit with the MI50 patch, TripoSG, all weights including pictures and the paint stage (only with an MI50; H3 videos are the owner's own download) |
 | `deploy` | `ops/deploy.sh`: the release, nginx, the model supervisor (models download now), all services, timers, boot |
 | `bots` | Waits for the room to provision one dedicated golden-image VM per bot |

@@ -41,7 +41,7 @@ int main() {
   CHECK(any_split("<think></think>Die neue Szene ist bereit!", {"Die neue Szene ist bereit!", ""}));
   CHECK(any_split("<think>Erst rechnen: 2+2.</think>Vier.", {"Vier.", "Erst rechnen: 2+2."}));
   CHECK(any_split("Fertig.<|im_end|>", {"Fertig.", ""}));
-  CHECK(any_split("Ich baue das.<tool_call>\n<function=scene_3d>\n<parameter=title>\nX\n</parameter>\n</function>\n</tool_call>", {"Ich baue das.", ""}));
+  CHECK(any_split("Ich baue das.<tool_call>\n<function=image_generate>\n<parameter=title>\nX\n</parameter>\n</function>\n</tool_call>", {"Ich baue das.", ""}));
   // A turn the model made up for Chris is not its answer.
   CHECK(any_split("Gern.<|im_end|>\n<|im_start|>user\nUnd jetzt?<|im_end|>\n<|im_start|>assistant\nWeiter.", {"Gern.\n\nWeiter.", ""}));
   // Ordinary text keeps its angle brackets, and code is never markup.
@@ -118,9 +118,9 @@ int main() {
   // An outline as the server hands it on (Lena, 2026-11-11): the first
   // line without its indent, the rest indented, groups without headings, and
   // an entry with nothing behind its bullet.
-  const std::string outline = "*   Current Status: Lena is back.\n    *   Context: 3D scenes.\n    *   Goal: answer.\n\n"
+  const std::string outline = "*   Current Status: Lena is back.\n    *   Context: 3D models.\n    *   Goal: answer.\n\n"
                               "    *   The model is simple.\n    *   \n\n\n    *   Be concise.\n";
-  CHECK(tidy_thoughts(outline) == "*   Current Status: Lena is back.\n*   Context: 3D scenes.\n*   Goal: answer.\n\n*   The model is simple.\n\n*   Be concise.");
+  CHECK(tidy_thoughts(outline) == "*   Current Status: Lena is back.\n*   Context: 3D models.\n*   Goal: answer.\n\n*   The model is simple.\n\n*   Be concise.");
   CHECK(tidy_thoughts("*   \n*   \n-\n1.\n  2)\n•\n") == "");
   CHECK(tidy_thoughts("\n\n  \n") == "");
   CHECK(tidy_thoughts("Plan:\n- Respond \"ok\".\n") == "Plan:\n- Respond \"ok\".");

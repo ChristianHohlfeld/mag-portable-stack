@@ -382,8 +382,7 @@ inline bool python_tool_call(std::string raw, const Val &offered, llm::ToolCall 
   // Explicit allowlist. Never promote writes, shell, browser interaction,
   // consent, payment, login, sharing or plugin calls from ordinary text.
   static const std::set<std::string> safe = {
-      "image_generate", "video_generate", "photo_to_3d", "scene_3d",
-      "models_3d", "web_search", "goal_requirements", "goal_plan",
+      "image_generate", "video_generate", "photo_to_3d", "web_search", "goal_requirements", "goal_plan",
       "goal_step", "goal_finish", "goal_blocked", "browser_look", "browser_read"};
   if (!safe.count(name)) return false;
 

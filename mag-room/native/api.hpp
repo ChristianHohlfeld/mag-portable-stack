@@ -4,7 +4,6 @@
 #include "auth.hpp"
 #include "engine.hpp"
 #include "idol.hpp"
-#include "voiceover.hpp"
 #include "push.hpp"
 #include "vault.hpp"
 
@@ -15,13 +14,10 @@ namespace mag {
 
 class Api {
 public:
-  Api(Room &room, Engine &engine, vm::Guests &guests, Idol &idol, Scenes &scenes, Plugins &plugins, auth::Gate &gate, Push &push, Assist &assist,
+  Api(Room &room, Engine &engine, vm::Guests &guests, Idol &idol, Plugins &plugins, auth::Gate &gate, Push &push, Assist &assist,
       Vault &vault)
-      : room_(room), engine_(engine), guests_(guests), idol_(idol), scenes_(scenes), plugins_(plugins), gate_(gate), push_(push), assist_(assist),
+      : room_(room), engine_(engine), guests_(guests), idol_(idol), plugins_(plugins), gate_(gate), push_(push), assist_(assist),
         vault_(vault) {
-    // A photo's whole room: when the last of its models is through, they become one scene.
-    idol_.on_scene_part = [this](const std::string &group) { assemble(group); };
-    std::thread([this] { idol_.settle_scenes(); }).detach();
     // The version is the cache key of every asset: it must change with each
     // release. A release carries its commit; outside a release (tests,
     // development) the environment or the start time stands in.
@@ -108,7 +104,6 @@ public:
         if (!who.owner()) return http::send_error(fd, 403, "Nur für den Besitzer");
         return http::send_json(fd, 200, room_.self_orientation(r.param("message")), {{"Cache-Control", "private, no-store"}});
       }
-      if (p == "/api/media") return media_messages(fd, r);
       if (p == "/api/events") return events(fd);
       if (starts_with(p, "/api/file/") && ends_with(p, "/thumb")) return file_thumb(fd, url_decode(p.substr(10, p.size() - 10 - 6)));
       if (starts_with(p, "/api/file/") && ends_with(p, "/excerpt")) return file_excerpt(fd, url_decode(p.substr(10, p.size() - 10 - 8)));
@@ -185,34 +180,10 @@ public:
     if (r.method == "POST" && p == "/api/message") return post_message(fd, r, who);
     if (r.method == "POST" && p == "/api/stop") return post_stop(fd, r);
     if (r.method == "POST" && p == "/api/upload") return upload(fd, r);
-    if (r.method == "POST" && p == "/api/video/voiceover") {
-      if (!who.owner()) return http::send_error(fd, 403, "Nur für den Besitzer");
-      return voiceover_upload(fd, r);
-    }
-    if (r.method == "DELETE" && p == "/api/video/voiceover") {
-      if (!who.owner()) return http::send_error(fd, 403, "Nur für den Besitzer");
-      return voiceover_remove(fd, r);
-    }
-    if (r.method == "POST" && p == "/api/video/restore") {
-      if (!who.owner()) return http::send_error(fd, 403, "Nur für den Besitzer");
-      return voiceover_restore(fd, r);
-    }
-    if (r.method == "POST" && p == "/api/video/voiceover/cue") {
-      if (!who.owner()) return http::send_error(fd, 403, "Nur für den Besitzer");
-      return voiceover_cue(fd, r);
-    }
-    if (r.method == "POST" && p == "/api/video/bake") {
-      if (!who.owner()) return http::send_error(fd, 403, "Nur für den Besitzer");
-      return voiceover_bake(fd, r);
-    }
     if ((r.method == "POST" || r.method == "DELETE") && p == "/api/stt/live") return stt_live(fd, r);
     if (r.method == "POST" && starts_with(p, "/api/3d/") && ends_with(p, "/cancel")) {
-      // A 3D job or the film of a scene: each is cancelled where it runs.
       Val m;
-      if (room_.get(p.substr(8, p.size() - 8 - 7), m)) {
-        idol_.cancel(m);
-        scenes_.cancel(m);
-      }
+      if (room_.get(p.substr(8, p.size() - 8 - 7), m)) idol_.cancel(m);
       return http::send_ok(fd);
     }
     if (r.method == "POST" && p == "/api/video/retry") {
@@ -322,13 +293,10 @@ public:
       return http::send_json(fd, 200, out);
     }
     if (r.method == "POST" && p == "/api/3d/select") {
-      // Which object of a photo is meant: the one at a place, the one with a name, or every one by itself.
+      // Which object of a photo is meant: the one at a place, or every one by itself.
       const Val in = jparse(r.body);
       Val found;
-      double x = in.find("x") ? jnum(in, "x") : -1, y = jnum(in, "y");
-      // Named instead of tapped: a bot that sees says where it is.
-      std::string why = jstr(in, "name").empty() ? "" : engine_.locate(jstr(in, "file"), jstr(in, "name"), x, y);
-      if (why.empty()) why = idol_.select(jstr(in, "file"), x, y, found, jbool(in, "scene", false));
+      const std::string why = idol_.select(jstr(in, "file"), in.find("x") ? jnum(in, "x") : -1, jnum(in, "y"), found);
       return why.empty() ? http::send_json(fd, 200, found) : http::send_error(fd, 409, why);
     }
     if (r.method == "POST" && starts_with(p, "/api/3d/") && ends_with(p, "/move")) {
@@ -344,21 +312,6 @@ public:
       if (!room_.get(p.substr(8, p.size() - 8 - 6), m)) return http::send_error(fd, 404, "Nachricht nicht gefunden");
       const std::string why = idol_.retry(m, jbool(jparse(r.body), "remesh", false));
       return why.empty() ? http::send_ok(fd) : http::send_error(fd, 409, why);
-    }
-    if (r.method == "POST" && starts_with(p, "/api/3d/") && (ends_with(p, "/film") || ends_with(p, "/blend"))) {
-      // Of a scene, when the owner asks: its film is rendered, its file for Blender fetched.
-      const size_t cut = p.rfind('/');
-      Val m;
-      if (!room_.get(p.substr(8, cut - 8), m) || !Scenes::is_scene(m)) return http::send_error(fd, 404, "Szene nicht gefunden");
-      if (p.substr(cut) == "/film") {
-        const std::string why = scenes_.film(m, jstr(jparse(r.body), "voice"));
-        return why.empty() ? http::send_ok(fd) : http::send_error(fd, 409, why);
-      }
-      const Val file = scenes_.blend(m);
-      if (!file.isObj()) return http::send_error(fd, 502, "Die Datei für Blender ließ sich nicht holen");
-      Val out = Val::object();
-      out["file"] = file;
-      return http::send_json(fd, 200, out);
     }
     if (r.method == "POST" && p == "/api/browser-live/offer") return live_offer(fd, r);
     if (r.method == "POST" && starts_with(p, "/api/browser/")) return browser_action(fd, r);
@@ -498,15 +451,12 @@ private:
   Engine &engine_;
   vm::Guests &guests_;
   Idol &idol_;
-  Scenes &scenes_;
   Plugins &plugins_;
   auth::Gate &gate_;
   Push &push_;
   Assist &assist_;
   Vault &vault_;
   std::string version_, web_;
-  // Serializes bake reads against removal of superseded lane files.
-  std::mutex voiceover_render_mu_;
   // Serializes check/start/record of a retried H3 segment.
   std::mutex video_retry_mu_;
 
@@ -649,42 +599,6 @@ private:
     http::send_json(fd, 200, v);
   }
 
-  // Dedicated newest-media snapshot: the ordinary 150-message chat window
-  // can be all text while older or currently processing media exists.
-  // Subsequent updates still arrive through the same SSE message stream.
-  void media_messages(int fd, const http::Request &r) {
-    size_t limit = (size_t)atoi(r.param("limit").c_str());
-    if (limit < 1 || limit > 500) limit = 200;
-    const std::string before = r.param("before");
-    const auto all = room_.all();
-    Val page = Val::array();
-    bool more = false;
-    for (auto it = all.rbegin(); it != all.rend(); ++it) {
-      const Val &m = *it;
-      const std::string id = jstr(m, "id");
-      if (!before.empty() && id >= before) continue;
-      bool media = m.find("model3d") != nullptr;
-      if (!media) {
-        if (const Val *atts = m.find("attachments"); atts && atts->isArr())
-          for (const Val &a : atts->asArr())
-            if (jstr(a, "voiceover_kind").empty() &&
-                (jstr(a, "kind") == "video" || jstr(a, "kind") == "audio" ||
-                 (jstr(a, "kind") == "image" && jstr(m, "role") != "user"))) {
-              media = true; break;
-            }
-      }
-      if (!media) continue;
-      if (page.asArr().size() >= limit) { more = true; break; }
-      page.push(m);
-    }
-    // Keep the same chronological order as /api/messages.
-    std::reverse(page.arr->begin(), page.arr->end());
-    Val out = Val::object();
-    out["messages"] = page;
-    out["more"] = more;
-    http::send_json(fd, 200, out);
-  }
-
   void events(int fd) {
     auto sub = room_.bus.subscribe();
     const std::string head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\n"
@@ -743,13 +657,6 @@ private:
       // A video: from the picture that comes with it, or from words alone.
       m["silent"] = true;
       m["order_video"] = true;
-    } else if (const std::string about = jstr(in, "about"); is_id(about)) {
-      // Written at a scene or a 3D model in the chat: the message says what it is about.
-      Val ref;
-      if (room_.get(about, ref) && !Scenes::about(ref).empty()) {
-        scenes_.recipe(ref);
-        m["about"] = about;
-      }
     }
     std::string problem;
     const int status = room_.accept(m, in, problem);
@@ -811,7 +718,7 @@ private:
       std::string error;
       if (!image) error = "Für Foto zu 3D wird ein Bild gebraucht.";
       // The photo is ordered as it is (Chris: no splitting unasked); what he chose in "Objekt wählen" is a photo of its own.
-      else out["model3d"] = idol_.start(*image, jstr(in, "quality", "normal"), error, Idol::scene_part(in));
+      else out["model3d"] = idol_.start(*image, jstr(in, "quality", "normal"), error);
       if (!error.empty()) {
         Val note = Val::object();
         note["from"] = "idol";
@@ -845,7 +752,6 @@ private:
     Val removed;
     if (!room_.remove(id, &removed)) return http::send_error(fd, 404, "Nachricht nicht gefunden");
     idol_.forget(removed);
-    scenes_.forget(removed);
     engine_.forget(id);
     http::send_ok(fd);
   }
@@ -854,108 +760,12 @@ private:
     std::vector<Val> removed;
     Val report = engine_.clear(&removed);
     idol_.purge();
-    scenes_.purge();
     Val v = Val::object();
     v["ok"] = true;
     v["removed"] = (double)removed.size();
     v["bots"] = report;
     http::send_json(fd, 200, v);
   }
-
-  // A photo's whole room ("Ganze Szene"): every object of the photo was
-  // ordered as a model of its own, each with where it stood. When none of
-  // them is under way any more, those that were made are put together as
-  // one scene: each as tall as it was, where it stood, turned the way the
-  // photo saw it, with the floor and the walls around them. Each stays a
-  // figure of its own in that scene. Once per group; a restart in between
-  // changes nothing.
-  void assemble(const std::string &group) {
-    if (group.empty()) return;
-    std::lock_guard<std::mutex> lk(assemble_mu_);
-    Val actors = Val::array(), walls;
-    std::string video; // the photo was the first frame of this video: its figures do what it shows
-    int unnamed = 0;
-    for (auto &m : room_.all()) {
-      const Val *m3 = m.find("model3d");
-      if (!m3) continue;
-      if (jstr(*m3, "kind") == "scene" && jstr(*m3, "group") == group) return; // it stands already
-      const Val *part = m3->find("scene");
-      if (!part || jstr(*part, "group") != group) continue;
-      const std::string state = jstr(*m3, "state");
-      if (jstr(m, "state") == "streaming" || state == "queued" || state == "running") return; // not all through yet
-      if (state != "done" || actors.asArr().size() >= 8) continue;
-      std::string glb;
-      if (const Val *atts = m.find("attachments"); atts && atts->isArr())
-        for (auto &a : atts->asArr())
-          if (glb.empty() && ends_with(lower(jstr(a, "name")), ".glb")) glb = jstr(a, "name");
-      if (glb.empty()) continue;
-      Val actor = Val::object(), at = Val::array();
-      std::string name = thing_named(jstr(*m3, "image"));
-      if (name.empty()) unnamed++;
-      if (name.empty()) name = "Objekt " + std::to_string((int)jnum(*part, "index") + 1);
-      for (int n = 2; std::any_of(actors.asArr().begin(), actors.asArr().end(), [&](const Val &a) { return jstr(a, "name") == name; }); n++)
-        name = (n == 2 ? name : name.substr(0, name.rfind(' '))) + " " + std::to_string(n);
-      actor["name"] = name;
-      actor["model"] = glb;
-      at.push(jnum(*part, "z"));   // away from the camera
-      at.push(-jnum(*part, "x"));  // the camera's right is the scene's -y
-      actor["at"] = at;
-      actor["tall"] = jnum(*part, "tall");
-      actor["lift"] = jnum(*part, "lift");
-      if (const Val *seen = m3->find("seen_from")) actor["seen_from"] = *seen;
-      actors.push(actor);
-      if (const Val *r = part->find("room")) walls = *r;
-      if (video.empty()) video = jstr(*part, "video");
-    }
-    if (actors.asArr().empty()) return;
-    // Its figures are called what they are: a cut-out nobody has described
-    // yet is looked at first (a bot that sees, when it is free); after eight
-    // minutes the room stands anyway, with "Objekt N" for what is unnamed.
-    // Without a bot that sees, nobody would name them: it stands at once.
-    if (unnamed > 0 && engine_.anyone_sees()) {
-      auto [at, fresh] = naming_.try_emplace(group, now_s() + 480);
-      if (now_s() < at->second) {
-        engine_.look_at_new_pictures(); // four pictures a pass; asked again on each call
-        if (fresh) {
-          std::thread([this, group] {
-            for (int i = 0; i < 25; i++) {
-              std::this_thread::sleep_for(std::chrono::seconds(20));
-              { std::lock_guard<std::mutex> again(assemble_mu_); if (!naming_.count(group)) return; }
-              assemble(group);
-            }
-          }).detach();
-        }
-        return;
-      }
-    }
-    naming_.erase(group);
-    Val spec = Val::object();
-    spec["title"] = video.empty() ? "Raum aus dem Foto" : "Szene aus dem Video";
-    spec["actors"] = actors;
-    spec["light"] = "studio";
-    spec["seconds"] = 4;
-    spec["group"] = group;
-    if (walls.isObj()) spec["room"] = walls;
-    if (!video.empty()) spec["video"] = video;
-    bool ok = false;
-    const std::string said = scenes_.start(spec, "idol", ok);
-    if (ok) return;
-    logf("api: the room of a photo was not put together: " + clip(said, 400));
-    Val note = Val::object(), m3 = Val::object();
-    note["from"] = "idol";
-    note["role"] = "service";
-    note["state"] = "error";
-    note["silent"] = true;
-    note["text"] = "";
-    m3["kind"] = "scene";
-    m3["group"] = group; // so it is not tried again and again
-    m3["state"] = "error";
-    m3["error"] = clip(said, 300, "…");
-    m3["stage"] = "Fehler";
-    note["model3d"] = m3;
-    room_.add(note);
-  }
-  std::mutex assemble_mu_;
 
   // Types a saved card into the checkout in a bot's browser. Fields the page
   // itself has are found by their names; a card form in a frame of the
@@ -1020,325 +830,6 @@ private:
     return "";
   }
 
-  std::map<std::string, int64_t> naming_; // group -> until when its figures' names are waited for
-
-  // What a cut-out object is, as the bot that saw it began its description
-  // ("Roter Stuhl: …"); "" while nobody has looked at it yet.
-  std::string thing_named(const std::string &file) {
-    if (file.empty()) return "";
-    for (auto &m : room_.all())
-      if (const Val *atts = m.find("attachments"); atts && atts->isArr())
-        for (auto &a : atts->asArr()) {
-          if (jstr(a, "file") != file) continue;
-          const std::string said = jstr(a, "description");
-          const size_t colon = said.find(':');
-          if (colon == std::string::npos || colon > 40) continue;
-          std::string head = trim(said.substr(0, colon));
-          for (auto &c : head) if (c == '"' || c == '*' || c == '.' || c == '\'') c = ' ';
-          head = trim(head);
-          if (head.empty() || std::count(head.begin(), head.end(), ' ') > 3) continue;
-          return head;
-        }
-    return "";
-  }
-
-  // ---- voiceovers ---------------------------------------------------------
-  // New takes are *attachments* of their source message: SSE, backups, room
-  // deletion and the Files gallery use the existing infrastructure. Each
-  // new lane recording supersedes that lane's earlier take only. Baking
-  // never changes the original video or any active source take.
-  void voiceover_upload(int fd, const http::Request &r) {
-    const std::string id = r.param("message"), video = r.param("video"), lane = r.param("lane");
-    if (!is_id(id)) return http::send_error(fd, 400, "Ungültige Nachricht");
-    if (!voiceover::lane(lane)) return http::send_error(fd, 400, "Spur muss voice, melody oder effects sein");
-    Val m;
-    if (!room_.get(id, m) || !voiceover::original(m, video))
-      return http::send_error(fd, 404, "Originalvideo in dieser Nachricht nicht gefunden");
-    const bool music = lane == "melody";
-    const size_t limit = (music ? 32u : 12u) << 20;
-    if (r.body.size() < 128 || r.body.size() > limit)
-      return http::send_error(fd, 413, music ? "Melodie muss zwischen 128 Byte und 32 MB liegen"
-                                              : "Audioaufnahme muss zwischen 128 Byte und 12 MB liegen");
-    const std::string mime = lower(r.header("content-type"));
-    const std::string name = safe_name(r.param("name"));
-    const std::string suffix = name.find_last_of('.') == std::string::npos ? ""
-                                 : lower(name.substr(name.find_last_of('.') + 1));
-    // The native recorder keeps its existing formats and limits. For melody
-    // files accept common music formats and octet-stream only when the
-    // original extension is one we explicitly support. ffprobe validates
-    // the *actual bytes* below, never trusting a client MIME declaration.
-    std::string ext = starts_with(mime, "audio/webm") ? "weba"
-                    : starts_with(mime, "audio/mp4") ? "m4a"
-                    : starts_with(mime, "audio/ogg") ? "ogg" : "";
-    if (music) {
-      if (starts_with(mime, "audio/mpeg") || starts_with(mime, "audio/mp3")) ext = "mp3";
-      else if (starts_with(mime, "audio/wav") || starts_with(mime, "audio/wave") ||
-               starts_with(mime, "audio/x-wav") || starts_with(mime, "audio/x-pn-wav") ||
-               starts_with(mime, "audio/vnd.wave")) ext = "wav";
-      else if (starts_with(mime, "audio/flac") || starts_with(mime, "audio/x-flac")) ext = "flac";
-      else if ((mime.empty() || starts_with(mime, "application/octet-stream")) &&
-               (suffix == "mp3" || suffix == "wav" || suffix == "m4a" ||
-                suffix == "ogg" || suffix == "weba" || suffix == "flac")) ext = suffix;
-    }
-    if (ext.empty()) return http::send_error(fd, 415, "Audioformat nicht unterstützt");
-    // Keep the verified format as the stored extension even if a client
-    // supplies a mismatching filename or a truncated 80-char basename.
-    const std::string display = music && suffix == ext ? name
-        : "nachvertonung-" + lane + "-" + std::to_string(now_ms()) + "." + ext;
-    Val a = room_.store_file(display, r.body, "chris");
-    if (!a.isObj()) return http::send_error(fd, 500, "Audio konnte nicht gespeichert werden");
-    const std::string path = room_.file_path(jstr(a, "file"));
-    const double duration = voiceover::seconds(path);
-    if (!voiceover::audio_ok(path) || !duration) {
-      unlink(path.c_str());
-      return http::send_error(fd, 422, "Keine lesbare Audioaufnahme oder länger als zehn Minuten");
-    }
-    a["voiceover_kind"] = "take";
-    a["voiceover_for"] = video;
-    a["voiceover_lane"] = lane;
-    if (music) {
-      a["voiceover_at"] = 0.0;
-      a["voiceover_from"] = 0.0;
-    }
-    a["duration"] = duration;
-    a["created"] = (double)now_s();
-    // Only one current take per (original video, lane). Replace atomically in
-    // the room snapshot so SSE, backups and the file gallery agree immediately.
-    // A concurrent bake may still be reading an earlier take. Never unlink
-    // that file until ffmpeg finishes; room startup GC removes any leftovers.
-    std::unique_lock<std::mutex> deletion_guard(voiceover_render_mu_, std::try_to_lock);
-    if (!deletion_guard.owns_lock()) {
-      unlink(path.c_str());
-      return http::send_error(fd, 409, "Video wird gerade gemischt");
-    }
-    std::vector<std::string> superseded;
-    if (!room_.update(id, [&](Val &message) {
-      Val next = Val::array();
-      if (const Val *old = message.find("attachments"); old && old->isArr()) {
-        for (const Val &item : old->asArr()) {
-          const bool same_lane = jstr(item, "voiceover_kind") == "take" &&
-              jstr(item, "voiceover_for") == video &&
-              jstr(item, "voiceover_lane", "voice") == lane;
-          if (same_lane) {
-            const std::string old_file = jstr(item, "file");
-            if (!old_file.empty()) superseded.push_back(old_file);
-          } else next.push(item);
-        }
-      }
-      next.push(a);
-      message["attachments"] = next;
-    })) {
-      unlink(path.c_str());
-      return http::send_error(fd, 404, "Nachricht wurde entfernt");
-    }
-    if (deletion_guard.owns_lock())
-      for (const std::string &old_file : superseded) {
-        const std::string prior = room_.file_path(old_file);
-        if (!prior.empty() && old_file != jstr(a, "file")) unlink(prior.c_str());
-      }
-    http::send_json(fd, 201, a);
-  }
-
-  // Remove precisely the current melody, under the same serialization lock
-  // used by cue edits and ffmpeg. Never remove other audio takes or the video.
-  void voiceover_remove(int fd, const http::Request &r) {
-    const Val arg = jparse(r.body);
-    const std::string id = jstr(arg, "message"), video = jstr(arg, "video"),
-                      file = jstr(arg, "file");
-    if (!is_id(id)) return http::send_error(fd, 400, "Ungültige Nachricht");
-    std::unique_lock<std::mutex> guard(voiceover_render_mu_, std::try_to_lock);
-    if (!guard.owns_lock()) return http::send_error(fd, 409, "Video wird gerade gemischt");
-    Val m;
-    if (!room_.get(id, m) || !voiceover::original(m, video) ||
-        !voiceover::take(m, video, file, "melody"))
-      return http::send_error(fd, 404, "Melodie wurde bereits entfernt");
-    bool found = false;
-    if (!room_.update(id, [&](Val &message) {
-      Val next = Val::array();
-      if (const Val *atts = message.find("attachments"); atts && atts->isArr())
-        for (const Val &a : atts->asArr()) {
-          if (jstr(a, "file") == file && jstr(a, "voiceover_kind") == "take" &&
-              jstr(a, "voiceover_lane") == "melody" && jstr(a, "voiceover_for") == video)
-            found = true;
-          else next.push(a);
-        }
-      message["attachments"] = next;
-    }) || !found) return http::send_error(fd, 409, "Melodie wurde inzwischen ersetzt");
-    const std::string prior = room_.file_path(file);
-    if (!prior.empty()) unlink(prior.c_str());
-    http::send_ok(fd);
-  }
-
-  // Return to the immutable source after baking; a new bake never destroys
-  // that file, so restore works after room restarts and on other devices.
-  void voiceover_restore(int fd, const http::Request &r) {
-    const Val arg = jparse(r.body);
-    const std::string id = jstr(arg, "message"), video = jstr(arg, "video");
-    if (!is_id(id)) return http::send_error(fd, 400, "Ungültige Nachricht");
-    std::unique_lock<std::mutex> guard(voiceover_render_mu_, std::try_to_lock);
-    if (!guard.owns_lock()) return http::send_error(fd, 409, "Video wird gerade gemischt");
-    Val m;
-    if (!room_.get(id, m) || !voiceover::original(m, video))
-      return http::send_error(fd, 404, "Originalvideo fehlt");
-    if (!room_.update(id, [&](Val &message) {
-      message["voiceover_active"] = "";
-    })) return http::send_error(fd, 404, "Nachricht wurde entfernt");
-    http::send_ok(fd);
-  }
-
-  // Adjust the current melody without uploading it again. The two offsets
-  // live on the melody attachment, so SSE/restart and the bake always agree.
-  void voiceover_cue(int fd, const http::Request &r) {
-    const Val arg = jparse(r.body);
-    const std::string id = jstr(arg, "message"), video = jstr(arg, "video"),
-                      file = jstr(arg, "file");
-    const Val *at_arg = arg.find("at"), *from_arg = arg.find("from"), *end_arg = arg.find("end");
-    if (!is_id(id) || !at_arg || !from_arg || (end_arg && end_arg->type != Val::NUM) ||
-        at_arg->type != Val::NUM || from_arg->type != Val::NUM)
-      return http::send_error(fd, 400, "Melodie-Positionen müssen Zahlen in Sekunden sein");
-    const double at = jnum(arg, "at"), from = jnum(arg, "from"),
-                 end = end_arg ? jnum(arg, "end") : 0;
-    if (!std::isfinite(at) || !std::isfinite(from) || !std::isfinite(end) || at < 0 || from < 0)
-      return http::send_error(fd, 400, "Ungültige Melodie-Position");
-    // Lock against ffmpeg snapshotting the old offsets; retakes revalidate
-    // the exact stored attachment ID inside room_.update below.
-    std::unique_lock<std::mutex> guard(voiceover_render_mu_, std::try_to_lock);
-    if (!guard.owns_lock()) return http::send_error(fd, 409, "Video wird gerade gemischt");
-    Val m;
-    if (!room_.get(id, m) || !voiceover::original(m, video) ||
-        !voiceover::take(m, video, file, "melody"))
-      return http::send_error(fd, 404, "Aktuelle Melodie-Spur nicht gefunden");
-    const std::string video_path = room_.file_path(video), song_path = room_.file_path(file);
-    const double video_length = voiceover::seconds(video_path), song_length = voiceover::seconds(song_path);
-    if (!video_length || !song_length || at >= video_length || from >= song_length ||
-        (end_arg && (end <= at || end > video_length)))
-      return http::send_error(fd, 400, "Position muss innerhalb von Video und Song liegen");
-    bool found = false;
-    if (!room_.update(id, [&](Val &message) {
-      if (Val *atts = message.find("attachments"); atts && atts->isArr())
-        for (Val &a : *atts->arr)
-          if (jstr(a, "file") == file && jstr(a, "voiceover_kind") == "take" &&
-              jstr(a, "voiceover_lane") == "melody" && jstr(a, "voiceover_for") == video) {
-            a["voiceover_at"] = at;
-            a["voiceover_from"] = from;
-            if (end_arg) a["voiceover_end"] = end;
-            found = true;
-          }
-    }) || !found) return http::send_error(fd, 404, "Melodie wurde inzwischen ersetzt");
-    Val result = Val::object();
-    result["at"] = at;
-    result["from"] = from;
-    // Preserve the original two-offset API contract for clients that do
-    // not edit the optional trim-out handle.
-    if (end_arg) result["end"] = end;
-    http::send_json(fd, 200, result);
-  }
-
-  void voiceover_bake(int fd, const http::Request &r) {
-    const Val arg = jparse(r.body);
-    const std::string id = jstr(arg, "message"), video = jstr(arg, "video"),
-                      mode = jstr(arg, "mode", "mix");
-    if (!is_id(id) || (mode != "mix" && mode != "replace"))
-      return http::send_error(fd, 400, "Ungültige Nachvertonung");
-    // Hold before reading attachment IDs: a new take must not remove a file
-    // between the snapshot validation and ffmpeg opening that input.
-    std::unique_lock<std::mutex> render_guard(voiceover_render_mu_, std::try_to_lock);
-    if (!render_guard.owns_lock()) return http::send_error(fd, 409, "Ein Video wird bereits vertont");
-    Val m;
-    if (!room_.get(id, m) || !voiceover::original(m, video))
-      return http::send_error(fd, 404, "Originalvideo nicht in dieser Nachricht");
-    const Val *gains = arg.find("gains");
-    const auto gain = [&](const std::string &lane, double fallback) {
-      return gains && gains->isObj() ? jnum(*gains, lane.c_str(), fallback) : fallback;
-    };
-    const auto valid_gain = [&](const std::string &lane, double fallback) {
-      const Val *v = gains && gains->isObj() ? gains->find(lane) : nullptr;
-      return (!v || v->type == Val::NUM) && std::isfinite(gain(lane, fallback)) &&
-             gain(lane, fallback) >= 0 && gain(lane, fallback) <= 1;
-    };
-    if (!valid_gain("original", 0.55) || !valid_gain("voice", 1) ||
-        !valid_gain("melody", 0.55) || !valid_gain("effects", 0.85))
-      return http::send_error(fd, 400, "Lautstärken müssen zwischen 0 und 1 liegen");
-    const Val *chosen = arg.find("lanes");
-    if (!chosen || !chosen->isObj()) return http::send_error(fd, 400, "Spuren fehlen");
-    std::vector<voiceover::LaneInput> lanes;
-    Val saved = Val::object();
-    for (const char *lane : {"voice", "melody", "effects"}) {
-      const std::string file = jstr(*chosen, lane);
-      if (file.empty()) continue;
-      if (!voiceover::take(m, video, file, lane))
-        return http::send_error(fd, 404, std::string("Die ausgewählte ") + lane + "-Tonspur gehört nicht zu diesem Video");
-      const std::string path = room_.file_path(file);
-      if (path.empty() || !exists(path)) return http::send_error(fd, 404, "Tonspur fehlt");
-      voiceover::LaneInput input;
-      input.name = lane;
-      input.path = path;
-      input.gain = gain(lane, std::string(lane) == "voice" ? 1 :
-                        std::string(lane) == "melody" ? 0.55 : 0.85);
-      if (input.name == "melody") {
-        const Val *take = voiceover::attachment(m, file);
-        input.at = jnum(*take, "voiceover_at");
-        input.from = jnum(*take, "voiceover_from");
-        input.until = jnum(*take, "voiceover_end");
-      }
-      lanes.push_back(input);
-      saved[lane] = file;
-    }
-    if (lanes.empty()) return http::send_error(fd, 400, "Mindestens eine Tonspur aufnehmen");
-    const std::string source = room_.file_path(video);
-    if (source.empty() || !exists(source)) return http::send_error(fd, 404, "Originalvideo fehlt");
-    const std::string base = room_.cfg.state_dir + "/voiceover-" + random_hex(12);
-    const std::string mp4 = base + ".mp4", m4a = base + ".m4a";
-    std::string error;
-    if (!voiceover::bake(source, lanes, mp4, mode, error, gain("original", 0.55))) {
-      unlink(mp4.c_str());
-      return http::send_error(fd, 422, error);
-    }
-    if (!voiceover::extract_mix(mp4, m4a)) {
-      unlink(mp4.c_str());
-      unlink(m4a.c_str());
-      return http::send_error(fd, 422, "Gemischte Tonspur konnte nicht erstellt werden");
-    }
-    Val mixed = room_.adopt_file(m4a, "tonmix-" + random_hex(4) + ".m4a", "chris");
-    Val baked = room_.adopt_file(mp4, "video-nachvertonung-" + random_hex(4) + ".mp4", "chris");
-    if (!mixed.isObj() || !baked.isObj()) {
-      if (mixed.isObj()) unlink(room_.file_path(jstr(mixed, "file")).c_str());
-      if (baked.isObj()) unlink(room_.file_path(jstr(baked, "file")).c_str());
-      unlink(mp4.c_str());
-      unlink(m4a.c_str());
-      return http::send_error(fd, 500, "Nachvertonung konnte nicht gespeichert werden");
-    }
-    mixed["voiceover_kind"] = "mix";
-    mixed["voiceover_for"] = video;
-    mixed["voiceover_lanes"] = saved;
-    baked["voiceover_kind"] = "baked";
-    baked["voiceover_for"] = video;
-    baked["voiceover_mix"] = jstr(mixed, "file");
-    baked["voiceover_lanes"] = saved;
-    baked["voiceover_mode"] = mode;
-    // The chosen baked video is the canonical version of this card.
-    // Keep the original attachment for an explicit one-tap restore.
-    if (!room_.update(id, [&](Val &message) {
-      // Previous baked versions remain immutable, discoverable attachments.
-      // The active pointer alone selects the canonical displayed MP4, and
-      // restore resets it to the byte-identical source.
-      Val &atts = message["attachments"];
-      if (!atts.isArr()) atts = Val::array();
-      atts.push(mixed);
-      atts.push(baked);
-      message["voiceover_active"] = jstr(baked, "file");
-      if (gains && gains->isObj()) message["voiceover_gains"] = *gains;
-    })) {
-      unlink(room_.file_path(jstr(mixed, "file")).c_str());
-      unlink(room_.file_path(jstr(baked, "file")).c_str());
-      return http::send_error(fd, 404, "Nachricht wurde entfernt");
-    }
-    Val response = Val::object();
-    response["mix"] = mixed;
-    response["video"] = baked;
-    return http::send_json(fd, 201, response);
-  }
-
   // ---- files --------------------------------------------------------------
   void upload(int fd, const http::Request &r) {
     if (r.body.empty()) return http::send_error(fd, 400, "Leere Datei");
@@ -1391,10 +882,10 @@ private:
   }
 
   // ---- previews of the chat's files --------------------------------------
-  // Each file as it really is, small: a 3D file rendered by Blender (the
-  // scene worker), a picture scaled down, a video's first frame, a sound's
-  // waveform, a PDF's first page (ffmpeg, pdftoppm). Made once per file in
-  // STATE/thumbs; 404 for a file that has no picture (its text is the excerpt).
+  // Each file as it really is, small: a picture scaled down, a video's first
+  // frame, a sound's waveform, a PDF's first page (ffmpeg, pdftoppm). Made
+  // once per file in STATE/thumbs; 404 for a file that has no picture (a 3D
+  // file; a text, whose beginning is the excerpt).
   static std::string file_ext(const std::string &stored) {
     const size_t dot = stored.find_last_of('.');
     return dot == std::string::npos ? "" : lower(stored.substr(dot + 1));
@@ -1411,7 +902,6 @@ private:
         std::error_code ec;
         fs::create_directories(dir, ec);
         const std::string ext = file_ext(stored), mime = mime_for(stored), part = out + ".part.png";
-        std::string error;
         RunOptions opt;
         opt.timeout_s = 120;
         auto tool = [&](std::vector<std::string> args) { // CPUs 28-55 like the room, at low priority
@@ -1419,10 +909,7 @@ private:
           return run(args, opt).code == 0 && exists(part);
         };
         bool made = false;
-        if (ext == "glb" || ext == "gltf" || ext == "stl" || ext == "ply" || ext == "obj" || ext == "fbx" || ext == "blend") {
-          const std::string png = scenes_.thumb(stored, error);
-          made = !png.empty() && write_atomic(part, png, 0640);
-        } else if (starts_with(mime, "image/") && ext != "svg") {
+        if (starts_with(mime, "image/") && ext != "svg") {
           made = tool({"ffmpeg", "-v", "error", "-y", "-i", src, "-vf", "scale='min(400,iw)':-2", "-frames:v", "1", part});
         } else if (starts_with(mime, "video/")) {
           made = tool({"ffmpeg", "-v", "error", "-y", "-ss", "0.5", "-i", src, "-vf", "scale='min(400,iw)':-2", "-frames:v", "1", part}) ||
@@ -1436,7 +923,7 @@ private:
         }
         if (!made) {
           fs::remove(part, ec);
-          return http::send_error(fd, 404, error.empty() ? "Keine Vorschau" : error);
+          return http::send_error(fd, 404, "Keine Vorschau");
         }
         fs::rename(part, out, ec);
         if (ec) return http::send_error(fd, 500, "Vorschau nicht gespeichert");
@@ -1471,15 +958,14 @@ private:
   }
 
   // ---- the files of the chat ---------------------------------------------
-  // Everything the chat holds as a file (uploads, pictures, models, scenes,
-  // films, videos, documents), newest first, with the message it is in. The
+  // Everything the chat holds as a file (uploads, pictures, models,
+  // videos, documents), newest first, with the message it is in. The
   // page shows them as one folder; the files stay where they are.
-  static std::string file_group(const Val &a, const Val *m3) {
+  static std::string file_group(const Val &a) {
     const std::string kind = jstr(a, "kind"), name = jstr(a, "name");
     if (kind == "image") return "Bilder";
     if (kind == "video") return "Videos";
     if (kind == "audio") return "Audio";
-    if (m3 && jstr(*m3, "kind") == "scene") return "Szenen";
     if (kind == "model") return "3D";
     return "Dokumente";
   }
@@ -1493,10 +979,10 @@ private:
       for (auto &a : atts->asArr()) {
         if (jstr(a, "file").empty()) continue;
         Val f = Val::object();
-        for (const char *k : {"file", "name", "mime", "kind", "description"})
+        for (const char *k : {"file", "name", "mime", "kind"})
           if (!jstr(a, k).empty()) f[k] = jstr(a, k);
         f["size"] = (double)jnum(a, "size");
-        f["group"] = file_group(a, m3);
+        f["group"] = file_group(a);
         f["message"] = jstr(*m, "id");
         f["from"] = jstr(*m, "from");
         f["ts"] = (double)jnum(*m, "ts");
@@ -1988,7 +1474,6 @@ private:
     Val v = Val::object();
     v["version"] = version_;
     v["idol"] = idol_.available();
-    v["scene"] = scenes_.available();
     Val backup = read_json(env("MAG_BACKUP_STATUS", "/var/lib/mag-backup/status.json"));
     if (backup.isObj()) {
       Val b = Val::object();

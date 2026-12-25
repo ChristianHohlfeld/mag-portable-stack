@@ -26,8 +26,8 @@ One run builds, takes a backup, stages `/opt/mag-stack/releases/<id>`
 (`<id>` is the UTC time, `20261112T091500Z`), switches
 `/opt/mag-stack/current`, restarts the room, its gateways and nginx, checks
 `/readyz` and the ingress, and on any failure restores the previous release
-and nginx. Then it installs the independent layers (models, STT, voices,
-scenes, Idol, bot sites, timers); a failure there is a warning, not a
+and nginx. Then it installs the independent layers (models, STT,
+Idol, bot sites, timers); a failure there is a warning, not a
 rollback. The deploy has a hard deadline of 25 minutes
 (`MAG_DEPLOY_DEADLINE_S`) and one deploy runs at a time
 (`/run/lock/mag-private-deploy.lock`).
@@ -155,8 +155,8 @@ What is in a backup: the room state, Gitea (database, repositories,
 `app.ini`), nginx, TLS and ACME configuration, `/etc/magbot`,
 `/etc/default/mag-room`, `/etc/mag-stack`, the audit configuration, the MAG
 and Gitea units, cron and the Tailscale node state. What is not: model
-files, VM disks (they have their own saves), the MI50 job folders, scene
-job folders, `/opt` installs. Archives are local, under
+files, VM disks (they have their own saves), the MI50 job folders,
+`/opt` installs. Archives are local, under
 `/var/backups/mag-full/<stamp>-<kind>/`, each a complete restic repository;
 the last three verified ones and the current release's pre-deploy archive
 are kept.
@@ -241,7 +241,6 @@ minute or a forma bridge that does not answer is named in the last line
 | `journalctl -u mag-model@lena` | llama-server load and timings |
 | `journalctl -u mag-audit-gateway`, `-u mag-audit-webproxy` | the audit layer |
 | `journalctl -u mag-idol` | MI50 jobs; a stage's own log is in its job folder |
-| `journalctl -u mag-scene` | scene builds and film renders |
 | `journalctl -u mag-stt` | dictation (numbers only, never text) |
 | `journalctl -u mag-browser-webrtc` | VM live link |
 | `journalctl -u mag-bots-publish` | bot site uploads |
@@ -306,7 +305,7 @@ secret ever reaches it, `ops/security/secrets-scan.sh` finds where and
 - Start any ad hoc heavy command with `taskset -c 28-55`.
 - The MI50 belongs to `mag-idol` alone. Its power cap stays at 72 W:
   `ops/idol/power-cap.sh` only lowers it. Nothing may raise it, and no bot
-  model and no scene uses the card. Heat is handled by the clocks
+  model uses the card. Heat is handled by the clocks
   (`ops/idol/gpu-clock.sh`): sclk levels 0-2 from 82 °C, only the lowest
   from 88 °C, `auto` again after a minute at or under 78 °C. That path
   never writes the power cap. The stage is held only from 90 °C.
@@ -322,7 +321,6 @@ secret ever reaches it, `ops/security/secrets-scan.sh` finds where and
 | `/home/chris/models` | GGUF model files | no |
 | `/var/lib/mag-idol/jobs` | MI50 jobs, one folder each | no |
 | `/home/chris/idol-mi50` | Idol, TripoSG and video environments and weights | no |
-| `/var/lib/mag-scene/jobs` | scenes and films | no |
 | `/var/lib/libvirt/images/magbot` | `base/golden.qcow2`, `bots/<id>/` overlays, `saves/<vm>/` | no (saves are the VM backup) |
 | `/var/lib/mag-bots/www` | the bots' published sites | no |
 | `/var/lib/gitea`, `/etc/gitea` | Gitea | yes |
@@ -330,7 +328,7 @@ secret ever reaches it, `ops/security/secrets-scan.sh` finds where and
 | `/opt/mag-stack/releases`, `/opt/mag-stack/current` | releases | release id only |
 | `/var/backups/mag-stack/<id>` | rollback copy per release | no |
 | `/var/backups/mag-full` | backup archives | n/a |
-| `/opt/mag-scene`, `/opt/mag-stt`, `/opt/mag-audit` | installed layers | no |
+| `/opt/mag-stt`, `/opt/mag-audit` | installed layers | no |
 | `/etc/mag-acme`, `/etc/mag-nginx`, `/etc/nginx`, `/etc/magbot`, `/etc/mag-audit` | configuration | yes |
 
 ## Never
@@ -339,7 +337,7 @@ secret ever reaches it, `ops/security/secrets-scan.sh` finds where and
 - start, stop or enable `mag-model@*.service` by hand or from a deploy; use
   `mag-modeld ctl`;
 - start a second download of a file another process has open;
-- raise the MI50 power cap, or give a bot model or a scene the card;
+- raise the MI50 power cap, or give a bot model the card;
 - run heavy work on cores 0-27;
 - make a deploy drain, wait for a model or restart a running job;
 - write a 3D job off as interrupted, or delete a job folder of a job that

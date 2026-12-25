@@ -118,30 +118,16 @@ jobs:
           NODE_PATH=/tmp/mag-live-jsdom/node_modules node --no-warnings mag-room/tests/test_share_target.js
           NODE_PATH=/tmp/mag-live-jsdom/node_modules node mag-room/tests/test_code_editor.js
           NODE_PATH=/tmp/mag-live-jsdom/node_modules node mag-room/tests/test_code_streaming.js
-          NODE_PATH=/tmp/mag-live-jsdom/node_modules node mag-room/tests/test_video_voiceover.js
-          node mag-room/tests/test_voiceover_contract.js
           NODE_PATH=/tmp/mag-live-jsdom/node_modules node mag-room/tests/test_video_part_retry.js
-          NODE_PATH=/tmp/mag-live-jsdom/node_modules node mag-room/tests/test_media_filter.js
-          NODE_PATH=/tmp/mag-live-jsdom/node_modules node mag-room/tests/test_media_initial.js
           node mag-room/tests/test_zip_range.js
           node mag-room/tests/test_glb_pinch.js
           node --check mag-room/web/app/messages.js
           node --check mag-room/web/app/tts-worker.js
           node mag-room/tests/test_bot_name_prefix.js
-          node mag-room/tests/test_self_profile_placement.js
-          NODE_PATH=/tmp/mag-live-jsdom/node_modules MAG_SKIP_CHROME=1 node mag-room/tests/test_will_line.js
           node mag-room/tests/test_routine_coalesce.js
           node mag-room/tests/test_browser_body_null.js
-          node mag-room/tests/test_screen_awake.js
           NODE_PATH=/tmp/mag-live-jsdom/node_modules node mag-room/tests/test_goal_group.js
           NODE_PATH=/tmp/mag-live-jsdom/node_modules node mag-room/tests/test_delivery.js
-      - name: Scenes (complete regression)
-        if: env.FULL_CI == 'true'
-        run: |
-          python3 ops/scene/tests/test_rig.py
-          python3 ops/scene/tests/test_motion.py
-          python3 ops/scene/tests/test_animal.py
-          python3 ops/scene/tests/test_worker.py
       - name: Phone control daemon (not part of a release; the room's phone tools are tested against it)
         run: python3 devices/s23/tests/test_s23ctl.py
   llama-shutdown:

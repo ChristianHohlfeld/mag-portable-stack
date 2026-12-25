@@ -65,8 +65,7 @@ real VMs work.
 - secrets, tokens, credentials, raw transcripts or chat content;
 - deleting a model file, or starting or stopping a model from a pull
   request, a deploy hook or a cleanup script (`mag-modeld` owns the models);
-- anything that raises the MI50 power cap or gives the card to a bot model
-  or a scene;
+- anything that raises the MI50 power cap or gives the card to a bot model;
 - Docker, or the old Python/ComfyUI/Open-WebUI/Ollama stack;
 - motion data or models whose terms forbid commercial use or passing them
   on: this repository is public.

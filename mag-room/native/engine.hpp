@@ -37,8 +37,8 @@ inline const char *kEnd = "[[MAG:ENDE]]";
 
 class Engine {
 public:
-  Engine(Room &room, vm::Guests &guests, Scenes &scenes, Plugins &plugins)
-      : room_(room), guests_(guests), scenes_(scenes), plugins_(plugins), phone_(!tools::phone_token(room.cfg).empty()) {}
+  Engine(Room &room, vm::Guests &guests, Plugins &plugins)
+      : room_(room), guests_(guests), plugins_(plugins), phone_(!tools::phone_token(room.cfg).empty()) {}
   ~Engine() { shutdown(); }
   // The root-owned Kern lease spans GPU handover, training and restore.
   // Never read its private contents or infer a run from an idle daemon.
@@ -808,7 +808,6 @@ private:
 
   Room &room_;
   vm::Guests &guests_;
-  Scenes &scenes_;
   Plugins &plugins_;
   const bool phone_; // the phone's control daemon was set up when the room started: only then the bots have its tools
   std::vector<std::unique_ptr<Bot>> bots_;
@@ -1645,28 +1644,6 @@ private:
     head += "[Sprecher " + who + "] ";
     std::string body = trim(jstr(m, "text"));
     const Val *atts = m.find("attachments");
-    if (Scenes::is_scene(m)) {
-      // A scene a bot built from 3D models: what it shows and what became of its film.
-      const Val &m3 = *m.find("model3d");
-      const std::string st = jstr(m3, "state");
-      char seconds[32];
-      snprintf(seconds, sizeof seconds, "%.1f", jnum(m3, "seconds"));
-      std::string cast, by = jstr(m3, "by");
-      if (const Val *list = m3.find("cast"); list && list->isArr())
-        for (auto &name : list->asArr()) cast += (cast.empty() ? "" : ", ") + name.asStr();
-      const Val all = room_.bots();
-      for (auto &o : all.asArr())
-        if (jstr(o, "id") == by) by = jstr(o, "name");
-      body = "\"" + jstr(m3, "title", "Szene") + "\" (" + seconds + " Sekunden; Darsteller: " + cast + ")" + (by.empty() ? "" : ", gebaut von " + by) +
-             ". Chris kann sie im Chat drehen und abspielen. ";
-      body += st == "ready" ? "Einen Film davon gibt es, wenn Chris ihn an der Szene rendern lässt."
-              : st == "done" ? "Ihr Film ist fertig." : st == "cancelled" ? "Ihr Film wurde abgebrochen." : "Ihr Film ist fehlgeschlagen: " + jstr(m3, "error", "Fehler");
-      if (atts && atts->isArr() && !atts->asArr().empty()) {
-        body += " Dateien:";
-        for (auto &a : atts->asArr()) body += " " + jstr(a, "name") + " (" + kb(a) + ")";
-      }
-      return "3D-Szene: " + clip(body, 2000, "…");
-    }
     const Val *painted = m.find("model3d");
     if (painted && painted->isObj() && jstr(*painted, "kind") == "video") {
       // A video from a picture of the chat: what it shows and how it ended.
@@ -1752,12 +1729,6 @@ private:
           body += "[Datei " + meta + "]";
         }
       }
-    // Written at a scene or a 3D model in the chat: what it is about, and how that scene was made.
-    if (const std::string about = jstr(m, "about"); !about.empty()) {
-      Val ref;
-      const std::string note = room_.get(about, ref) ? Scenes::about(ref) : "";
-      if (!note.empty()) body += (body.empty() ? "" : "\n") + note;
-    }
     return head + clip(body, 40000, "\n…[gekürzt]");
   }
 
@@ -2324,7 +2295,7 @@ private:
   static bool acts(const std::string &tool) {
     // consent and routine ask or plan; they do not make a bot the one that carries the task out.
     static const std::set<std::string> doing = {"shell", "write_file", "share_file", "image_generate",
-                                                "video_generate", "photo_to_3d", "scene_3d", "browser_login", "browser_pay"};
+                                                "video_generate", "photo_to_3d", "browser_login", "browser_pay"};
     return doing.count(tool) || (starts_with(tool, "browser_") && tool != "browser_read") || starts_with(tool, "s23_") ||
            Plugins::is_tool(tool);
   }
@@ -2372,7 +2343,7 @@ private:
 
   // A tool call written into the text as JSON instead of being made: a code
   // block, or JSON from the start of a line to the end of a line, that holds
-  // a scene for scene_3d (its actors), a call {"name": …, "arguments": {…}}
+  // a call {"name": …, "arguments": {…}}
   // of a tool the bot has, or {"action": "<tool>", …} whose other fields are
   // the arguments. Returns the text without it; `meant` names the tool.
   static std::string without_tool_json(const std::string &text, const std::set<std::string> &offered, std::string &meant) {
@@ -2380,7 +2351,6 @@ private:
     const auto call_of = [&](const std::string &raw) -> std::string {
       const Val v = jparse(trim(raw));
       if (!v.isObj()) return "";
-      if (const Val *actors = v.find("actors"); actors && actors->isArr() && offered.count("scene_3d")) return "scene_3d";
       std::string tool = jstr(v, "name", jstr(v, "tool", jstr(v, "function")));
       if (starts_with(tool, "functions.")) tool = tool.substr(10);
       if (offered.count(tool))
@@ -3057,7 +3027,7 @@ private:
         try {
           turn(b, reason, routine_instruction);
           // New pictures are described once the answer is given: what one shows is for
-          // the page, the file folder and the names of a scene's figures.
+          // the page and the file folder.
           const Val me = room_.bot(b.id);
           if (me.isObj() && jbool(me, "enabled", true) && model_state(b.id) == "ready") describe_images(b, me);
         } catch (const std::exception &e) {
@@ -3152,7 +3122,6 @@ private:
     std::string stall_sig;   // the last answer that had no tool call, so a repeat can be seen
     int stalls = 0;
     bool finish_recovery = false; // narrow tools after non-tool prose despite witnessed sources
-    size_t asked_at = 0;     // parts of the message that were there when Chris last wrote into this turn
     llm::ChatResult last;
     int64_t started = now_ms();
     long completion = 0;
@@ -3377,8 +3346,7 @@ private:
     if (!appended && !read_before && reason != "continue") return;
     // What Chris wrote while this bot was at work was handed to it in that
     // turn, and it wrote on knowing it. The turn his message queued has
-    // nothing left to answer then; what else arrived meanwhile (a scene, a 3D
-    // result) is read, not answered a second time.
+    // nothing left to answer then; what else arrived meanwhile (a 3D result) is read, not answered a second time.
     const bool answered = b.read_at_work && !from_chris && !read_before;
     b.read_at_work = false;
     if (reason == "human" && answered && routine_instruction.empty()) return;
@@ -3466,7 +3434,6 @@ private:
       if (step > 0 && append_unseen(b, me, true, "")) { // Chris wrote while the bot was working
         will_owner_interrupted = true;
         b.read_at_work = true;
-        t.asked_at = t.id.empty() ? 0 : room_.parts(t.id);
         apply_goal_cmd(b); // a correction Chris wrote while the bot was working
       }
       // Independent CPU goal high-water mark: previously the 3500-token
@@ -4047,9 +4014,7 @@ private:
           note["role"] = "user";
           note["content"] = "(Notiz des Raums, nicht von Chris: Du hast " + meant + " als JSON in deinen Text geschrieben. Das ist kein Aufruf: "
                             "nichts davon ist geschehen, und Chris sieht diesen Text nicht. " +
-                            std::string(meant == "scene_3d" ? "Baue die Szene jetzt wirklich mit dem Werkzeug scene_3d, mit denselben Angaben als Argumenten; "
-                                                              "gibt es die Modelle dafür nicht im Chat (models_3d), sag Chris das in einem Satz. "
-                                                            : "Rufe das Werkzeug " + meant + " jetzt wirklich auf, wenn du es brauchst. ") +
+                            "Rufe das Werkzeug " + meant + " jetzt wirklich auf, wenn du es brauchst. "
                             "Schreibe nie den Aufruf eines Werkzeugs als JSON in den Text.)";
           note["_turn"] = t.token;
           b.wire["messages"].push(note);
@@ -4079,7 +4044,7 @@ private:
         // after a failed step, without a word, or saying what it will do
         // next, is sent back to the goal (three times a turn at most). A
         // card that ended without a yes (a plugin's too) and a refusal the
-        // room makes on purpose (one scene per request) are real blockers
+        // room makes on purpose are real blockers
         // and end the work.
         if (reason == "human" && !t.blocked && t.drives < 3 && vm::valid_name(jstr(me, "vm")) && (t.login_wall || (!t.steps && wants_login(content)))) {
           ++t.drives;
@@ -4251,12 +4216,10 @@ private:
           tools::Ctx ctx{room_, guests_, me, t.id, cancel.get(), jbool(settings, "web", true), {}, {}, {}};
           ctx.goal = jstr(b.goal, "text");
           ctx.page_version = look_version;
-          ctx.scenes = &scenes_;
           ctx.imagine = imagine;
           ctx.film = film;
           ctx.extend = extend;
           ctx.model = model;
-          ctx.asked_at = t.asked_at;
           ctx.output = [&](const std::string &chunk) { room_.step_output(t.id, index, chunk); };
           ctx.attach = [&](const Val &att) { room_.update(t.id, [&](Val &m) { m["attachments"].push(att); }); };
           ctx.page = [&](Val page) {

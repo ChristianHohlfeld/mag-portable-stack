@@ -5,13 +5,13 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 scripts=(ops/deploy.sh ops/rollback.sh ops/health.sh ops/build-targets.sh ops/prune-releases.sh
-  ops/boot/ensure-boot.sh ops/models/*.sh ops/idol/*.sh ops/stt/*.sh ops/scene/*.sh ops/forma/*.sh ops/promptgraph/*.sh ops/private-access/deploy-nginx.sh
+  ops/boot/ensure-boot.sh ops/models/*.sh ops/idol/*.sh ops/stt/*.sh ops/forma/*.sh ops/promptgraph/*.sh ops/private-access/deploy-nginx.sh
   ops/magbot-guest-run ops/magbot-agent-ctl ops/ci/check.sh
   ops/agent-drift.sh ops/gitea-ci/bot-auth.sh ops/gitea-ci/admin-session.sh)
 for f in "${scripts[@]}"; do bash -n "$f"; done
 bash ops/ci/test-health.sh
 python3 ops/gitea-ci/tests/test_cleanup.py
-python3 -m py_compile ops/idol/worker.py ops/idol/runner.py ops/idol/mesh.py ops/scene/worker.py ops/scene/scene.py ops/scene/rig.py ops/scene/face.py ops/scene/phonemes.py ops/forma/bridge.py
+python3 -m py_compile ops/idol/worker.py ops/idol/runner.py ops/idol/mesh.py ops/idol/objects.py ops/forma/bridge.py
 # forma runs as a program of its own (GPL), sandboxed, on loopback only, never on the models' cores.
 grep -qx 'DynamicUser=yes' ops/forma/mag-forma.service
 grep -qx 'ProtectHome=true' ops/forma/mag-forma.service
@@ -29,14 +29,8 @@ grep -Fq -- 'cli.js mcp --http 18791' ops/promptgraph/mag-promptgraph-mcp.servic
 grep -Eq '^# commit [0-9a-f]{40}$' ops/promptgraph/promptgraph.lock
 [[ $(grep -cE '^[0-9a-f]{64}  [a-z/]+\.js$' ops/promptgraph/promptgraph.lock) == 9 ]]
 grep -Fq 'proxy_pass http://127.0.0.1:18791;' ops/gitea-ci/public.nginx.in
-# A restart of the Idol worker must leave a running stage alone, and one of
-# the scene worker a film that is being rendered.
+# A restart of the Idol worker must leave a running stage alone.
 grep -qx 'KillMode=process' ops/idol/mag-idol.service
-grep -qx 'KillMode=process' ops/scene/mag-scene.service
-# Scenes render on the CPU, with device access disabled.
-grep -Fq 'scene.cycles.device = "CPU"' ops/scene/scene.py
-grep -qx 'PrivateDevices=true' ops/scene/mag-scene.service
-grep -qx 'AllowedCPUs=28-55' ops/scene/mag-scene.service
 # One model: the repository declares exactly one bot, a CPU llama.cpp server
 # with a pinned GGUF, and no catalog of alternatives; the installer, the audit
 # gateway and the room follow it.
@@ -75,7 +69,7 @@ fi
 # names the models, the room and the Idol worker.
 if command -v perl >/dev/null; then
   perl -e 'our %nrconf; do "./ops/boot/needrestart-mag.conf" or die "needrestart rule: $@$!";
-           for my $unit ("mag-model\@lena.service", "mag-120.service", "mag-idol.service", "mag-scene.service", "mag-stt.service") {
+           for my $unit ("mag-model\@lena.service", "mag-120.service", "mag-idol.service", "mag-stt.service") {
              grep { $unit =~ $_ } @{$nrconf{blacklist_rc}} or die "needrestart rule misses $unit\n" }'
 fi
 # The MI50 power cap may only ever be lowered, and the clock helper never

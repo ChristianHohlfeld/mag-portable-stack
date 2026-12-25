@@ -19,11 +19,10 @@ int main() {
   auth::Gate gate(room.cfg);
   Push push(room.cfg);
   Idol idol(room);
-  Scenes scenes(room);
   Plugins plugins(room);
   // forma (ops/forma) when the stack runs it: connected and given to the bots without the owner's settings.
   plugins.seed_stack(env("MAG_ROOM_FORMA_URL"));
-  Engine engine(room, guests, scenes, plugins);
+  Engine engine(room, guests, plugins);
   engine.imagine = [&idol](const std::string &prompt, int w, int h, const std::string &by, std::string &error, const std::string &then_video) { return idol.imagine(prompt, w, h, by, error, then_video); };
   // A bot names a picture as the chat shows it; without a name the newest picture.
   const auto picture = [&room](const std::string &name, std::string &error) {
@@ -137,9 +136,9 @@ print(json.dumps({'files': out, 'cut': cut}))
   assist.time_busy = [&engine](const std::string &bot) { return engine.time_routine_busy(bot); };
   Vault vault(room);
   engine.vault = &vault;
-  Api api(room, engine, guests, idol, scenes, plugins, gate, push, assist, vault);
-  // The same terminal callback serves image, video, photo-to-3D, scenes and
-  // scene films. It reads the STORED card, never a stale worker snapshot.
+  Api api(room, engine, guests, idol, plugins, gate, push, assist, vault);
+  // The same terminal callback serves image, video, and photo-to-3D.
+  // It reads the STORED card, never a stale worker snapshot.
   const auto generation_finished = [&room, &push](const std::string &id, bool success) {
     Val m;
     if (!room.get(id, m) || !m.find("model3d")) return;
@@ -150,7 +149,6 @@ print(json.dumps({'files': out, 'cut': cut}))
     const std::string video_error = !success ? jstr(m3, "video_error") : "";
     const std::string label = !video_error.empty() ? "Video"
                             : kind == "image" ? "Bild" : kind == "video" ? "Video"
-                            : kind == "scene" ? (jstr(m3, "film").empty() ? "3D-Szene" : "Szenenfilm")
                             : "3D-Modell";
     const std::string detail = !video_error.empty() ? video_error
                                : jstr(m3, "prompt", jstr(m3, "title", jstr(m3, "source")));
@@ -161,7 +159,6 @@ print(json.dumps({'files': out, 'cut': cut}))
                 "gen-" + id, "/?m=" + id);
   };
   idol.on_finished = generation_finished;
-  scenes.on_finished = generation_finished;
   // A notification when an answer took a while (you probably looked away) or failed.
   const int64_t slow_s = 20;
   engine.on_answer = [&](const std::string &bot, const std::string &text, int64_t seconds, bool failed) {
@@ -181,7 +178,6 @@ print(json.dumps({'files': out, 'cut': cut}))
 
   engine.start();
   idol.resume();
-  scenes.resume();
   logf("magroom " + api.version() + " on " + room.cfg.bind_host + ":" + std::to_string(room.cfg.port) + ", " +
        std::to_string(room.count()) + " messages");
 

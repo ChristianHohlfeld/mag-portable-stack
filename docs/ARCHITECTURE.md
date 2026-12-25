@@ -17,10 +17,9 @@ lives and what happens on a restart. Installation is in
 - [Audit layer](#audit-layer-opsaudit)
 - [Bot VMs](#bot-vms)
 - [The MI50 queue: 3D, pictures, videos](#the-mi50-queue-opsidol)
-- [Scenes](#scenes-opsscene)
 - [forma](#forma-opsforma)
 - [Dictation](#dictation-opsstt)
-- [Reading aloud](#reading-aloud-opstts)
+- [Reading aloud](#reading-aloud-in-the-browser)
 - [Backups](#backups-opsbackup)
 - [Gitea and CI](#gitea-and-ci)
 - [Deploy](#deploy-opsdeploysh)
@@ -46,7 +45,6 @@ lives and what happens on a restart. Installation is in
    ├─► mag-audit-gateway 127.0.0.1:8080 ───► llama-server lena :8191  NUMA1, cores 14-27 (Nemotron 3.5)
    ├─► /run/mag-models/status.json, /var/lib/mag-models/control/ ◄── mag-modeld
    ├─► mag-idol    127.0.0.1:8793  one queue on the MI50 (3D, pictures, videos)
-   ├─► mag-scene   127.0.0.1:8795  Blender on the CPU
    ├─► mag-forma   127.0.0.1:8797  forma's MCP server (plugin, Streamable HTTP)
    ├─► mag-stt     127.0.0.1:8194  speech to text
    ├─► mag-browser-webrtc 127.0.0.1:18784 (offers), UDP :18783 (VMs)
@@ -70,7 +68,6 @@ lives and what happens on a restart. Installation is in
 | `mag-browser-webrtc.service` | `/opt/mag-stack/current/bin/mag-browser-webrtc` (Go) | 127.0.0.1:18784, UDP :18783 | `magbot` | any |
 | `mag-idol.service` | `ops/idol/worker.py` | 127.0.0.1:8793 | `chris` | 28-55 |
 | `mag-h3d.service` | `~/idol-mi50/h3/h3d` (the owner's build; keeps H3 loaded between videos) | 127.0.0.1:8796 | `chris` | 28-41 |
-| `mag-scene.service` | `ops/scene/worker.py` | 127.0.0.1:8795 | `magbot` | 28-55 |
 | `mag-forma.service` | `ops/forma/bridge.py` (runs `/opt/mag-forma/current/bin/forma-mcp`) | 127.0.0.1:8797 | dynamic | 28-55 |
 | `mag-stt.service` | `/opt/mag-stt/bin/mag-stt` | 127.0.0.1:8194 | `magbot` | 28-55 |
 | `mag-promptgraph-mcp.service` | `node /opt/mag-promptgraph/current/cli.js mcp` | 127.0.0.1:18791 | dynamic | 28-55 |
@@ -159,7 +156,7 @@ everything else runs on CPUs 28-55.
 | --- | --- |
 | 14-27, memory of node 1 | Lena's llama-server (`numactl --physcpubind --membind` in `ops/models/run.sh`). The second socket has DIMMs in all four memory channels, the first in two: generation is about 1.5 times as fast here |
 | 0-13, memory of node 0 | free, kept for the model |
-| 28-55 | the room, mag-modeld, downloads, mag-idol, mag-scene (Blender), mag-stt, SAM 2 and depth estimation, every bot VM's vCPUs and its QEMU emulator thread (`vcpupin`/`emulatorpin` at spawn), VM saves, builds and deploys |
+| 28-55 | the room, mag-modeld, downloads, mag-idol, mag-stt, SAM 2, every bot VM's vCPUs and its QEMU emulator thread (`vcpupin`/`emulatorpin` at spawn), VM saves, builds and deploys |
 | 28-41, memory of node 0 | backups (`numactl --physcpubind=28-41 --membind=0`, 15 % CPU quota) |
 | 28-41 | `mag-h3d` (the cards do its work; not on the hyperthreads next to the model) |
 
@@ -173,7 +170,7 @@ its one slot 0.
 The MI50 is Idol's: each GPU stage holds `/var/lib/mag-idol/gpu.lock`
 exclusively, also across worker restarts, and a stage that cannot take the
 lock waits for it and never fails. The MI50's power cap is clamped down to
-72 W before Idol starts. `mag-scene` keeps device access disabled.
+72 W before Idol starts.
 
 Heat is answered by the card's clocks before anything is paused. At 82 °C
 the worker sets `power_dpm_force_performance_level` to `manual` and limits
@@ -209,7 +206,6 @@ held stage, restores the stage name, and puts the clocks back on auto.
 | `vm.hpp`, `guest_pty.hpp`, `browser_udp.hpp`, `browser_recovery.hpp` | guest exec with live output, file writes, browser controller, terminal, VM tokens |
 | `site.hpp` | bot web pages: HTML blocks and `www` files published on the bot's site, shown as live previews |
 | `idol.hpp` | MI50 jobs (3D, pictures, videos) as room messages |
-| `scene.hpp` | scenes the bots build from 3D models, as room messages |
 | `mcp.hpp` | plugins: remote MCP servers, their tools per bot, approvals |
 | `backup.hpp` | backup on request: starts it and reports its state |
 | `gitea_account.hpp` | the bots' Gitea accounts |
@@ -258,15 +254,7 @@ text and steps (tool calls with the real input, output, runtime and exit
 state) in the order they happened. A 3D result carries `model3d` (job,
 progress, quality) and its GLB/STL/PLY as attachments. Attachments live in
 `STATE/files/` and belong to exactly one message: deleting the message
-deletes them, and for a 3D message also the worker's job directory. A scene
-is such a message too (`model3d.kind = "scene"`, from `mag-scene`): its
-animated GLB is there from the start; its film joins it when the owner asks
-for one (`POST /api/3d/<id>/film`), its `.blend` likewise
-(`POST /api/3d/<id>/blend`). The message keeps how the scene was described
-(`model3d.spec`) and what was asked for (`model3d.prompt`). A user message
-written in the line below a scene or a 3D model carries `about` (that
-message's id): the page shows where it belongs, and the bot that reads it is
-told how the scene was made (or which model is meant).
+deletes them, and for a 3D message also the worker's job directory.
 
 ### Events
 
@@ -380,7 +368,7 @@ cacheable (`tools.hpp`). With a VM: `shell`, `write_file`, `browser_open`,
 `browser_key`, `browser_login`, `browser_pay`, `browser_wait`,
 `browser_scroll`, `browser_back`, `share_file`. For every bot: `web_search`,
 `remember`, `consent`, `routine`, `skill`, `backup`,
-`models_3d`, `image_generate`, `photo_to_3d`, `video_generate`, `scene_3d`. The phone tools `s23_status`,
+`image_generate`, `photo_to_3d`, `video_generate`. The phone tools `s23_status`,
 `s23_tap`, `s23_swipe`, `s23_text`, `s23_key` are offered
 only while Chris runs the phone's control daemon. Plugin tools follow as
 `mcp__<server>__<tool>`.
@@ -396,9 +384,9 @@ conversation can come back; the next answer starts from a warm prefix.
 ### The chat's files
 
 The folder button in the header opens every file of the chat in one sheet
-(`mag-room/web/app/files.js`): uploads, pictures, models, scenes, films,
-videos, audio and documents, newest first, grouped by kind, with a preview,
-a download and a link back to the message. `GET /api/files` lists them;
+(`mag-room/web/app/files.js`): uploads, pictures, models, videos,
+audio and documents, newest first, grouped by kind, with a preview (a 3D file
+shows its file icon), a download and a link back to the message. `GET /api/files` lists them;
 `GET /api/files.zip?files=…` streams several as one uncompressed ZIP whose
 length is known in advance. The files stay where they are; the folder is
 only a view.
@@ -433,7 +421,7 @@ front of the question; the description begins with what the picture shows in
 one to three words and a colon ("Roter Stuhl: …"). Pictures are told apart
 by their content (SHA256): a picture posted twice has one description, and
 `POST /api/file/<f>/describe` (owner) has it made anew for every copy. The
-description is for the page, the file folder and the scenes; the bot itself
+description is for the page and the file folder; the bot itself
 looks at the picture.
 
 `POST /api/upload` follows a JPEG, PNG or WebP to its end; one that ends in
@@ -850,18 +838,8 @@ seed 42); nothing is cut off or added to it. "Netz neu" makes a model anew
 from what the job has.
 
 "Objekt wählen": SAM 2 (`objects.py`, `facebook/sam2.1-hiera-small`) on the
-CPU finds the object Chris taps, every object by itself, or a named one
-(found by a bot that sees, on a branch off its prompt log). The page shows
+CPU finds the object Chris taps, or every object by itself. The page shows
 the mask and orders the cut-out like any photo.
-
-"Ganze Szene": `objects.py --scene` also estimates depth (Depth Anything V2,
-small indoor metric model) and gives every object where it stood, how tall
-it was and the room around it. Each object is ordered as its own job; when
-the last one is through, the room assembles them into one scene, each actor
-named after the description a seeing bot gave its cut-out ("Roter Stuhl: …"
-begins every description). A cut-out nobody has described yet is looked at
-first; after eight minutes the room stands anyway, with "Objekt N" for what
-is still unnamed.
 
 ### Pictures from words (`ops/idol/imagegen.py`)
 
@@ -993,60 +971,11 @@ models, only him). So an installer never fetches it: the owner runs
 there (`video` in its health) and refuses a video in words, and every video says in the chat and in the
 file's metadata that it is made by AI with MiniMax H3.
 
-## Scenes (`ops/scene`)
-
-The bots' tools `models_3d` and `scene_3d` turn 3D models from the chat into
-animated scenes. A scene is a description (who plays, what each one does,
-in order), never code; no code of a bot or a request runs in Blender.
-`mag-scene` (`worker.py`, user `magbot`, CPUs 28-55, no device access) runs
-the pinned Blender (`blender.lock`) headless with `scene.py`:
-
-- `parts` / `rig.py`: a generated model may show several figures; each is
-  read. Two legs make a figure that walks upright, three or four an animal;
-  a long body without legs, a bird, an insect or spider and a vehicle (by
-  its wheels) are recognised too; anything else is a thing that moves as a
-  whole.
-- `build` (while the tool call waits, so a wrong description comes back in
-  words): skeletons, weights and keyframes; writes `scene.glb` (posted at
-  once and played in the chat) and `scene.blend`.
-- `render` (only when the owner asks for the film): Cycles on the CPU frame
-  by frame, then ffmpeg. A restart of the worker follows the running render
-  again; after a reboot it goes on with the first missing frame. The film
-  joins the scene's message.
-
-Figures on two legs move with recorded motions (`motion.py`,
-`motions.npz`, built by `mocap/build.py` from CMU motion capture, see
-`MOTIONS.md`): about 150 motions found by description, joined at the
-nearest pose, feet that stand stay where they stand, a free `pose` uses IK
-on the figure's own arm. A fight (kick, punch, attack) knocks the target
-away in an arc. Animals move by a worked-out gait (`animal.py`). Parts of a
-thing (a lid, a door, a turret, a drawer) are found on the mesh alone: a
-seeded watershed over the faces, from the middle of the side against the
-thing's inner half, whose border lies on the folds of the surface (grooves,
-steps, inner creases); without such a border the side is cut by a plane at
-the seam of its cross-section. A part turns about a hinge on its edge,
-slides out (a drawer) or spins about the middle of its edge (a turret). A figure that speaks or shows a feeling gets a face (`face.py`:
-MediaPipe's face landmarker, pinned in `ops/scene/face`, else the head's
-proportions). Its lips follow the sounds of what is said, not the letters:
-`phonemes.py` (pure Python, no packages, in Blender's Python) turns German
-text into phonemes by rules (long and short vowels, silent h, sch, ich/ach,
-ng/nk, pf, qu, z, st/sp at the start, the weak e and -er, the diphthongs),
-says numbers as words like the voice does, and takes clearly English text
-(the page's own test) through a lighter set of English rules; each phoneme
-is a mouth shape (open, mid, spread, rounded, lips shut, lip on teeth,
-sibilant, tongue, velar, r, schwa, pause) that lasts as long as the sound,
-a stressed long vowel longer, and the whole is stretched to the length the
-scene gives. The film's voices are made on the device and sent with the
-film request. Each voice's tempo is fitted to how long its mouth moves
-(0.8x-1.3x), so lips and voice start and end together; the scene's speaker
-button plays the same voices in the chat, following the viewer's clock. The film is lit with key, fill and rim light like the scene in
-the chat.
-
 ## forma (`ops/forma`)
 
 forma (wrong-nebula/forma, GPL-3.0-or-later) is a B-rep CAD engine with its
 own MCP server (`forma-mcp`, tools `eval`, `inspect`, `tx`, `export`). It
-is pinned like Blender: `forma.lock` names version, commit, SHA256 and size
+is pinned: `forma.lock` names version, commit, SHA256 and size
 of GitHub's source archive of that commit and the Rust toolchain.
 `bootstrap.sh` (owner, no sudo; Cargo from the owner's rustup) builds
 `forma` and `forma-mcp` with `cargo build --locked` on CPUs 28-55 into
@@ -1133,7 +1062,7 @@ The worker fetches the four networks and ten voice styles from
 published, about 400 MB; the networks in 8 MB pieces by range requests, so
 a broken download goes on where it stopped) and the runtime from jsDelivr,
 checks every file against its SHA256 once and keeps it in Cache Storage
-(`mag-tts-s3o`). One voice and tempo per speaker, kept on the device. The
+(`mag-tts-s3o`). One voice and one tempo for everything, kept on the device. The
 page fetches and prepares the model in the background after load, so the
 first "Vorlesen" speaks at once; until then the device's own voice reads,
 and a thin line under the button shows how far the model is. The newest
@@ -1220,7 +1149,7 @@ no model gating:
    the previous release.
 5. Independent layers, each allowed to fail with a warning: the model layer
    (`ops/models/install.sh`, never restarts a running model), `ops/stt`,
-   `ops/scene`, `ops/idol` (when its environment exists),
+   `ops/idol` (when its environment exists),
    `ops/bots`, the health and VM-save timers, `ops/boot/ensure-boot.sh` and
    release pruning (the new release and one fallback are kept).
 
@@ -1232,7 +1161,7 @@ is handled as described under [Prompt log](#prompt-log-and-kv-cache).
 
 `ops/boot/ensure-boot.sh` runs after every deploy and enables for boot
 every unit that is running: the room and its gateways, the audit layer,
-mag-modeld, mag-idol, mag-scene, mag-stt, mag-bots-publish,
+mag-modeld, mag-idol, mag-stt, mag-bots-publish,
 mag-cpu-tune, Gitea and its funnel, nginx, tailscaled, libvirtd,
 ssh and all timers. Model units are not enabled: mag-modeld starts each
 verified model itself after boot. `needrestart` is told to leave the MAG
@@ -1245,10 +1174,9 @@ What resumes:
 
 | After | What happens |
 | --- | --- |
-| room restart (deploy) | turns cut off before anything was visible run again; resets and VM restores in progress go on; MI50 jobs and scene renders are picked up again and mirrored into their messages; a whole-room scene whose objects are done is assembled |
+| room restart (deploy) | turns cut off before anything was visible run again; resets and VM restores in progress go on; MI50 jobs are picked up again and mirrored into their messages |
 | Idol worker restart | running stages keep running and are followed again; the queue keeps its order |
-| scene worker restart | a running film render keeps running and is followed again |
-| reboot | mag-modeld verifies stamps and starts the models; 3D jobs continue at their first missing stage, videos after their last finished step, pictures start again; films go on at the first missing frame; the queue order is restored from each job's `order`; the MI50 cap is clamped to 72 W before the worker starts; VMs boot; missed timers (`Persistent=true`) run |
+| reboot | mag-modeld verifies stamps and starts the models; 3D jobs continue at their first missing stage, videos after their last finished step, pictures start again; the queue order is restored from each job's `order`; the MI50 cap is clamped to 72 W before the worker starts; VMs boot; missed timers (`Persistent=true`) run |
 | a VM save cut off | the next save or restore of that VM commits the side overlay back first |
 
 Nothing writes a 3D job off as "interrupted".

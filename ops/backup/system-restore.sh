@@ -62,7 +62,7 @@ run env DEBIAN_FRONTEND=noninteractive apt-get -y dselect-upgrade
   while read -r s; do run snap install "$s" || run snap install --classic "$s" || echo "snap $s: install by hand" >&2; done
 
 # 3. The files. Services stay off while their state comes back.
-for unit in mag-120 mag-modeld mag-idol mag-scene mag-stt gitea nginx libvirtd tailscaled; do
+for unit in mag-120 mag-modeld mag-idol mag-stt gitea nginx libvirtd tailscaled; do
   run systemctl stop "$unit" 2>/dev/null || :
 done
 run r restore "$snapshot" --target / \

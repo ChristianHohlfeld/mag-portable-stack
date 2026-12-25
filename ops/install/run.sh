@@ -3,7 +3,7 @@
 # Fresh means: no data of a lost host (that is ops/backup/system-restore.sh),
 # but everything running: packages, users, kernel settings, Tailscale, TLS,
 # nginx, the audit layer, the golden VM image, Gitea, the model
-# runtime and the models (mag-modeld downloads them), speech, voices, Blender,
+# runtime and the models (mag-modeld downloads them), speech,
 # the Idol worker with its weights, the room, the bots and their VMs, backups.
 #
 # Phases run in order; each one that went through is remembered in
@@ -97,7 +97,7 @@ p_users() {
   # whatever it has (persistent control drop-ins; deploys leave them alone).
   if (( PROBE )) && ! taskset -c 28-55 true 2>/dev/null; then
     local u
-    for u in mag-120.service mag-modeld.service mag-scene.service mag-stt.service mag-idol.service \
+    for u in mag-120.service mag-modeld.service mag-stt.service mag-idol.service \
              mag-model@.service mag-model-fetch@.service; do
       install -d "/etc/systemd/system.control/$u.d"
       printf '[Service]\nCPUAffinity=\nAllowedCPUs=\nNUMAPolicy=default\n' > "/etc/systemd/system.control/$u.d/90-trial-cpus.conf"
@@ -243,15 +243,13 @@ p_gitea() {
   systemctl enable --now gitea.service
 }
 
-# The model runtime (llama.cpp, pinned) and the speech recognizer, voices,
-# Blender: built or fetched once into the owner's cache.
+# The model runtime (llama.cpp, pinned) and the speech recognizer:
+# built or fetched once into the owner's cache.
 p_runtime() {
   as_owner bash "$REPO/ops/models/build-runtime.sh"
 }
 p_media() {
   as_owner bash "$REPO/ops/stt/bootstrap.sh"
-  as_owner bash "$REPO/ops/scene/bootstrap.sh"
-  as_owner bash "$REPO/ops/scene/face/bootstrap.sh"
   # forma is built from its pinned source with the owner's Cargo (rustup):
   # without Cargo the forma plugin stays off, nothing else depends on it.
   as_owner bash "$REPO/ops/forma/bootstrap.sh" || note 'forma not built (install rustup for the owner, then: bash ops/forma/bootstrap.sh)'
@@ -263,7 +261,7 @@ p_idol() {
 }
 
 # The release: room, gateway, model supervisor (it downloads and checks the
-# models now), speech, voices, scenes, Idol, the bots' sites, timers, boot.
+# models now), speech, Idol, the bots' sites, timers, boot.
 p_deploy() {
   MAG_DEPLOY_NO_INGRESS=$PROBE MAG_BUILD_JOBS=$JOBS MAG_BUILD_CPUS=$CPUS bash "$REPO/ops/deploy.sh"
 }
@@ -291,10 +289,10 @@ p_check() {
   if (( PROBE )); then
     # What a trial install must show: every service of the release up and answering.
     local bad=0 u
-    for u in mag-120 mag-audit-gateway mag-audit-webproxy mag-modeld mag-scene mag-stt mag-browser-webrtc gitea nginx; do
+    for u in mag-120 mag-audit-gateway mag-audit-webproxy mag-modeld mag-stt mag-browser-webrtc gitea nginx; do
       if systemctl is-active --quiet "$u"; then note "ok      $u"; else note "FAILED  $u"; bad=1; fi
     done
-    for url in http://127.0.0.1:8766/readyz http://127.0.0.1:8080/audit/v1/health http://127.0.0.1:8795/api/scene/health http://127.0.0.1:3000/api/healthz; do
+    for url in http://127.0.0.1:8766/readyz http://127.0.0.1:8080/audit/v1/health http://127.0.0.1:3000/api/healthz; do
       if curl --noproxy '*' -fsS --max-time 10 -o /dev/null "$url"; then note "ok      $url"; else note "FAILED  $url"; bad=1; fi
     done
     (( bad == 0 )) || stop 'a service of the trial install is not up (journalctl -u <unit>)'

@@ -258,10 +258,12 @@ command -v pdftotext >/dev/null || warn 'pdftotext missing: the bots cannot read
 # there, restarted only when its binary, model or unit changed.
 check_training
 soft bash "$SOURCE/ops/stt/install.sh"
-# Scenes (mag-scene): the pinned Blender, on the CPU. A film that is being
-# rendered goes on through the worker's restart.
-check_training
-soft bash "$SOURCE/ops/scene/install.sh"
+# Retired layers leave the host with the release that no longer has them.
+if [[ -e $UNITS/mag-scene.service ]]; then
+  soft systemctl disable --now mag-scene.service
+  rm -rf -- "$UNITS/mag-scene.service" /opt/mag-scene /run/mag-scene.rev
+  soft systemctl daemon-reload
+fi
 # forma (mag-forma): the pinned forma build and its MCP bridge for the room's
 # plugins on 127.0.0.1:8797. Off until ops/forma/bootstrap.sh has built it.
 check_training

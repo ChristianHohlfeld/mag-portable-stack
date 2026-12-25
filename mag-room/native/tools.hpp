@@ -4,7 +4,6 @@
 #pragma once
 #include "backup.hpp"
 #include "room.hpp"
-#include "scene.hpp"
 #include "site.hpp"
 #include "vm.hpp"
 
@@ -25,7 +24,6 @@ struct Ctx {
   std::function<void(const std::string &)> output;       // live output of the step
   std::function<void(const Val &)> attach;               // add a file to the bot message
   std::function<void(const Val &)> page;                 // show a published page in the bot message
-  Scenes *scenes = nullptr;                              // 3D scenes from the models in the chat
   // A picture from words (the Idol worker's FLUX.2 klein): (prompt, width, height, by, error) -> message id.
   std::function<std::string(const std::string &, int, int, const std::string &, std::string &, const std::string &)> imagine; // ..., then_video
   // A video with its sound (the Idol worker's HyperFlow H3 Flash): (picture's name or "", prompt, by, error, seconds, use) -> message id.
@@ -34,7 +32,6 @@ struct Ctx {
   std::function<std::string(const std::string &, const std::string &, const std::string &, std::string &, int)> extend;
   // A 3D model from a picture of the chat (photo to 3D): (picture's name, quality, error) -> message id.
   std::function<std::string(const std::string &, const std::string &, std::string &)> model;
-  size_t asked_at = 0;                                   // parts of the bot message that were there when Chris last wrote
   std::string goal;                                      // the open task, so a look can prefer its elements
   int page_version = 0;                                  // element numbers belong to this look
 };
@@ -201,10 +198,6 @@ inline Val schemas(bool has_vm, bool phone = false) {
                "server (operating system, services, every bot VM, all data; models by their manifest) for a restore on new hardware "
                "(an hour or more). Restoring is Chris's: he does it in a bot's sheet or on the host, never you.",
                R"({"type":"object","properties":{"action":{"type":"string","enum":["start","status"]},"scope":{"type":"string","enum":["all","system"],"description":"default all"}},"required":["action"]})"));
-  list.push(fn("models_3d",
-               "List the 3D models in the chat (results of photo to 3D, uploaded .glb files) and the figures each one shows. "
-               "Call it before scene_3d.",
-               R"({"type":"object","properties":{}})"));
   list.push(fn("image_generate",
                "Paint a picture from words (FLUX.2 klein, on the server's graphics card). Use it when Chris asks for a picture, a drawing, an "
                "illustration or a photo of something that does not exist yet. Write the prompt in English, detailed: subject, style, light, "
@@ -216,7 +209,7 @@ inline Val schemas(bool has_vm, bool phone = false) {
                "Make a 3D model of what a picture in the chat shows (photo to 3D, on the server's graphics card): its whole shape, the "
                "picture laid on it. Use it when Chris asks for a picture as 3D, a figure or a model to animate. Name the picture as the chat "
                "shows it ([Bild <name> ...]); without a name the newest picture is taken. It waits in the graphics card's line and takes "
-               "several minutes; the model appears in the chat as its own message, and scene_3d can then animate it.",
+               "several minutes; the model appears in the chat as its own message.",
                R"j({"type":"object","properties":{"image":{"type":"string","description":"the picture's file name as in the chat"},)j"
                R"j("quality":{"type":"string","enum":["fast","normal","high"],"description":"default normal"}}})j"));
   list.push(fn("video_generate",
@@ -242,50 +235,6 @@ inline Val schemas(bool has_vm, bool phone = false) {
                R"j("continue":{"type":"string","description":"an H3 video of the chat to make longer: its file name, or newest"},)j"
                R"j("as":{"type":"string","enum":["first","reference"],"description":"with a picture: its first frame (default) or a reference"},)j"
                R"j("prompt":{"type":"string","description":"in MiniMax's form: integrated_multimodal_description / overall_soundscape / non_diegetic_music, in English; spoken words verbatim in <d>[Language] ...</d>"}},"required":["prompt"]})j"));
-  list.push(fn("scene_3d",
-               "Build an animated 3D scene from 3D models in the chat (Blender). Every figure gets a skeleton by itself: an animal walks on its "
-               "four legs and moves head and tail, somebody on two legs walks, nods and waves, a bird walks, pecks and flies, an insect or spider "
-               "walks on all its legs, a snake or fish slithers, a vehicle drives; a thing moves as a whole. The scene appears in the "
-               "chat at once, where Chris turns and plays it; he has a film of it rendered there when he wants one. The actions happen one after "
-               "another in the order you give them. A fight is told with kick, punch or attack and a target: the one who is hit flies away, "
-               "lands and gets up again. Anything else somebody on two legs does is do: motion with a query (about 150 recorded motions). "
-               "Tell what Chris asked for with the actions that say it; do not replace a kick by a jump.",
-               R"j({"type":"object","properties":{)j"
-               R"j("title":{"type":"string","description":"short German title"},)j"
-               R"j("actors":{"type":"array","maxItems":8,"description":"who is in the scene","items":{"type":"object","properties":{)j"
-               R"j("name":{"type":"string","description":"your name for the figure, e.g. Fuchs"},)j"
-               R"j("model":{"type":"string","description":"file name of its model, e.g. 3d-0d4b6d.glb"},)j"
-               R"j("part":{"type":"integer","description":"number of the figure when the model shows several (see models_3d)"},)j"
-               R"j("kind":{"type":"string","enum":["animal","human","bird","insect","snake","vehicle","object"],"description":"only when its shape is misread or it is a vehicle (car, train, boat: it drives); object moves as a whole without a skeleton"},)j"
-               R"j("faces":{"type":"string","enum":["left","right","camera","away"],"description":"where the figure looks in the photo its model was made from; leave out if you do not know"},)j"
-               R"j("size":{"type":"number","description":"scale factor, default 1"}},"required":["name","model"]}},)j"
-               R"j("actions":{"type":"array","maxItems":12,"description":"what happens, in order; a short story of a few actions","items":{"type":"object","properties":{)j"
-               R"j("actor":{"type":"string","description":"name of the actor"},)j"
-               R"j("do":{"type":"string","enum":["walk_to","run_to","sneak_to","hop_to","jump_over","turn_to","look_at","turn","spin","jump","wave","nod","shake_head","wag_tail","wobble","grow","shrink","wait",)j"
-               R"j("kick","punch","attack","fly_away","fall","sit","lie","sleep","crouch","bow","beg","stand","shake","sniff","eat","howl","dig","pounce","motion","pose",)j"
-               R"j("fly_to","fly","flap","peck","drive_to","roll_to","open","close","turn_part","say","face","climb","vault","jump_down","shake_hands","high_five","hug"],)j"
-               R"j("description":"kick, punch: somebody on two legs strikes (an animal: attack, pounce); with a target it goes there first and the target is thrown back. fly_away: the actor itself is thrown. fall: it falls down. sit ... pounce: animals only. fly_to (target), fly (up and round): anybody, a bird beats its wings. flap, peck: birds. drive_to: a vehicle. roll_to: a thing rolls like a ball. open, close, turn_part: a part of a thing or vehicle (lid, door, turret) opens, closes or turns. say: somebody speaks text, its mouth moves with the words. face: an expression. climb (onto the target; up a high wall hand over hand), vault (parkour over the target), jump_down: somebody on two legs. shake_hands, high_five, hug: two on two legs, with the target"},)j"
-               R"j("target":{"type":"string","description":"for walk_to, run_to, sneak_to, hop_to, jump_over (a run-up and a leap over the other), turn_to, look_at, kick, punch, attack, pounce, fly_to, drive_to, roll_to, climb, vault, jump_down, shake_hands, high_five, hug: name of the other actor"},)j"
-               R"j("part":{"type":"string","description":"pose: which hand, left_hand, right_hand or both_hands (an animal lifts a fore paw); open, close, turn_part: the part, by its side (top, front, back, left, right) or by name with its side (lid, door left, hood, trunk, drawer, turret)"},)j"
-               R"j("where":{"type":"string","enum":["at","touch","point","head","up","forward","side"],"description":"pose: where the hand goes (at, touch, point need a target)"},)j"
-               R"j("hand":{"type":"string","enum":["fist","open","point"],"description":"pose, motion: the shape of the hand"},)j"
-               R"j("height":{"type":"number","description":"fly_to, fly: how high in metres"},)j"
-               R"j("text":{"type":"string","description":"say: the words, in German, as spoken"},)j"
-               R"j("via":{"type":"array","items":{"type":"string"},"description":"walk_to, run_to, sneak_to, hop_to: names of actors (or \"x, y\") the way goes past first, in order"},)j"
-               R"j("expression":{"type":"string","enum":["smile","laugh","sad","frown","angry","surprised","blink"],"description":"face: what the face shows"},)j"
-               R"j("query":{"type":"string","description":"motion: what somebody on two legs does, in a few English words; it is found among about 150 recorded motions (boxing, salsa dance, drunk walk, crawl, climb ladder, yoga, bow, gorilla, swordplay, throw, laugh, cry ...)"},)j"
-               R"j("force":{"type":"number","description":"kick, punch, attack: 0 (a nudge) to 1 (with all its might: the target flies far)"},)j"
-               R"j("far":{"type":"number","description":"kick, punch, attack, fly_away: how many metres the one who is hit flies, instead of force"},)j"
-               R"j("from":{"type":"string","description":"fly_away: name of the actor it is thrown away from"},)j"
-               R"j("together":{"type":"boolean","description":"start together with the action before it instead of after it"},)j"
-               R"j("seconds":{"type":"number","description":"how long it takes; default: a natural pace"},)j"
-               R"j("times":{"type":"integer","description":"jump, spin, nod, shake_head: how often"},)j"
-               R"j("degrees":{"type":"number","description":"turn: angle, positive turns left; open: how far (default 100); turn_part: how far it turns (default 360)"},)j"
-               R"j("factor":{"type":"number","description":"grow, shrink: by how much"}},"required":["actor","do"]}},)j"
-               R"j("ground":{"type":"string","enum":["snow","grass","sand","stone","studio"]},)j"
-               R"j("light":{"type":"string","enum":["day","evening","night","studio"]},)j"
-               R"j("camera":{"type":"string","enum":["follow","orbit","high","low","wide","close"],"description":"how the camera moves: follows the figures (default), goes once round, from above, from below, from afar, close up"}},)j"
-               R"j("required":["actors","actions"]})j"));
   if (phone) {
     list.push(fn("s23_status", "Chris's phone (Samsung S23): whether it is connected and how large its display is.", R"({"type":"object","properties":{}})"));
     list.push(fn("s23_tap", "Tap the phone's screen at a point, in device pixels.",
@@ -353,9 +302,7 @@ inline std::string title(const std::string &name, const Val &args) {
          : action == "update" ? "Ändert den Job " + one(jstr(args, "id"), 40)
          : "Job " + one(jstr(args, "id"), 40) + ": " + (action == "remove" ? "löschen" : action == "pause" ? "pausieren" : action == "resume" ? "fortsetzen" : action == "run" ? "jetzt ausführen" : action);
   }
-  if (name == "models_3d") return "Sieht die 3D-Modelle durch";
   if (name == "backup") return jstr(args, "action") == "start" ? "Startet eine Sicherung von allem" : "Sieht nach den Sicherungen";
-  if (name == "scene_3d") return "Baut die 3D-Szene " + one(jstr(args, "title", "ohne Titel"), 80);
   if (name == "image_generate") return "Malt ein Bild: " + one(jstr(args, "prompt"), 80);
   if (name == "video_generate") return "Macht ein Video: " + one(jstr(args, "prompt"), 80);
   if (name == "photo_to_3d") return "Macht ein 3D-Modell aus " + one(jstr(args, "image", "dem neuesten Bild"), 60);
@@ -1021,7 +968,7 @@ inline Result call(const std::string &name, const Val &args, Ctx &ctx) {
     const std::string id = ctx.model(jstr(args, "image"), jstr(args, "quality", "normal"), error);
     if (id.empty()) return fail(error.empty() ? "Das Modell wurde nicht in Auftrag gegeben." : error);
     return told("Das 3D-Modell wird gemacht (auf der MI50, einige Minuten, hinter anderen Aufträgen der Grafikkarte). "
-                "Es erscheint im Chat als eigene Nachricht; danach kann scene_3d es animieren. Warte nicht darauf.",
+                "Es erscheint im Chat als eigene Nachricht; warte nicht darauf.",
                 "3D-Modell in Auftrag gegeben: Es entsteht auf der MI50 in einigen Minuten und erscheint als eigene Nachricht.");
   }
   if (name == "video_generate") {
@@ -1043,27 +990,6 @@ inline Result call(const std::string &name, const Val &args, Ctx &ctx) {
                 "Grafikkarte); es ist als KI-generiert gekennzeichnet. Es erscheint im Chat als eigene Nachricht; warte nicht darauf und "
                 "beschreibe es nicht, bevor es da ist.",
                 "Video mit Ton in Auftrag gegeben: HyperFlow H3 Flash macht es auf der MI50 in einigen Minuten. Es erscheint als eigene Nachricht, gekennzeichnet als KI-generiert.");
-  }
-  if (name == "models_3d" || name == "scene_3d") {
-    if (!ctx.scenes) return fail("3D-Szenen sind hier nicht eingerichtet.");
-    if (name == "models_3d") return {ctx.scenes->models_text(ctx.cancel), true};
-    // One scene per request: a bot that is not content with its scene says so
-    // and lets Chris decide, instead of filling the chat with versions. When
-    // Chris writes again while the bot is still at work, that is a new
-    // request: he may well want another version right away.
-    Val own;
-    if (ctx.room.get(ctx.message_id, own))
-      if (const Val *parts = own.find("parts"); parts && parts->isArr())
-        for (size_t i = ctx.asked_at; i < parts->asArr().size(); ++i) {
-          const Val &p = parts->asArr()[i];
-          if (jstr(p, "tool") == "scene_3d" && jstr(p, "state") == "ok")
-            return told("Fehler: Auf diese Bitte hin hast du schon eine Szene gebaut; sie steht im Chat. Sag Chris, was sie zeigt und was daran noch nicht passt. "
-                        "Eine neue Fassung baust du erst, wenn er sie möchte.",
-                        "Zu dieser Bitte steht schon eine Szene im Chat; eine neue Fassung gibt es, wenn du sie möchtest.", false, true);
-        }
-    bool ok = false;
-    const std::string text = ctx.scenes->start(args, jstr(ctx.bot, "id"), ok, ctx.cancel);
-    return ok ? Result{text, true} : fail(text);
   }
   return fail("Unbekanntes Werkzeug: " + name);
 }

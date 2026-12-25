@@ -688,10 +688,9 @@ def again(job_id, remesh=False):
         if item is None:
             return None
         if item["state"] == "done" and remesh and any((ROOT / job_id / name).is_file() for name in ("splat.ply", "shape.ply")):
-            for name in ("mesh.glb", "mesh.stl", "mesh.exit", "mesh.json", "alone.failed"):
+            for name in ("mesh.glb", "mesh.stl", "mesh.exit", "alone.failed"):
                 (ROOT / job_id / name).unlink(missing_ok=True)
             item.pop("finished", None)
-            item.pop("seen_from", None)
         elif item["state"] in ("queued", "running", "done"):
             return True                                   # under way, or done: there is nothing to take up
         if not ((ROOT / job_id / "input.png").is_file() or (ROOT / job_id / "prompt.json").is_file()):
@@ -1068,13 +1067,8 @@ def process(job_id):
         if not meshed():
             raise RuntimeError("Mesh-Export unvollständig (GLB/STL)")
     shutil.rmtree(folder / "tmp", ignore_errors=True)
-    seen = None
-    try:
-        seen = json.loads((folder / "mesh.json").read_text()).get("seen_from")
-    except (OSError, ValueError, AttributeError):
-        pass
     update(job_id, state="done", stage="Fertig", phase=len(PHASES), files=[name for name in RESULTS if (folder / name).is_file()],
-           finished=int(time.time()), pid=None, **({"seen_from": seen} if isinstance(seen, list) and len(seen) == 3 else {}))
+           finished=int(time.time()), pid=None)
 
 def execute():
     while True:
@@ -1129,7 +1123,7 @@ def select(data, query):
                 return 400, {"error": "x und y liegen zwischen 0 und 1"}
             command += ["--point", str(x), str(y)]
         else:
-            command += ["--pieces" if "pieces" in query else "--scene" if "scene" in query else "--all"]
+            command += ["--all"]
         if CPUS:
             command = ["taskset", "-c", CPUS] + command
         # Few threads: the unit counts tasks, and a stage of a job may be running beside it.
@@ -1143,8 +1137,6 @@ def select(data, query):
         found = json.loads(listing.read_text())
         for mask in found["masks"]:
             mask["png"] = base64.b64encode((tmp / "out" / mask.pop("file")).read_bytes()).decode()
-            if "cut" in mask:                        # the piece itself, cut out of the photo
-                mask["cut"] = base64.b64encode((tmp / "out" / mask["cut"]).read_bytes()).decode()
         return 200, found
     except subprocess.TimeoutExpired:
         return 500, {"error": "Die Objekte im Foto ließen sich nicht finden."}

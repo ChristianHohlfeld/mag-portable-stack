@@ -40,7 +40,7 @@ assert.equal(btn.html,'STOP-SQUARE','immediate stop available during buffering')
 window.MAG.speaking.stop();
 assert.equal(window.MAG.speaking.busy(),false);
 const core=read('web/app/core.js'),messages=read('web/app/messages.js');
-assert(core.includes("const audioFocus = (MAG.audio ="),'one global audio owner');
+assert(core.includes('MAG.audio = (() =>'),'one global audio owner');
 assert(core.includes("session.setActionHandler('stop',stop)"),'lock-screen stop');
 assert(messages.includes("MAG.on('delta', (m, part) =>"),'streaming action insertion');
 console.log('streaming TTS: one-tap abort, no late replay, live delta feed, stop while loading OK');

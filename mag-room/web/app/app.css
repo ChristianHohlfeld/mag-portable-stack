@@ -108,15 +108,9 @@ svg { width: 20px; height: 20px; flex: none; fill: none; stroke: currentColor; s
   font-size: 14px;
   overflow: hidden;
 }
-.chip .tog { flex: none; width: 30px; padding-left: 3px; display: grid; place-items: center; transition: background .12s; }
-.chip .tog:disabled { opacity: 1; }
 .chip .open { display: grid; grid-template-columns: max-content max-content minmax(0, max-content); align-items: center; column-gap: 7px; min-width: 0; flex: 1 1 auto; padding: 0 12px 0 3px; transition: background .12s; }
-.chip .tog:not(:disabled):hover, .chip .open:hover { background: var(--surface); }
+.chip .open:hover { background: var(--surface); }
 .chip .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--faint); }
-.chip .chip-stop { width: 27px; display: grid; place-items: center; flex: none; color: var(--muted);
-  border-left: 1px solid var(--line); }
-.chip .chip-stop svg { width: 14px; height: 14px; }
-.chip .chip-stop:hover { color: var(--text); background: var(--surface); }
 .chip.busy .open { border-color: var(--accent); }
 @media (prefers-reduced-motion: reduce) { .chip.busy .dot { animation: none; } }
 .chip .name { white-space: nowrap; font-weight: 650; }
@@ -143,7 +137,6 @@ svg { width: 20px; height: 20px; flex: none; fill: none; stroke: currentColor; s
 @media (max-width: 420px) {
   #top { gap: 4px; }
   .icon-btn { width: 36px; height: 36px; }
-  .chip .tog { width: 26px; }
   .chip .open { gap: 5px; padding-right: 8px; }
   .chip .state { display: none; }
 }
@@ -177,18 +170,12 @@ svg { width: 20px; height: 20px; flex: none; fill: none; stroke: currentColor; s
   #top .chip .open { grid-template-columns: max-content; padding: 0 8px 0 3px; }
   #top .chip .state, #top .spacer { display: none; }
   #top #offline { flex: 1 1 0; min-width: 0; }
-  #top #media-filter { margin-left: auto; }
+  #top #files { margin-left: auto; }
 }
 
 @media (max-width: 345px) {
-  #top .chip .tog { width: 22px; }
   #top .chip .open { font-size: 12px; }
 }
-
-/* Optional media-only view. Hide visually, preserve DOM, SSE and live players. */
-#app.media #list > .msg:not([data-media="1"]) { display: none !important; }
-#media-filter { width: 44px; height: 44px; flex: none; }
-#media-filter.on { color: var(--accent); background: var(--surface-2); }
 
 /* ---- timeline ------------------------------------------------------------ */
 #scroll {
@@ -267,7 +254,6 @@ svg { width: 20px; height: 20px; flex: none; fill: none; stroke: currentColor; s
 .md pre { margin: 0; }
 .md pre code { display: block; padding: 11px 13px 12px; background: none; border-radius: 0; overflow-x: auto; font-size: 13px; line-height: 1.55; white-space: pre; tab-size: 2; }
 
-
 /* ---- step card: real command, live output, runtime, cancel --------------- */
 .step { margin: 8px 0 10px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); overflow: hidden; }
 .step.running { border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); }
@@ -309,7 +295,6 @@ svg { width: 20px; height: 20px; flex: none; fill: none; stroke: currentColor; s
 .step .ask .live { margin: 2px 0; cursor: auto; }
 .step .ask .what { font-size: 14px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
 .msg.user .bubble.routine .tag { display: block; font-size: 12px; opacity: .75; margin-bottom: 2px; }
-
 
 /* One task = one foldable log, independent from the live browser below it.
    No extra cards in the chat. Active goals show only their latest step;
@@ -424,18 +409,7 @@ svg { width: 20px; height: 20px; flex: none; fill: none; stroke: currentColor; s
 .att-file small { color: var(--muted); }
 .att-file span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 audio, video { max-width: 100%; border-radius: 12px; }
-.mem.skill { display: block; padding: 10px 14px; }
-.skill summary { cursor: pointer; }
-.skill p { margin: 6px 0; font-size: 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
-.skill .bad, .skill small.bad { color: var(--bad); }
 /* Plugins: the form that connects one, and what a bot may use of one. */
-.skill .form { display: flex; flex-direction: column; gap: 7px; margin: 9px 0 4px; }
-.skill .form input, .skill .form textarea, .skill .form select { width: 100%; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; font-size: 16px; /* no zoom on iOS */ }
-.skill .form textarea { resize: vertical; min-height: 62px; }
-.skill .form .btn { align-self: flex-start; }
-.skill .form .pair { justify-content: flex-start; }
-.skill .form .pair label { display: inline-flex; align-items: center; gap: 4px; }
-.skill .form .pair input[type=checkbox] { width: auto; padding: 0; }
 .plugin { border-bottom: 1px solid var(--line); }
 .plugin:last-child { border-bottom: 0; }
 .plugin .set { border-bottom: 0; min-height: 0; }
@@ -483,12 +457,6 @@ audio, video { max-width: 100%; border-radius: 12px; }
 .m3 .stage .tools { position: absolute; right: 8px; top: 8px; display: flex; gap: 6px; }
 .m3 .stage .tools button { width: 38px; height: 38px; border-radius: 11px; display: grid; place-items: center; color: #ececf0; background: rgba(20, 22, 26, .62); backdrop-filter: blur(6px); }
 .m3 .stage .full svg:last-child { display: none; }
-.m3 .stage .play { display: none; }
-.m3 .stage.film .play { display: grid; }
-.m3 .stage .play svg:last-child, .m3 .stage.paused .play svg:first-child { display: none; }
-.m3 .stage.paused .play svg:last-child { display: block; }
-.m3 video.film { display: block; width: 100%; aspect-ratio: 16 / 9; border-radius: 0; background: #000; border-top: 1px solid var(--line); }
-.m3.scene .prog { padding-top: 10px; border-top: 1px solid var(--line); }
 .m3 .links { display: flex; gap: 6px; padding: 8px 10px; flex-wrap: wrap; }
 .m3 .links .pill { display: inline-flex; align-items: center; gap: 6px; padding: 6px 11px 6px 8px; background: var(--bg); }
 .m3 .links .pill:hover { background: var(--surface-2); }
@@ -497,27 +465,6 @@ audio, video { max-width: 100%; border-radius: 12px; }
 .m3 .head .pill { display: inline-flex; align-items: center; gap: 6px; flex: none; }
 .m3 .head .pill svg { width: 15px; height: 15px; color: var(--idol); }
 .m3 .head .pill:disabled, .m3 .links .pill:disabled { opacity: .5; }
-/* What the model or the scene should do next: a line right below the view. */
-.m3 .wish { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 5px 6px; padding: 7px 10px 9px; border-top: 1px solid var(--line); }
-.m3 .wish small { grid-column: 1 / -1; padding-left: 2px; font-size: 12.5px; color: var(--muted); }
-.m3 .wish label {
-  min-width: 0; display: flex; align-items: center; gap: 7px; padding: 0 4px 0 11px; border: 1px solid var(--line); border-radius: 19px;
-  background: var(--bg); transition: border-color .15s, box-shadow .15s;
-}
-.m3 .wish label:focus-within { border-color: color-mix(in srgb, var(--idol) 60%, var(--line)); box-shadow: 0 0 0 3px color-mix(in srgb, var(--idol) 14%, transparent); }
-.m3 .wish label > svg { width: 16px; height: 16px; flex: none; color: var(--idol); }
-.m3 .wish input { flex: 1; min-width: 0; height: 36px; padding: 0; border: 0; background: transparent; outline: none; font-size: 16px; /* no zoom on iOS */ text-overflow: ellipsis; }
-.m3 .wish .clear { width: 28px; height: 28px; flex: none; border-radius: 50%; display: grid; place-items: center; color: var(--muted); }
-.m3 .wish .clear svg { width: 14px; height: 14px; }
-.m3 .wish .go { width: 36px; height: 36px; flex: none; border-radius: 50%; display: grid; place-items: center; background: var(--text); color: var(--bg); transition: background .12s, transform .08s; }
-.m3 .wish .go:active { transform: scale(.94); }
-.m3 .wish .go:disabled { background: var(--surface-2); color: var(--faint); }
-.m3 .wish .go svg { width: 19px; height: 19px; stroke-width: 2.2; }
-.m3 .wish.busy .go { animation: pulse 1.2s ease-in-out infinite; }
-/* A message written there says what it is about. */
-.msg.user .about { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; margin-bottom: 4px; padding: 2px 4px; font-size: 12.5px; color: var(--muted); border-radius: 7px; }
-.msg.user .about svg { width: 13px; height: 13px; flex: none; color: var(--idol); }
-.msg.user .about span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pill { font-size: 13px; padding: 5px 11px; border-radius: 10px; border: 1px solid var(--line); background: var(--surface-2); color: var(--text); text-decoration: none; }
 .pill.danger { color: var(--bad); }
 /* fullscreen: every axis, pinch zoom, two-finger pan */
@@ -650,7 +597,6 @@ audio, video { max-width: 100%; border-radius: 12px; }
 #lightbox .bar { position: absolute; left: 0; right: 0; bottom: calc(12px + env(safe-area-inset-bottom)); display: flex; justify-content: center; gap: 8px; flex-wrap: wrap; padding: 0 10px; }
 #lightbox .bar .pill { display: inline-flex; align-items: center; gap: 6px; padding: 8px 13px; color: #fff; background: rgba(30, 30, 34, .72); border-color: rgba(255, 255, 255, .16); backdrop-filter: blur(6px); }
 #lightbox .bar .pill svg { width: 16px; height: 16px; }
-#lightbox .bar .cap { flex-basis: 100%; margin: 0 auto 2px; max-width: 640px; text-align: center; font-size: 13.5px; line-height: 1.4; color: #e6e6ea; text-shadow: 0 1px 3px rgba(0, 0, 0, .8); }
 
 /* a bot's VM: single commands (the fallback without a PTY) and files */
 .vm-tabs { margin-bottom: 8px; }
@@ -739,8 +685,6 @@ audio, video { max-width: 100%; border-radius: 12px; }
 .sheet .choose ~ .row .pill { display: inline-flex; align-items: center; gap: 6px; padding: 8px 13px; }
 .sheet .choose ~ .row .pill svg { width: 16px; height: 16px; }
 .pill.on { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
-.sheet form.name { display: flex; gap: 8px; margin: 12px 0 0; }
-.sheet form.name input { flex: 1; min-width: 0; font: inherit; padding: 8px 11px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); color: var(--text); }
 /* While the voice model loads: a line under "Vorlesen" fills with the
    download, and breathes while the model is made ready or the first words
    are still being made. Nothing once speech is actually playing. */
@@ -788,8 +732,6 @@ html[data-voice="making"] .act[data-speak]::after,
 .file-tile .th { position: relative; display: grid; place-items: center; aspect-ratio: 1; border-radius: 12px; overflow: hidden; background: var(--surface-2); border: 1px solid var(--line); }
 .file-tile .th img, .file-tile .th video { width: 100%; height: 100%; object-fit: cover; display: block; }
 .file-tile .th .pic { position: absolute; inset: 0; }
-.file-tile .th .glb-live canvas { display: block; width: 100%; height: 100%; touch-action: none; cursor: grab; }
-.file-tile .th .glb-live canvas:active { cursor: grabbing; }
 .file-tile .th .badge { position: absolute; right: 6px; bottom: 6px; width: 26px; height: 26px; border-radius: 8px; display: grid; place-items: center; background: rgba(20, 22, 26, .62); color: #ececf0; }
 .file-tile .th .badge svg { width: 16px; height: 16px; }
 .file-tile .ico-big { display: grid; justify-items: center; gap: 4px; color: var(--muted); }
@@ -806,9 +748,7 @@ html[data-voice="making"] .act[data-speak]::after,
 .files-acts .pill { display: inline-flex; align-items: center; gap: 5px; }
 article.flash { animation: flash 1.6s ease-out; }
 @keyframes flash { 0%, 30% { background: color-mix(in srgb, var(--accent) 16%, transparent); } }
-.m3 .stage .tools button.sound.on { color: var(--accent); }
-.m3 .stage .tools button.sound:disabled { opacity: .5; }
-/* Previews of what a file really holds (files.js): 3D renders and waveforms are drawn whole. */
+/* Previews of what a file really holds (files.js): waveforms are drawn whole. */
 .file-tile .th .pic img { object-fit: cover; }
 .file-tile .th .pic.wave img { object-fit: contain; }
 .file-tile .th .pic img[src$="/thumb"] { background: radial-gradient(120% 90% at 50% 35%, #3a3d46, #17181c); }
@@ -819,8 +759,6 @@ article.flash { animation: flash 1.6s ease-out; }
 .staged.failed { border-color: color-mix(in srgb, var(--bad) 55%, var(--line)); flex-wrap: wrap; }
 .staged.failed .nm { color: var(--bad); white-space: normal; }
 .step.card-step .chev { visibility: hidden; }
-.step .ask details.other summary { cursor: pointer; font-size: 14px; color: var(--muted); padding: 2px 0; }
-.step .ask details.other form { margin-top: 6px; }
 /* The video's maker (Wan 2.2 or H3 with its sound) and its length, side by side; on a phone they wrap. */
 .video-choice { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .staged .video-choice { flex: 1 1 auto; }
@@ -830,75 +768,6 @@ article.flash { animation: flash 1.6s ease-out; }
 /* The label sits on the button's middle, not on a baseline pushed down by the height. */
 .m3 .line-acts.go .pill b { line-height: 1; display: block; }
 
-/* The video editor uses MAG's own segmented buttons, icon actions and links.
-   No second card, no custom colors, and no inline toolbar overflow. */
-.voiceover { width: min(100%, 580px); min-width: 0; display: flex; flex-direction: column; gap: 5px; }
-.voiceover video { display: block; width: 100%; max-height: 60vh; border-radius: 10px; background: #000; }
-.voiceover .voice-controls { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 2px 0; min-width: 0; }
-.voiceover .voice-lanes { flex: 0 1 auto; min-width: 0; }
-.voiceover .voice-lanes button { display: inline-flex; align-items: center; justify-content: center; gap: 5px; padding: 6px 9px; white-space: nowrap; font-size: 12.5px; }
-.voiceover .voice-take-dot { width: 6px; height: 6px; flex: none; border-radius: 50%; background: var(--accent); opacity: 0; }
-.voiceover .voice-lanes button.has-take .voice-take-dot { opacity: 1; }
-.voiceover .voice-actions { display: flex; flex: none; align-items: center; justify-content: flex-end; gap: 2px; }
-.voiceover .voice-actions .icon-btn { width: 36px; height: 36px; }
-.voiceover .voice-actions .icon-btn svg { width: 19px; height: 19px; }
-.voiceover .voice-actions .icon-btn.voice-recording,
-.voiceover .voice-actions .icon-btn.voice-discard { color: var(--bad); }
-.voiceover .voice-actions .icon-btn[hidden] { display: none; }
-.voiceover .voice-melody { display: flex; align-items: center; gap: 6px; min-width: 0; padding: 4px 6px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); }
-.voiceover .voice-melody .icon-btn { width: 32px; height: 32px; flex: none; }
-.voiceover .voice-melody .icon-btn svg { width: 18px; height: 18px; }
-.voiceover .voice-song-name { min-width: 0; flex: 1 1 auto; max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; color: var(--muted); }
-.voiceover .voice-remove { flex: none; width: 28px; height: 28px; padding: 5px; }
-.voiceover .voice-remove svg { width: 15px; height: 15px; }
-.voiceover .voice-levels { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 7px; padding: 1px 0; }
-.voiceover .voice-levels[hidden] { display: none; }
-.voiceover .voice-level { min-width: 0; display: flex; flex-direction: column; gap: 3px; font-size: 11px; color: var(--muted); }
-.voiceover .voice-level input { width: 100%; min-width: 0; accent-color: var(--accent); height: 18px; margin: 0; }
-@media (max-width: 420px) { .voiceover .voice-levels { gap: 5px; } .voiceover .voice-level { font-size: 10px; } }
 .m3 .head .video-retry { flex: none; width: 36px; height: 36px; display: inline-flex; align-items: center; justify-content: center; }
 .m3 .head .video-retry svg { width: 18px; height: 18px; }
 .m3 .head .video-retry:disabled { opacity: .45; cursor: default; }
-.voiceover .voice-timeline { display: flex; flex-direction: column; gap: 5px; padding: 7px 8px; border: 1px solid var(--line); border-radius: 9px; min-width: 0; }
-.voiceover .voice-timeline[hidden] { display: none; }
-.voiceover .voice-ruler { display: flex; justify-content: space-between; gap: 8px; align-items: center; font: 11px ui-monospace,monospace; color: var(--muted); }
-.voiceover .voice-track-row { display: grid; grid-template-columns: 48px minmax(0,1fr); align-items: center; gap: 7px; }
-.voiceover .voice-track-row small { font-size: 11px; color: var(--muted); }
-.voiceover .voice-track { height: 24px; background: var(--surface); border: 1px solid var(--line); border-radius: 5px; position: relative; min-width: 0; touch-action: pan-y; }
-.voiceover .voice-clip { position: absolute; top: 2px; bottom: 2px; background: var(--accent); color: var(--bg); border-radius: 4px; min-width: 6px; display: flex; align-items: center; justify-content: center; font-size: 10px; overflow: visible; cursor: grab; touch-action: none; }
-.voiceover .voice-grip { position: absolute; top: -3px; bottom: -3px; width: 13px; background: var(--text); opacity: .85; border: 0; border-radius: 3px; padding: 0; cursor: ew-resize; touch-action: none; }
-.voiceover .voice-grip.left { left: -5px; }
-.voiceover .voice-grip.right { right: -5px; }
-.voiceover .voice-source-grip { position: absolute; top: -2px; bottom: -2px; width: 15px; transform: translateX(-50%); border: 0; background: var(--accent); border-radius: 4px; cursor: ew-resize; touch-action: none; }
-.voiceover .voice-video-span { display: block; position: absolute; inset: 3px; background: var(--muted); opacity: .25; border-radius: 3px; }
-.voiceover .voice-playhead { position: absolute; top: -3px; bottom: -3px; border-left: 2px solid var(--accent); pointer-events: none; z-index: 2; }
-.voiceover .voice-track.video-track { cursor: crosshair; }
-.voiceover .voice-grip:focus-visible, .voiceover .voice-source-grip:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.voiceover .voice-footer { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
-.voiceover .voice-status { color: var(--muted); font-size: 12.5px; line-height: 1.4; }
-.voiceover .voice-status:empty { display: none; }
-.voiceover .voice-status.err { color: var(--bad); }
-@media (max-width: 420px) {
-  .voiceover .voice-controls { flex-wrap: wrap; }
-  .voiceover .voice-lanes { flex: 1 1 auto; }
-  .voiceover .voice-lanes button { padding: 6px 7px; font-size: 12px; }
-  .voiceover .voice-actions { margin-left: auto; }
-  .voiceover .voice-melody { flex-wrap: wrap; }
-  .voiceover .voice-song-name { max-width: none; }
-}
-
-/* Owner's self-orientation: a quiet disclosure, separate from chat content. */
-.msg > .self-orientation { margin: .2rem 0 .4rem; font-size: .78em; color: var(--muted, #888); }
-.msg > .self-orientation[hidden] { display: none; }
-.self-orientation > summary { cursor: pointer; max-width: 100%; opacity: 1; white-space: normal; }
-.self-orientation > summary:hover, .self-orientation[open] > summary { opacity: 1; }
-.self-orientation-body { margin: .35rem 0 .1rem .45rem; padding-left: .65rem; border-left: 1px solid var(--line, #8885); line-height: 1.45; overflow-wrap: anywhere; white-space: pre-wrap; }
-.self-orientation-body > div + div { margin-top: .2rem; }
-.self-orientation-body b { font-weight: 600; }
-
-/* Private self profiles in the existing Thoughts settings card. */
-.self-profile { padding: 12px 16px; border-top: 1px solid var(--line); display: grid; gap: 9px; }
-.self-profile > b { font-size: .9rem; }
-.self-profile-field { display: grid; gap: 4px; color: var(--muted); font-size: .8rem; }
-.self-profile-field input { width: 100%; min-width: 0; }
-.self-profile-status { display: flex; align-items: center; justify-content: space-between; gap: 8px; }

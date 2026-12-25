@@ -62,7 +62,7 @@ const doc = {
 const env = {
   window, document: doc, navigator: {},
   Worker: FakeWorker, fetch() {}, URLSearchParams,
-  localStorage: { getItem() { return null; }, setItem() {} },
+  localStorage: { kept: {}, getItem(k) { return this.kept[k] ?? null; }, setItem(k, v) { this.kept[k] = v; } },
   performance: { now() { return 1000; } },
   setTimeout: later, clearTimeout: id => tasks.delete(id),
   setInterval: every, clearInterval: id => intervals.delete(id),
@@ -85,7 +85,7 @@ const advance = async (time) => {
 };
 (async () => {
   const playing = window.MAG.speaking;
-  assert(playing.startFrom('1', 1.5));
+  assert((window.MAG.voices.set({ rate: 1.5 }), window.MAG.speak({ id: '1' })));
   await tick();
   assert(running, 'WebAudio created from click');
   assert.equal(running.sources.length, 1, 'one waveform scheduled');
@@ -112,7 +112,8 @@ const advance = async (time) => {
 
   // Stop while a source is outstanding: no leaked pending completion
   // promise may resume playback from a stale callback.
-  assert(playing.startFrom('1', 2));
+  playing.stop();
+  assert((window.MAG.voices.set({ rate: 2 }), window.MAG.speak({ id: '1' })));
   await tick();
   assert.equal(running.sources.length, 1, 'second run creates a fresh context, stopping all old sources');
   assert.equal(running.sources[0].buffer.duration, 0.5,

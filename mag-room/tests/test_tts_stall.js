@@ -56,7 +56,7 @@ const document = {
 const ctx = {
   window, document, Worker: FakeWorker, fetch() {}, navigator: {},
   URLSearchParams, // VM contexts do not inherit Node's URLSearchParams global
-  localStorage: { getItem: () => null, setItem() {} },
+  localStorage: { kept: {}, getItem(k) { return this.kept[k] ?? null; }, setItem(k, v) { this.kept[k] = v; } },
   performance: { now: () => now },
   setTimeout: later, clearTimeout: (id) => timers.delete(id),
   setInterval: every, clearInterval: (id) => intervals.delete(id),
@@ -65,7 +65,7 @@ const ctx = {
 (async () => {
   vm.runInNewContext(src, ctx, { filename: 'speak.js' });
   const speaking = window.MAG.speaking;
-  assert(speaking.startFrom('0001', 2), 'a click starts reading');
+  assert((window.MAG.voices.set({ rate: 2 }), window.MAG.speak({ id: '0001' })), 'a click starts reading');
   for (let i = 0; i < 40; i++) await Promise.resolve();
   const spoken = calls.filter(x => x.type === 'speak');
   assert(spoken.length > 0, 'a worker speech request was submitted');
@@ -92,7 +92,7 @@ const ctx = {
     'stopped producer does not enqueue more audio work');
 
   // The normal one-message control must not inherit a stale queue/monitor.
-  assert(speaking.startFrom('0001', 1.25));
+  assert((window.MAG.voices.set({ rate: 1.25 }), window.MAG.speak({ id: '0001' })));
   for (let i = 0; i < 30; i++) await Promise.resolve();
   assert.equal(intervals.size, 1);
   speaking.stop();

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Browser timeline regression: every multi-step task is ONE expandable
+// Browser timeline regression: the steps of an answer are ONE expandable
 // history, with its live browser outside the fold. jsdom also checks a
 // 390px mobile content surface (real Chrome layout is a separate smoke run).
 'use strict';
@@ -28,7 +28,7 @@ if (document.readyState !== 'complete') document.dispatchEvent(new window.Event(
 const S = MAG.state, test = window.__testGoalTimeline;
 assert(test && typeof test.renderAll === 'function', 'timeline test hook not installed');
 S.you = { role: 'owner', name: 'Chris' };
-S.bots = [{ id: 'lena', name: 'Gemma', goal: {id: 'g1', state: 'active', progress: 'running'} }];
+S.bots = [{ id: 'lena', name: 'Gemma' }];
 MAG.liveView = (bot) => {
   const node = document.createElement('div');
   node.className = 'live'; node.dataset.bot = bot;
@@ -39,7 +39,7 @@ const step = (tool, title, state, started, ended, approval) =>
   ({ k: 'step', tool, title, state, t0: started, t1: ended,
       input: {}, output: '', ...(approval ? { approval } : {}) });
 const first = {
-  id: '0002', from: 'lena', role: 'bot', goal_id: 'g1',
+  id: '0002', from: 'lena', role: 'bot',
   ts: t, state: 'streaming', parts: [
     step('browser_open', 'Öffnet eine Seite', 'ok', t, t + 3000),
     step('browser_type', 'Tippt Suchbegriff', 'running', t + 3000, null),
@@ -48,7 +48,7 @@ const first = {
 S.messages.set(first.id, first);
 test.renderAll();
 let groups = document.querySelectorAll('.goal-group');
-assert.strictEqual(groups.length, 1, 'one task -> one group, not two cards');
+assert.strictEqual(groups.length, 1, 'one answer -> one group, not two cards');
 assert(groups[0].open, 'live task defaults expanded');
 assert(groups[0].classList.contains('running'));
 assert.strictEqual(groups[0].querySelector('.goal-count').textContent, '2 Schritte');
@@ -80,56 +80,52 @@ allow.click();
 assert(allow.disabled);
 const approvalRestored = new Promise(resolve => setImmediate(resolve)).then(() => assert(!allow.disabled, 'can decide after transport failure'));
 
-// Multiple server messages belonging to the same goal are still one group.
+// A later answer has a group of its own; the first one stays as it was.
 first.state = 'done';
 first.parts[1].state = 'ok'; first.parts[1].t1 = t + 6000;
 first.parts[2].state = 'ok'; first.parts[2].t1 = t + 7000;
-const second = {id: '0003', from: 'lena', role: 'bot', goal_id: 'g1', ts: t + 7000,
+const second = {id: '0003', from: 'lena', role: 'bot', ts: t + 7000,
   state: 'streaming', parts: [step('browser_scroll','Scrollt auf der Seite','running',t+7000,null)], text: ''};
 S.messages.set(second.id, second);
 test.upsert(first, false);
 test.upsert(second, true);
-groups = document.querySelectorAll('.goal-group');
-assert.strictEqual(groups.length, 1, 'multi-turn goal must not split into multiple groups');
-assert.strictEqual(groups[0].querySelector('.goal-count').textContent, '4 Schritte');
-assert.strictEqual(groups[0].querySelectorAll('.goal-steps > .step').length, 4);
-assert.strictEqual(groups[0].querySelector('.step.current .title').textContent, 'Scrollt auf der Seite');
-assert(document.querySelector('[data-id="0003"]').hidden, 'step-only continuation must not leave a blank message');
+const group = (m) => document.querySelector('[data-id="' + m.id + '"] .goal-group');
+const status = (m) => group(m).querySelector('.goal-status').textContent;
+assert.strictEqual(document.querySelectorAll('.goal-group').length, 2, 'one group per answer');
+assert.strictEqual(group(first).querySelector('.goal-count').textContent, '3 Schritte');
+assert.strictEqual(group(second).querySelector('.step.current .title').textContent, 'Scrollt auf der Seite');
+assert.strictEqual(status(first), 'Ausgeführt');
+assert.strictEqual(status(second), 'Läuft');
+assert.strictEqual(group(first).open, false, 'a finished answer is collapsed');
 
-// Once finished, the whole history is collapsed, but the result and browser remain.
+// Once finished, the history is collapsed, but the browser remains.
 second.parts[0].state = 'ok'; second.parts[0].t1 = t + 8000;
 second.state = 'done';
-S.bots[0].goal.state = 'done';
-S.bots[0].goal.progress = 'done';
 test.upsert(second, false);
-test.upsert(first, false);
-groups = document.querySelectorAll('.goal-group');
-assert.strictEqual(groups.length, 1);
-assert.strictEqual(groups[0].open, false, 'finished task auto-collapses');
-assert.strictEqual(groups[0].querySelector('.goal-count').textContent, '4 Schritte');
-assert(groups[0].querySelector('.goal-duration').textContent, 'duration not visible');
-assert(document.querySelector('.goal-browser'), 'collapsed history must not hide browser launcher');
-groups[0].querySelector('summary').click();
-assert(groups[0].open && groups[0].classList.contains('history-open'), 'history is expandable on tap');
-test.upsert(first, false);
-assert(document.querySelector('.goal-group').open, 'user expansion survives a refreshed message');
+assert.strictEqual(group(second).open, false, 'finished work auto-collapses');
+assert(group(second).querySelector('.goal-duration').textContent, 'duration not visible');
+const launcher = () => document.querySelector('[data-id="0003"] .goal-browser');
+assert(launcher(), 'collapsed history must not hide browser launcher');
+group(second).querySelector('summary').click();
+assert(group(second).open && group(second).classList.contains('history-open'), 'history is expandable on tap');
+test.upsert(second, false);
+assert(group(second).open, 'user expansion survives a refreshed message');
 
-// "Live bedienen" holds: Chris opens the browser of a finished task, and
+// "Live bedienen" holds: Chris opens the browser of finished work, and
 // later step updates neither close it nor move the live node he touches.
-const browser = document.querySelector('.goal-browser');
-assert.strictEqual(browser.open, false, 'finished task: browser launcher closed');
+const browser = launcher();
+assert.strictEqual(browser.open, false, 'finished work: browser launcher closed');
 browser.querySelector('summary').click();
 assert(browser.open, 'a tap opens the live browser');
 browser.dispatchEvent(new window.Event('toggle'));
 const live = browser.querySelector('.live');
 assert(live, 'opening attaches the live view');
 test.refreshGroup(second);
-test.refreshGroup(first);
-assert.strictEqual(document.querySelector('.goal-browser'), browser, 'a step update keeps the browser in place');
+assert.strictEqual(launcher(), browser, 'a step update keeps the browser in place');
 assert(browser.open, 'a step update does not close what Chris opened');
 assert.strictEqual(browser.querySelector('.live'), live, 'the live node is not moved');
-test.upsert(first, false);
-assert(document.querySelector('.goal-browser').open, 'his choice survives a rebuilt message');
+test.upsert(second, false);
+assert(launcher().open, 'his choice survives a rebuilt message');
 
 // Mobile: stable narrow layout, no forced minimum widths or hidden live controls.
 assert(read('app.css').includes('@media (max-width: 430px)'), 'phone-specific compact group style missing');
@@ -166,18 +162,10 @@ scroll.scrollTop = 580;
 scroll.dispatchEvent(new window.Event('scroll'));
 jump.click();
 assert.strictEqual(jump.hidden, true, 'jump arrow always explicitly restores following');
-S.bots[0].goal = { id: 'g1', state: 'active', progress: 'paused', retry_at_ms: Date.now() + 60000 };
-test.refreshGroup(first);
-assert.match(document.querySelector('.goal-status').textContent, /^Fortsetzung ab /);
-S.bots[0].goal.state = 'blocked';
-test.refreshGroup(first);
-assert.equal(document.querySelector('.goal-status').textContent, 'Blockiert');
-S.bots[0].goal = null;
-second.state = 'stopped';
-test.refreshGroup(first);
-assert.equal(document.querySelector('.goal-status').textContent, 'Gestoppt');
-second.state = 'error';
-test.refreshGroup(first);
-assert.equal(document.querySelector('.goal-status').textContent, 'Fehlgeschlagen');
+for (const [state, text] of [['stopped', 'Gestoppt'], ['error', 'Fehlgeschlagen']]) {
+  second.state = state;
+  test.refreshGroup(second);
+  assert.equal(status(second), text);
+}
 approvalRestored.finally(() => window.close());
 console.log('goal group timeline ok (desktop state + 390px mobile rules)');

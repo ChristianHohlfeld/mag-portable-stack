@@ -56,14 +56,14 @@ const document = {
 };
 vm.runInNewContext(source, {
   window, document, navigator: {}, Worker: FakeWorker, fetch() {}, URLSearchParams,
-  localStorage: { getItem() { return null; }, setItem() {} },
+  localStorage: { kept: {}, getItem(k) { return this.kept[k] ?? null; }, setItem(k, v) { this.kept[k] = v; } },
   performance: { now() { return 1000; } },
   setTimeout() { return 1; }, clearTimeout() {}, setInterval() { return 2; }, clearInterval() {},
   console
 }, { filename: 'speak.js' });
 (async () => {
   const tick = async () => { for (let i = 0; i < 40; i++) await Promise.resolve(); };
-  assert.equal(window.MAG.speaking.startFrom('1', 1), true);
+  assert.equal((window.MAG.voices.set({ rate: 1 }), window.MAG.speak({ id: '1' })), true);
   await tick();
   const speakAt = calls.findIndex((c) => c.startsWith('speak:'));
   assert(speakAt >= 0, 'a sentence was sent to the model');

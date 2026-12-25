@@ -1,9 +1,7 @@
 // A small WebGL2 viewer for the 3D results in the chat: an orbit camera with
 // inertia, pinch or wheel zoom and two-finger pan in fullscreen, double tap
 // to reset. No library. It shows the model of photo-to-3D (one mesh, one
-// base-colour texture) and plays a scene: several figures on a ground, each
-// moved by the animation of the file (as a whole, and limb by limb where it
-// has a skeleton), with the camera staying on them.
+// base-colour texture) or any other GLB, standing still.
 'use strict';
 (function () {
   const { MAG } = window;
@@ -51,12 +49,16 @@
     try {
     // The nodes of the scene, parents before their children.
     const nodes = (json.nodes || []).map((n) => ({ t: n.translation || [0, 0, 0], r: n.rotation || [0, 0, 0, 1], s: n.scale || [1, 1, 1],
-      fixed: n.matrix ? new Float32Array(n.matrix) : null, parent: -1, kids: n.children || [], mesh: n.mesh, skin: n.skin, moves: false }));
+      fixed: n.matrix ? new Float32Array(n.matrix) : null, parent: -1, kids: n.children || [], mesh: n.mesh, skin: n.skin }));
     nodes.forEach((n, i) => n.kids.forEach((k) => { if (nodes[k]) nodes[k].parent = i; }));
     const order = [];
     const visit = (i) => { if (nodes[i] && !order.includes(i)) { order.push(i); nodes[i].kids.forEach(visit); } };
     (json.scenes?.[json.scene ?? 0]?.nodes ?? nodes.map((n, i) => i).filter((i) => nodes[i].parent < 0)).forEach(visit);
 
+    for (const index of order) {
+      const node = nodes[index], local = node.fixed || place(node.t, node.r, node.s);
+      node.world = node.parent >= 0 ? mul(nodes[node.parent].world, local) : local;
+    }
     const draws = [];
     for (const index of order)
       for (const prim of json.meshes?.[nodes[index].mesh]?.primitives || []) {
@@ -75,48 +77,18 @@
         const pbr = json.materials?.[prim.material ?? 0]?.pbrMetallicRoughness || {};
         const tex = pbr.baseColorTexture?.index;
         const image = uv && tex !== undefined ? await picture(json.textures?.[tex]?.source) : null;
-        // A plain colour of the material (the ground of a scene); bare geometry is grey.
+        // A plain colour of the material; bare geometry is grey.
         const tint = pbr.baseColorFactor ? pbr.baseColorFactor.slice(0, 3).map((v) => Math.pow(clamp(v, 0, 1), 1 / 2.2)) : image || col ? [1, 1, 1] : [0.76, 0.76, 0.76];
         const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
         for (let i = 0; i < pos.length; i += 3)
           for (let k = 0; k < 3; k++) { min[k] = Math.min(min[k], pos[i + k]); max[k] = Math.max(max[k], pos[i + k]); }
-        // A skeleton: every vertex follows up to four bones.
-        let skin = null;
-        const bound = json.skins?.[nodes[index].skin];
-        if (bound && bound.joints?.length <= BONES && bound.inverseBindMatrices !== undefined && prim.attributes.JOINTS_0 !== undefined && prim.attributes.WEIGHTS_0 !== undefined) {
-          const weights = accessor(prim.attributes.WEIGHTS_0), full = weights.type === 5121 ? 255 : weights.type === 5123 ? 65535 : 1;
-          skin = { joints: bound.joints, inverse: accessor(bound.inverseBindMatrices).data, bones: new Float32Array(accessor(prim.attributes.JOINTS_0).data),
-            weights: full === 1 ? weights.data : Float32Array.from(weights.data, (v) => v / full) };
-        }
-        draws.push({ node: index, pos, colors, uv, indices, image, tint, min, max, skin });
+        // A mesh on a skeleton stands as it was modelled; its node does not move it.
+        draws.push({ world: nodes[index].skin === undefined ? nodes[index].world : identity, pos, colors, uv, indices, image, tint, min, max });
       }
     if (!draws.length) throw new Error('Geometrie fehlt');
 
-    // Every channel of every animation plays together, as one film.
-    const clips = [];
-    let duration = 0;
-    for (const anim of json.animations || [])
-      for (const channel of anim.channels || []) {
-        const sampler = anim.samplers?.[channel.sampler], node = nodes[channel.target?.node], path = channel.target?.path;
-        if (!sampler || !node || !['translation', 'rotation', 'scale'].includes(path)) continue;
-        const times = accessor(sampler.input).data, width = path === 'rotation' ? 4 : 3;
-        let values = accessor(sampler.output).data;
-        if (sampler.interpolation === 'CUBICSPLINE') { // the values without their tangents
-          const plain = new Float32Array(times.length * width);
-          for (let k = 0; k < times.length; k++)
-            for (let j = 0; j < width; j++) plain[k * width + j] = values[(k * 3 + 1) * width + j];
-          values = plain;
-        }
-        if (!times.length || values.length < times.length * width) continue;
-        clips.push({ node: channel.target.node, path, times, values, width, step: sampler.interpolation === 'STEP' });
-        node.moves = true;
-        duration = Math.max(duration, times[times.length - 1]);
-      }
-    for (const index of order) if (nodes[index].parent >= 0 && nodes[nodes[index].parent].moves) nodes[index].moves = true;
-    // How the scene wants to be seen (a camera move its maker asked for): orbit, high, low, wide, close.
-    const shot = String(json.scenes?.[json.scene ?? 0]?.extras?.mag_camera || '');
     if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
-    return { nodes, order, draws, clips, duration, shot, closePictures };
+    return { draws, closePictures };
     } catch (err) { closePictures(); throw err; }
   }
 
@@ -136,12 +108,11 @@
       t[0], t[1], t[2], 1]);
   };
   const identity = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
-  const BONES = 40; // of one figure
 
   // Orbit camera around the model: a real perspective, turning with inertia.
-  // A model turns slowly until the first touch; a scene plays instead. In the
-  // timeline a finger turns sideways and the page still scrolls; fullscreen
-  // gives every axis, pinch zoom and two-finger pan.
+  // It turns slowly until the first touch. In the timeline a finger turns
+  // sideways and the page still scrolls; fullscreen gives every axis, pinch
+  // zoom and two-finger pan.
   function start(canvas, scene, record) {
     const gl = canvas.getContext('webgl2', { antialias: true, alpha: true });
     if (!gl) throw new Error('WebGL2 fehlt auf diesem Gerät');
@@ -170,25 +141,18 @@
     const buffer = () => { const made = gl.createBuffer(); buffers.push(made); return made; };
     program = gl.createProgram();
     gl.attachShader(program, compile(gl.VERTEX_SHADER,
-      '#version 300 es\nin vec3 p;in vec3 c;in vec2 t;in vec4 j;in vec4 g;out vec3 vc;out vec2 vt;out vec3 vp;out vec3 vw;uniform mat4 wm;uniform mat4 vm;uniform mat4 pr;' +
-      'uniform bool skinned;uniform mat4 bones[' + BONES + '];' +
-      'void main(){vc=c;vt=t;mat4 m=wm;if(skinned)m=g.x*bones[int(j.x)]+g.y*bones[int(j.y)]+g.z*bones[int(j.z)]+g.w*bones[int(j.w)];' +
-      'vec4 w=m*vec4(p,1.);vw=w.xyz;vec4 e=vm*w;vp=e.xyz;gl_Position=pr*e;}'));
+      '#version 300 es\nin vec3 p;in vec3 c;in vec2 t;out vec3 vc;out vec2 vt;out vec3 vp;uniform mat4 wm;uniform mat4 vm;uniform mat4 pr;' +
+      'void main(){vc=c;vt=t;vec4 e=vm*wm*vec4(p,1.);vp=e.xyz;gl_Position=pr*e;}'));
     // Unlit (the texture is baked colour); a little facing-ratio shade gives the shape depth.
-    // On the ground of a scene every figure casts a soft shadow of its own outline:
-    // blob = where it stands and how dark, axes = the ground under it as a unit circle.
     gl.attachShader(program, compile(gl.FRAGMENT_SHADER,
-      '#version 300 es\nprecision highp float;in vec3 vc;in vec2 vt;in vec3 vp;in vec3 vw;uniform bool useTex;uniform sampler2D base;uniform vec3 tint;' +
-      'uniform int blobs;uniform vec4 blob[8];uniform vec4 axes[8];out vec4 o;' +
-      'void main(){vec3 n=normalize(cross(dFdx(vp),dFdy(vp)));vec3 col=(useTex?texture(base,vt).rgb:vc)*tint;float dark=0.;' +
-      'for(int i=0;i<8;i++){if(i>=blobs)break;vec2 d=vw.xz-blob[i].xy;' +
-      'dark=max(dark,blob[i].z*(1.-smoothstep(.25,1.,length(vec2(dot(d,axes[i].xy),dot(d,axes[i].zw))))));}' +
-      'o=vec4(col*(0.84+0.16*abs(n.z))*(1.-dark),1.);}'));
+      '#version 300 es\nprecision highp float;in vec3 vc;in vec2 vt;in vec3 vp;uniform bool useTex;uniform sampler2D base;uniform vec3 tint;out vec4 o;' +
+      'void main(){vec3 n=normalize(cross(dFdx(vp),dFdy(vp)));vec3 col=(useTex?texture(base,vt).rgb:vc)*tint;' +
+      'o=vec4(col*(0.84+0.16*abs(n.z)),1.);}'));
     gl.linkProgram(program);
     if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error('Shader');
     gl.useProgram(program);
     const uniform = (name) => gl.getUniformLocation(program, name);
-    const uWm = uniform('wm'), uVm = uniform('vm'), uPr = uniform('pr'), uTex = uniform('useTex'), uTint = uniform('tint'), uBlobs = uniform('blobs'), uBlob = uniform('blob'), uAxes = uniform('axes'), uSkinned = uniform('skinned'), uBones = uniform('bones');
+    const uWm = uniform('wm'), uVm = uniform('vm'), uPr = uniform('pr'), uTex = uniform('useTex'), uTint = uniform('tint');
     gl.uniform1i(uniform('base'), 0);
     const texture = (image) => {
       if (textures.has(image)) return textures.get(image);
@@ -218,120 +182,36 @@
       attribute('p', mesh.pos, 3);
       attribute('c', mesh.colors, 3);
       attribute('t', mesh.uv || new Float32Array((mesh.pos.length / 3) * 2), 2);
-      if (mesh.skin) { attribute('j', mesh.skin.bones, 4); attribute('g', mesh.skin.weights, 4); }
       let count = mesh.pos.length / 3;
       if (mesh.indices) {
         gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, buffer());
         gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, mesh.indices, gl.STATIC_DRAW);
         count = mesh.indices.length;
       }
-      // A figure on a skeleton is where its first bone has taken it; anything else where its node is.
-      const node = scene.nodes[mesh.node], root = mesh.skin ? scene.nodes[mesh.skin.joints[0]] : null;
-      const at = () => (root ? mul(root.world || identity, mesh.skin.inverse.subarray(0, 16)) : node.world || identity);
-      return { vao, count, mesh, node, at, moves: root ? root.moves : node.moves, texture: mesh.uv && mesh.image ? texture(mesh.image) : null };
+      return { vao, count, mesh, texture: mesh.uv && mesh.image ? texture(mesh.image) : null };
     });
     gl.bindVertexArray(null);
 
-    // ---- the pose at a moment of the film -----------------------------------
-    const cursors = scene.clips.map(() => 0);
-    function pose(time) {
-      scene.clips.forEach((clip, n) => {
-        const { times, values, width } = clip, last = times.length - 1;
-        let k = cursors[n];
-        if (k > last || times[k] > time) k = 0;
-        while (k < last && times[k + 1] <= time) k++;
-        cursors[n] = k;
-        const next = Math.min(last, k + 1), span = times[next] - times[k];
-        const f = clip.step || span <= 0 ? 0 : clamp((time - times[k]) / span, 0, 1);
-        const out = new Array(width);
-        // A rotation takes the short way round.
-        let sign = 1;
-        if (width === 4) {
-          let dot = 0;
-          for (let j = 0; j < 4; j++) dot += values[k * 4 + j] * values[next * 4 + j];
-          if (dot < 0) sign = -1;
-        }
-        for (let j = 0; j < width; j++) out[j] = values[k * width + j] * (1 - f) + sign * values[next * width + j] * f;
-        if (width === 4) { const len = Math.hypot(...out) || 1; for (let j = 0; j < 4; j++) out[j] /= len; }
-        scene.nodes[clip.node][clip.path === 'translation' ? 't' : clip.path === 'rotation' ? 'r' : 's'] = out;
-      });
-      for (const index of scene.order) {
-        const node = scene.nodes[index], local = node.fixed || place(node.t, node.r, node.s);
-        node.world = node.parent >= 0 ? mul(scene.nodes[node.parent].world, local) : local;
-      }
-    }
-    // The box around a set of draws as they stand now.
-    function bounds(list) {
-      const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
-      for (const item of list) {
-        const { min, max } = item.mesh, m = item.at();
-        for (let corner = 0; corner < 8; corner++) {
-          const x = corner & 1 ? max[0] : min[0], y = corner & 2 ? max[1] : min[1], z = corner & 4 ? max[2] : min[2];
-          for (let k = 0; k < 3; k++) {
-            const v = m[k] * x + m[4 + k] * y + m[8 + k] * z + m[12 + k];
-            lo[k] = Math.min(lo[k], v);
-            hi[k] = Math.max(hi[k], v);
-          }
+    // The box around everything; the camera looks at its middle.
+    const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+    for (const { mesh: { min, max, world: m } } of items)
+      for (let corner = 0; corner < 8; corner++) {
+        const x = corner & 1 ? max[0] : min[0], y = corner & 2 ? max[1] : min[1], z = corner & 4 ? max[2] : min[2];
+        for (let k = 0; k < 3; k++) {
+          const v = m[k] * x + m[4 + k] * y + m[8 + k] * z + m[12 + k];
+          lo[k] = Math.min(lo[k], v);
+          hi[k] = Math.max(hi[k], v);
         }
       }
-      return { lo, hi };
-    }
-
-    // ---- what the camera looks at -------------------------------------------
-    // A model: its box. A scene: the figures that move, moment by moment, so
-    // the view stays on them and comes closer when they do (the ground is
-    // only what they stand on).
-    const playable = scene.duration > 0;
-    const actors = items.filter((item) => item.moves), cast = playable && actors.length ? actors : items;
-    const floor = playable ? items.filter((item) => !item.moves) : [];
-    pose(0);
-    const whole = bounds(items), size = whole.hi.map((v, i) => v - whole.lo[i]);
-    const framed = bounds(cast), unit = 2 / Math.max(...framed.hi.map((v, i) => v - framed.lo[i]), 1e-5);
-    const reach = Math.max(0.5, (Math.hypot(...size) / 2) * unit); // of the sphere around everything
-    const track = [];
-    const stops = playable ? Math.max(2, Math.ceil(scene.duration * 12)) : 1;
-    let travel = [0, 0];
-    for (let k = 0; k < stops; k++) {
-      pose(playable ? (scene.duration * k) / (stops - 1) : 0);
-      const { lo, hi } = bounds(cast);
-      track.push({ c: lo.map((v, i) => (v + hi[i]) / 2), r: Math.max(playable ? 0.3 : 0.5, (Math.hypot(...hi.map((v, i) => v - lo[i])) / 2) * unit),
-        h: hi.map((v, i) => Math.max(0.12, ((v - lo[i]) / 2) * unit)) });
-      if (playable && (k === 0 || k === stops - 1))
-        for (const item of actors) { const m = item.at(); travel[0] += (k ? 1 : -1) * m[12]; travel[1] += (k ? 1 : -1) * m[14]; }
-    }
-    // A calm camera: each moment is the average of about a second around it.
-    const calm = track.map((_, k) => {
-      const c = [0, 0, 0], h = [0, 0, 0];
-      let r = 0, n = 0;
-      for (let j = Math.max(0, k - 7); j <= Math.min(stops - 1, k + 7); j++, n++) {
-        r += track[j].r;
-        for (let i = 0; i < 3; i++) { c[i] += track[j].c[i]; h[i] = Math.max(h[i], track[j].h[i]); }
-      }
-      return { c: c.map((v) => v / n), r: r / n, h };
-    });
-    const focus = (time) => {
-      if (stops === 1) return calm[0];
-      const at = clamp(time / scene.duration, 0, 1) * (stops - 1), k = Math.min(stops - 2, Math.floor(at)), f = at - k;
-      return { c: calm[k].c.map((v, i) => v * (1 - f) + calm[k + 1].c[i] * f), r: calm[k].r * (1 - f) + calm[k + 1].r * f,
-        h: calm[k].h.map((v, i) => v * (1 - f) + calm[k + 1].h[i] * f) };
-    };
-
-    // A scene is seen from the side its figures move along, from where the
-    // photo was taken (-X); a model from the front quarter, as ever.
-    let side = Math.hypot(...travel) * unit > 0.05 ? Math.atan2(travel[1], travel[0]) : Math.PI / 2;
-    if (Math.sin(side) < -1e-6) side += Math.PI;
-    const shot = playable ? scene.shot : '';
-    const home = playable ? { yaw: side + 0.3, pitch: shot === 'high' ? 0.8 : shot === 'low' ? 0.02 : 0.2, zoom: shot === 'wide' ? 1.5 : shot === 'close' ? 0.72 : 1, panX: 0, panY: 0 }
-      : { yaw: 0.6, pitch: 0.22, zoom: 1, panX: 0, panY: 0 };
+    const size = hi.map((v, i) => v - lo[i]), center = lo.map((v, i) => (v + hi[i]) / 2);
+    const unit = 2 / Math.max(...size, 1e-5), radius = Math.max(0.5, (Math.hypot(...size) / 2) * unit);
+    const home = { yaw: 0.6, pitch: 0.22, zoom: 1, panX: 0, panY: 0 };
     const cam = { ...home };
-    // rad/s until the first touch: a model turns; a scene that asked for it goes once round while it plays.
-    const turn = playable ? (shot === 'orbit' ? (2 * Math.PI) / Math.max(4, scene.duration) : 0) : 0.35;
+    const turn = 0.35; // rad/s until the first touch
     let spin = turn;
     let velYaw = 0, velPitch = 0, visible = true, frame = 0, last = 0, lost = false;
-    let playing = playable, clock = 0;
     const stage = () => canvas.closest('.stage');
     const free = () => !!stage()?.classList.contains('fs');
-    const rest = 0.9; // the last picture stays for a moment before the film starts again
 
     function draw() {
       if (disposed || lost || !canvas.isConnected) return;
@@ -342,63 +222,21 @@
       gl.clearColor(0, 0, 0, 0);
       gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
       gl.enable(gl.DEPTH_TEST);
-      const time = playable ? Math.min(scene.duration, clock % (scene.duration + rest)) : 0;
-      if (playable) pose(time);
-      const { c: center, r: radius, h: box } = focus(time);
       const aspect = w / h, f = 1 / Math.tan((34 * Math.PI) / 360);
       const cy = Math.cos(cam.yaw), sy = Math.sin(cam.yaw), cx = Math.cos(cam.pitch), sx = Math.sin(cam.pitch);
-      let fit;
-      if (playable) {
-        // A scene: as close as the figures allow from where it is seen, so they fill the frame
-        // (also in a narrow portrait frame); the corners of their box as the camera sees them.
-        fit = 0;
-        for (let corner = 0; corner < 8; corner++) {
-          const x = corner & 1 ? box[0] : -box[0], y = corner & 2 ? box[1] : -box[1], z = corner & 4 ? box[2] : -box[2];
-          const vx = cy * x + sy * z, t = -sy * x + cy * z, vy = cx * y - sx * t, vz = sx * y + cx * t;
-          fit = Math.max(fit, vz + (1.1 * Math.abs(vx) * f) / aspect, vz + 1.1 * Math.abs(vy) * f);
-        }
-        fit = Math.max(fit, 1.2 * radius);
-      } else {
-        // A model: far enough to hold it at any angle, also in a narrow portrait frame.
-        fit = (1.06 * radius) / Math.sin(Math.atan(Math.min(1, aspect) / f));
-      }
-      const dist = cam.zoom * fit, near = Math.max(0.03, dist - 2.5 * reach), far = dist + 2.5 * reach;
+      // Far enough to hold it at any angle, also in a narrow portrait frame.
+      const fit = (1.06 * radius) / Math.sin(Math.atan(Math.min(1, aspect) / f));
+      const dist = cam.zoom * fit, near = Math.max(0.03, dist - 2.5 * radius), far = dist + 2.5 * radius;
       const model = new Float32Array([unit, 0, 0, 0, 0, unit, 0, 0, 0, 0, unit, 0, -center[0] * unit, -center[1] * unit, -center[2] * unit, 1]);
       const ry = new Float32Array([cy, 0, -sy, 0, 0, 1, 0, 0, sy, 0, cy, 0, 0, 0, 0, 1]);
       const rx = new Float32Array([1, 0, 0, 0, 0, cx, sx, 0, 0, -sx, cx, 0, 0, 0, 0, 1]);
       const move = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, cam.panX, cam.panY, -dist, 1]);
       gl.uniformMatrix4fv(uVm, false, mul(move, mul(rx, mul(ry, model))));
       gl.uniformMatrix4fv(uPr, false, new Float32Array([f / aspect, 0, 0, 0, 0, f, 0, 0, 0, 0, (far + near) / (near - far), -1, 0, 0, (2 * far * near) / (near - far), 0]));
-      // Where each figure stands, for its shadow on the ground: as long and as
-      // wide as the figure, fainter while it is in the air.
-      const shadows = [], shapes = [];
-      if (floor.length)
-        for (const item of actors.slice(0, 8)) {
-          const m = item.at(), { min, max } = item.mesh;
-          const mx = (min[0] + max[0]) / 2, mz = (min[2] + max[2]) / 2;
-          const along = Math.max(1e-5, max[0] - min[0]), across = Math.max(1e-5, max[2] - min[2]);
-          // Half the size of the shadow in the figure's own directions; a thin figure still has one.
-          const hx = 0.62 * Math.max(along, 0.4 * across), hz = 0.62 * Math.max(across, 0.4 * along);
-          const ex = m[0] * m[0] + m[2] * m[2] || 1, ez = m[8] * m[8] + m[10] * m[10] || 1;
-          const tall = Math.max(1e-5, (max[1] - min[1]) * Math.hypot(m[4], m[5], m[6]));
-          shadows.push(m[0] * mx + m[8] * mz + m[12], m[2] * mx + m[10] * mz + m[14], 0.36 / (1 + (4 * Math.max(0, m[13] - whole.lo[1])) / tall), 0);
-          shapes.push(m[0] / ex / hx, m[2] / ex / hx, m[8] / ez / hz, m[10] / ez / hz);
-        }
       for (const item of items) {
-        gl.uniformMatrix4fv(uWm, false, item.node.world || identity);
-        const skin = item.mesh.skin;
-        gl.uniform1i(uSkinned, skin ? 1 : 0);
-        if (skin) {
-          // Where every bone is now, against where it was when the figure was bound to it.
-          const bones = new Float32Array(16 * skin.joints.length);
-          skin.joints.forEach((joint, n) => bones.set(mul(scene.nodes[joint].world || identity, skin.inverse.subarray(16 * n, 16 * n + 16)), 16 * n));
-          gl.uniformMatrix4fv(uBones, false, bones);
-        }
+        gl.uniformMatrix4fv(uWm, false, item.mesh.world);
         gl.uniform1i(uTex, item.texture ? 1 : 0);
         gl.uniform3fv(uTint, item.mesh.tint);
-        const shaded = shadows.length && !item.moves;
-        gl.uniform1i(uBlobs, shaded ? shadows.length / 4 : 0);
-        if (shaded) { gl.uniform4fv(uBlob, new Float32Array(shadows)); gl.uniform4fv(uAxes, new Float32Array(shapes)); }
         if (item.texture) { gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, item.texture); }
         gl.bindVertexArray(item.vao);
         if (item.mesh.indices) gl.drawElements(gl.TRIANGLES, item.count, item.mesh.indices instanceof Uint32Array ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT, 0);
@@ -412,7 +250,6 @@
       const dt = Math.min(0.05, last ? (now - last) / 1000 : 0.016);
       last = now;
       const held = pointers.size > 0;
-      if (playing) clock += dt;
       if (!held) {
         cam.yaw += (spin + velYaw) * dt;
         cam.pitch = clamp(cam.pitch + velPitch * dt, -1.45, 1.45);
@@ -423,19 +260,11 @@
         if (Math.abs(velPitch) < 0.01) velPitch = 0;
       }
       draw();
-      if (visible && (held || playing || spin || velYaw || velPitch)) wake();
+      if (visible && (held || spin || velYaw || velPitch)) wake();
       else last = 0;
     }
     function wake() { if (!disposed && !frame && !lost && canvas.isConnected) frame = requestAnimationFrame(tick); }
-    const show = () => stage()?.classList.toggle('paused', playable && !playing);
-    const reset = () => { Object.assign(cam, home); velYaw = velPitch = 0; spin = turn; if (playable) { clock = 0; playing = true; show(); } wake(); };
-    // Play or pause; at the end of the film "play" starts it again.
-    const toggle = () => {
-      if (!playable) return;
-      playing = !playing;
-      show();
-      wake();
-    };
+    const reset = () => { Object.assign(cam, home); velYaw = velPitch = 0; spin = turn; wake(); };
 
     const pointers = new Map();
     let previous = null, lastTap = 0, lastPos = null, moved = 0, scrollGesture = false;
@@ -552,12 +381,8 @@
       canvas.onpointerdown = canvas.onpointermove = canvas.onpointerup =
         canvas.onpointercancel = canvas.onlostpointercapture = null;
     });
-    // Where the film is (seconds), for the voices that follow it.
-    const state = () => ({ time: playable ? clock % (scene.duration + rest) : 0, duration: scene.duration, playing: playable && playing });
-    canvas._viewer = { reset, toggle, state, dispose: () => drop(canvas) };
+    canvas._viewer = { reset, dispose: () => drop(canvas) };
     stage()?.classList.add('ready');
-    stage()?.classList.toggle('film', playable);
-    show();
     wake();
   }
 
@@ -582,7 +407,6 @@
     record.stage?._viewerFullscreenLeave?.();
     record.release?.();
     record.scene?.closePictures();
-    canvas.dispatchEvent(new Event('magviewerdispose'));
   }
   function fail(canvas, record, err) {
     if (records.get(canvas) !== record) return;
@@ -616,7 +440,6 @@
 
   MAG.viewer3d = {
     reset(canvas) { canvas._viewer?.reset(); },
-    toggle(canvas) { canvas._viewer?.toggle(); },
     attach(canvas, url, now) {
       const prior = records.get(canvas);
       if (prior?.url === url) return;

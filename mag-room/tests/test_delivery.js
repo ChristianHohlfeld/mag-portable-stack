@@ -56,8 +56,8 @@ async function run() {
   await tick();
   assert.equal(input.value, '');
 
-  // Two selected objects, connection lost after sending the second.
-  // Resume must keep the original scene, file and delivery ID.
+  // Every object by itself, two of them, connection lost after sending the second.
+  // Resume must keep the original file and delivery ID.
   const posted = [], api = mag.api;
   let uploads = 0;
   Object.defineProperty(w, 'Image', { value: class {
@@ -69,15 +69,16 @@ async function run() {
   w.HTMLCanvasElement.prototype.toDataURL = () => 'data:,';
   w.HTMLCanvasElement.prototype.toBlob = cb => cb(new w.Blob(['test']));
   mag.api = async (_, url, body) => {
-    if (url === '/api/3d/select') return { width: 2, height: 2, room: { width: 1 },
-      masks: [0, 1].map(x => ({ png: 'AA==', box: [0, 0, 2, 2], place: { x } })) };
+    if (url === '/api/3d/select') return { width: 2, height: 2,
+      masks: [0, 1].map(x => ({ png: 'AA==', box: [x, 0, 2, 2] })) };
     if (url.startsWith('/api/upload')) return { file: 'file' + ++uploads };
     assert.equal(url, '/api/message');
     posted.push(body);
     if (posted.length === 2) throw Error('lost');
     return { message: { id: 'm' + posted.length, client_id: body.client_id } };
   };
-  mag.choosePhoto({ url: 'photo', att: { name: 'Foto', file: 'original' } }, true);
+  mag.choosePhoto({ url: 'photo', att: { name: 'Foto', file: 'original' } });
+  [...d.querySelectorAll('.sheet .pill')].find((b) => b.textContent === 'Alle einzeln').click();
   await tick();
   d.querySelector('.sheet .row .on').click();
   await tick();
@@ -85,8 +86,8 @@ async function run() {
   d.querySelector('.sheet .row .on').click();
   await tick();
   assert.equal(uploads, 2);
-  assert.deepEqual(posted.map(b => b.scene.index), [0, 1, 1]);
-  assert.equal(new Set(posted.map(b => b.scene.group)).size, 1);
+  assert.deepEqual(posted.map(b => b.attachments[0]), ['file1', 'file2', 'file2']);
+  assert(posted.every(b => b.mode === '3d' && !('scene' in b)), 'each object is an order of its own');
   assert.equal(posted[1].client_id, posted[2].client_id);
   assert.equal(d.querySelector('.sheet'), null);
 

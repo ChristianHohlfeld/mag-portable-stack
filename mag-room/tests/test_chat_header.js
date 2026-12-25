@@ -40,7 +40,7 @@ function checkLayout({ width, longName, bots }) {
   const header = box(doc.querySelector('#top'));
   const row = doc.querySelector('#chips');
   const chips = [...row.querySelectorAll('.chip')];
-  const actions = ['media-filter', 'files', 'clear', 'settings'].map(id => doc.getElementById(id));
+  const actions = ['files', 'clear', 'settings'].map(id => doc.getElementById(id));
   check(chips.length === 1, 'the one bot chip renders');
   const reachable = node => {
     const rect = box(node);

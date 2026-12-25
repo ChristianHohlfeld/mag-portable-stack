@@ -1,21 +1,22 @@
-// The chat's files in one place: every upload, picture, model, scene, film,
-// video and document of the chat, newest first, by kind, with a preview,
+// The chat's files in one place: every upload, picture, model, video
+// and document of the chat, newest first, by kind, with a preview,
 // a download and a way back to the message it is in. Several at once come
 // as one ZIP. The files stay where they are; this is only a view of them.
 'use strict';
 (function () {
   const { MAG } = window, { el, $ } = MAG;
   const fileUrl = (f, extra) => '/api/file/' + encodeURIComponent(f.file) + (extra || '');
-  const groups = ['Bilder', '3D', 'Szenen', 'Videos', 'Audio', 'Dokumente'];
+  const groups = ['Bilder', '3D', 'Videos', 'Audio', 'Dokumente'];
   const when = (ts) => new Date(ts).toLocaleString('de-DE', { dateStyle: 'medium', timeStyle: 'short' });
   const ext = (f) => (f.name.split('.').pop() || '').toUpperCase();
 
-  // What can be shown as a picture of itself (rendered once on the server:
-  // a 3D file by Blender, a video's frame, a sound's waveform, a PDF's page).
+  // What can be shown as a picture of itself (made once on the server: a
+  // picture scaled, a video's frame, a sound's waveform, a PDF's page). A 3D
+  // file shows its file icon and turns when it is opened.
   const MODEL = /\.(glb|gltf|stl|ply|obj|fbx|blend)$/i;
-  const pictured = (f) => ['image', 'video', 'audio'].includes(f.kind) || MODEL.test(f.name) || /\.pdf$/i.test(f.name);
-  const fallback = (f) => el('span', { class: 'ico-big' }, MAG.icon(f.group === 'Szenen' ? 'film' : MODEL.test(f.name) ? 'cube' : 'file'), el('b', { text: ext(f) }));
-  const badge = (f) => f.kind === 'video' ? 'play' : f.kind === 'audio' ? 'speak' : MODEL.test(f.name) ? (f.group === 'Szenen' ? 'film' : 'cube') : null;
+  const pictured = (f) => ['image', 'video', 'audio'].includes(f.kind) || /\.pdf$/i.test(f.name);
+  const fallback = (f) => el('span', { class: 'ico-big' }, MAG.icon('file'), el('b', { text: ext(f) }));
+  const badge = (f) => f.kind === 'video' ? 'play' : f.kind === 'audio' ? 'speak' : null;
   // The first lines of a file whose content is text (a text file, a document), loaded when the tile comes into view.
   const reader = new IntersectionObserver((seen) => {
     for (const e of seen) if (e.isIntersecting) { reader.unobserve(e.target); e.target._load?.(); }
@@ -29,31 +30,20 @@
     reader.observe(box);
     return box;
   }
-  function glbLiveTile(f, picture) {
-    // Blender may be unavailable for a server-generated GLB PNG. In that
-    // case provide a real, interactive fallback instead of a dead cube icon.
-    const canvas=el('canvas',{class:'glb-thumb-canvas',
-      'aria-label':'3D-Modell drehen und mit zwei Fingern zoomen'});
-    const live=el('span',{class:'pic glb-live'},canvas);
-    picture?.replaceWith(live);
-    canvas.addEventListener('click',e=>e.stopPropagation());
-    requestAnimationFrame(()=>{
-      if(live.isConnected)MAG.viewer3d.attach(canvas,fileUrl(f));
-    });
-  }
   function thumb(f) {
+    if (MODEL.test(f.name)) return fallback(f);
     if (!pictured(f)) return excerpt(f);
     const mark = badge(f);
     return el('span', { class: 'pic' + (f.kind === 'audio' ? ' wave' : '') },
-      el('img', { src: fileUrl(f, '/thumb'), alt: f.description || f.name, loading: 'lazy', decoding: 'async',
-        onerror: (e) => /\.glb$/i.test(f.name) ? glbLiveTile(f,e.target.closest('.pic')) : e.target.closest('.pic')?.replaceWith(/\.pdf$/i.test(f.name) ? excerpt(f) : fallback(f)) }),
+      el('img', { src: fileUrl(f, '/thumb'), alt: f.name, loading: 'lazy', decoding: 'async',
+        onerror: (e) => e.target.closest('.pic')?.replaceWith(/\.pdf$/i.test(f.name) ? excerpt(f) : fallback(f)) }),
       mark ? el('span', { class: 'badge' }, MAG.icon(mark)) : null);
   }
 
   // One file large: the picture over the chat, a video or sound that plays,
   // a model that turns, a text to read; everything else opens in a tab.
   function preview(f, done) {
-    if (f.kind === 'image') return MAG.lightbox(fileUrl(f), f.name, f.description, f.file);
+    if (f.kind === 'image') return MAG.lightbox(fileUrl(f), f.name);
     MAG.shareReady([f]);
     MAG.sheet(f.name, (content, _, close) => {
       let body = null;
@@ -69,10 +59,10 @@
         body = el('pre', { class: 'text', text: 'Lädt …' });
         fetch(fileUrl(f)).then((r) => r.text()).then((t) => { body.textContent = t; }, () => { body.textContent = 'Nicht lesbar.'; });
       } else if (pictured(f)) {
-        // A 3D file the viewer cannot turn (STL, PLY, BLEND …), a PDF's first page: its picture, large.
+        // A PDF's first page, large.
         body = el('img', { class: 'big-thumb', src: fileUrl(f, '/thumb'), alt: f.name, onerror: (e) => e.target.remove() });
       }
-      if (!body || /\.pdf$/i.test(f.name) || /officedocument|opendocument/.test(f.mime || '')) {
+      if ((!body && !MODEL.test(f.name)) || /\.pdf$/i.test(f.name) || /officedocument|opendocument/.test(f.mime || '')) {
         // What a document says, below its picture or on its own.
         const text = el('pre', { class: 'text', text: 'Lädt …' });
         MAG.api('GET', '/api/file/' + encodeURIComponent(f.file) + '/excerpt').then((out) => { if (out.text) text.textContent = out.text; else text.remove(); }, () => text.remove());
@@ -100,7 +90,7 @@
       sheet.classList.add('wide');
       content.append(el('div', { class: 'files-bar' }, search, zip), seg, grid, foot);
       const shown = () => all.filter((f) => (!group || f.group === group) &&
-        (!query || (f.name + ' ' + (f.title || '') + ' ' + (f.description || '')).toLowerCase().includes(query)));
+        (!query || (f.name + ' ' + (f.title || '')).toLowerCase().includes(query)));
       const draw = () => {
         const counts = {};
         all.forEach((f) => { counts[f.group] = (counts[f.group] || 0) + 1; });
@@ -109,7 +99,7 @@
         const list = shown();
         grid.replaceChildren(...list.map((f) => el('button', { class: 'file-tile', title: f.name, onclick: () => preview(f, close) },
           el('span', { class: 'th' }, thumb(f)),
-          el('span', { class: 'nm', text: f.title && f.group === 'Szenen' ? f.title : f.name }),
+          el('span', { class: 'nm', text: f.name }),
           el('small', { text: when(f.ts) + ' · ' + MAG.bytes(f.size) }))));
         const bytes = list.reduce((sum, f) => sum + (f.size || 0), 0);
         foot.textContent = list.length ? list.length + (list.length === 1 ? ' Datei · ' : ' Dateien · ') + MAG.bytes(bytes) : all.length ? 'Nichts gefunden.' : 'Im Chat liegen noch keine Dateien.';

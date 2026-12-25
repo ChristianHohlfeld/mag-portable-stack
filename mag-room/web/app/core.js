@@ -51,8 +51,6 @@
     open: svg('<path d="M14 5h5v5M19 5l-8 8M11 7H6.5A1.5 1.5 0 0 0 5 8.5v9A1.5 1.5 0 0 0 6.5 19h9a1.5 1.5 0 0 0 1.5-1.5V13"/>'),
     folder: svg('<path d="M3 7.5A1.5 1.5 0 0 1 4.5 6h4.2l2 2.2h8.8A1.5 1.5 0 0 1 21 9.7v7.8a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z"/>'),
     play: svg('<path d="M8 5.5v13l10.5-6.5z" fill="currentColor"/>'),
-    pause: svg('<path d="M8.5 5.5v13M15.5 5.5v13"/>'),
-    film: svg('<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M10 9.3v5.4l4.6-2.7z" fill="currentColor"/>'),
     share: svg('<path d="M12 15V3M8 7l4-4 4 4"/><path d="M6 11H5a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-8a1 1 0 0 0-1-1h-1"/>'),
     globe: svg('<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>'),
   };
@@ -243,12 +241,10 @@
   const listeners = {};
   MAG.on = (type, fn) => (listeners[type] ||= []).push(fn);
   const emit = (type, ...args) => (listeners[type] || []).forEach((fn) => fn(...args));
-  // One audio focus and transport state for speech, video cards, voiceover
-  // preview and file gallery. A voiceover's original+lanes share one focus.
-  const audioFocus = (MAG.audio = (() => {
+  // One audio focus and transport state for speech, video cards and the file gallery.
+  MAG.audio = (() => {
     let focus = null, phase = 'idle';
     const media = () => [...document.querySelectorAll('audio,video')];
-    const group = el => el?.closest?.('.voiceover') || el;
     const session = navigator.mediaSession;
     const publish = () => {
       if (session) {
@@ -268,7 +264,7 @@
       focus = {owner,stop,kind};phase=state;
       try { previous?.stop?.(); } catch (_) {}
       for (const node of media()) {
-        if (owner !== 'tts' && group(node) === owner) continue;
+        if (node === owner) continue;
         try { node.pause(); } catch (_) {}
       }
       publish();
@@ -285,40 +281,26 @@
       if (!focus) return;
       phase='paused';
       if (focus.kind==='speech') MAG.speaking?.pause?.();
-      else for (const node of media()) if (group(node)===focus.owner) {
-        try { node.pause(); } catch (_) {}
-      }
+      else try { focus.owner.pause(); } catch (_) {}
       publish();
     };
     document.addEventListener('play',e=>{
       const node=e.target;
       if (!node || !['AUDIO','VIDEO'].includes(node.tagName) || node.dataset?.magTts === '1') return;
-      // Ignore focus changes among intentionally synchronized voiceover lanes.
-      const owner=group(node);
-      if (focus?.owner === owner) {phase='playing';publish();return;}
-      claim(owner,()=>{for(const n of media())if(group(n)===owner)try{n.pause()}catch(_){}});
+      claim(node,()=>{try{node.pause()}catch(_){}});
     },true);
     document.addEventListener('pause',e=>{
       if (!focus || focus.owner==='tts') return;
-      const node=e.target;
-      if (group(node)!==focus.owner) return;
-      if (media().filter(n=>group(n)===focus.owner).every(n=>n.paused)) {
-        phase='paused';publish();
-      }
+      if (e.target===focus.owner) {phase='paused';publish();}
     },true);
     document.addEventListener('ended',e=>{
-      if (!focus || focus.owner==='tts' || group(e.target)!==focus.owner) return;
-      if (media().filter(n=>group(n)===focus.owner).every(n=>n.paused || n.ended))
-        release(focus.owner);
+      if (focus && e.target===focus.owner) release(focus.owner);
     },true);
     const resumeFocus = () => {
       if (!focus) return;
       phase='playing';
       if(focus.kind==='speech') MAG.speaking?.resume?.();
-      else {
-        const selected=media().find(n=>group(n)===focus.owner);
-        try { Promise.resolve(selected?.play?.()).catch(()=>{}); } catch (_) {}
-      }
+      else try { Promise.resolve(focus.owner.play?.()).catch(()=>{}); } catch (_) {}
       publish();
     };
     if (session?.setActionHandler) {
@@ -329,18 +311,7 @@
       } catch (_) {}
     }
     return {claim,release,stop,pause};
-  })());
-  // The timeline and the bot sheet describe the same server state.
-  MAG.goalStatus = (goal) => {
-    if (!goal?.state) return '';
-    if (goal.state === 'active' && ['paused', 'stalled'].includes(goal.progress)) {
-      if (goal.retry_at_ms > 0) return 'Fortsetzung ab ' + new Date(goal.retry_at_ms)
-        .toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
-      return goal.progress === 'paused' ? 'Pausiert' : 'Unterbrochen';
-    }
-    return ({ active: 'Läuft', pending: 'Wartet', missing: 'Zustand fehlt', done: 'Abgeschlossen',
-      blocked: 'Blockiert', ended: 'Beendet' })[goal.state] || goal.state;
-  };
+  })();
 
   MAG.bot = (id) => S.bots.find((b) => b.id === id);
   MAG.name = (from) => (from === 'chris' ? S.you.name || 'Chris' : from === 'idol' ? '3D' : MAG.bot(from)?.name || from);
@@ -472,8 +443,6 @@
   });
 
   MAG.loadOlder = async function () {
-    // Older media may already be hydrated separately. It must NOT shift
-    // the ordinary chat cursor or skip all intervening text messages.
     if (!chatCursor) return;
     const epoch = generation, cursor = chatCursor;
     const page = await MAG.api('GET', '/api/messages?limit=150&before=' + cursor);

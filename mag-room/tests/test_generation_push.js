@@ -11,9 +11,9 @@ const native = p => fs.readFileSync(path.join(__dirname,'..','native',p),'utf8')
 const wait = () => new Promise(resolve => setTimeout(resolve, 0));
 
 (async () => {
-  // End-to-end routing contract: both native job providers notify from
+  // End-to-end routing contract: the native job provider notifies from
   // terminal success/error only; delivery is the existing Push service.
-  const idol = native('idol.hpp'), scene = native('scene.hpp'), server = native('magroom.cpp');
+  const idol = native('idol.hpp'), server = native('magroom.cpp');
   assert(idol.includes('on_finished(message_id, true)'));
   assert(idol.includes('state == "error" && on_finished'));
   assert(idol.includes('jstr(m["model3d"], "then_video").empty()'),
@@ -27,10 +27,7 @@ const wait = () => new Promise(resolve => setTimeout(resolve, 0));
     'failed video enqueue must trigger a terminal failure notification');
   assert(server.includes('!success ? jstr(m3, "video_error")'),
     'report a video failure, not an incorrectly labelled failed image');
-  assert(scene.includes('on_finished(message_id, true)'));
-  assert(scene.includes('state == "error" && on_finished'));
   assert(server.includes('idol.on_finished = generation_finished'));
-  assert(server.includes('scenes.on_finished = generation_finished'));
   assert(server.includes('"gen-" + id, "/?m=" + id'));
   assert(server.includes('"Generierung abgeschlossen"'));
   assert(server.includes('"Generierung fehlgeschlagen"'));

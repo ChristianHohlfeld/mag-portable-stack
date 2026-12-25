@@ -11,11 +11,10 @@ assert(view.includes('e.preventDefault()'));
 assert(css.includes('.m3 canvas') && css.includes('touch-action: none'),
   'two-finger gestures remain canvas-scoped with manual vertical scroll handling');
 assert(css.includes('.m3 .stage.fs canvas') && css.includes('touch-action: none'));
-assert(files.includes("fileUrl(f, '/thumb')"),'GLB thumbnail available in explorer');
-assert(files.includes('glbLiveTile(f,e.target.closest'), 'WebGL fallback to failed GLB PNG');
-assert(css.includes('.glb-live canvas') && css.includes('touch-action: none'), 'file-grid touch is canvas-owned; 3D viewer forwards one-finger vertical scroll');
+assert(files.includes('if (MODEL.test(f.name)) return fallback(f);'),'a 3D file shows its file icon in the grid');
+assert(!css.includes('.glb-live') && !files.includes('glbLiveTile'),'no live 3D tiles in the grid');
 assert(files.includes('MAG.viewer3d.attach(canvas, fileUrl(f))'),
   'interactive GLB sheet uses existing viewer');
 assert(messages.includes('MAG.viewer3d.attach(canvas, fileUrl(glb))'),
   'chat card uses same viewer');
-console.log('GLB: thumbnail, interactive explorer/chat, inline pinch and page scroll contracts OK');
+console.log('GLB: file icon, interactive explorer/chat, inline pinch and page scroll contracts OK');

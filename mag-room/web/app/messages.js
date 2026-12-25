@@ -5,18 +5,12 @@
   const { MAG } = window, { el, $, state: S } = MAG;
   let list, scroller, jump, empty, olderBtn;
   let pinned = true, unread = 0;
-  // This is a local presentation preference, never a server-side filter:
-  // every message and tool event continues to arrive and remains in S.messages.
-  let mediaOnly = false, mediaLoading = false, mediaMore = false, mediaCursor = '', mediaRequest = null;
-  let mediaGeneration = 0; // reset invalidates all earlier async page responses
-  try { mediaOnly = localStorage.getItem('mag-media-only') === '1'; } catch (_) {}
   let lastScrollTop = 0, touchY = null;
   let inputDirection = 'none', inputUntil = 0; // only an explicit user gesture may re-pin
   const nodes = new Map(); // message id -> article
   const dirty = new Set(); // "id:part" text parts waiting for a markdown pass
-  const groupPrefs = new Map(); // goal ID / individual non-goal turn -> explicit user expansion
-  const browserPrefs = new Map(); // same key -> Chris opened or closed the live browser himself
-  const goalPhases = new Map(); // last painted state to avoid redrawing groups on every status pulse
+  const groupPrefs = new Map(); // message id -> Chris opened or closed its steps himself
+  const browserPrefs = new Map(); // message id -> Chris opened or closed the live browser himself
 
   // ---- markdown -----------------------------------------------------------
   if (window.marked) marked.setOptions({ gfm: true, breaks: true });
@@ -166,7 +160,7 @@
     const keys = Object.keys(i);
     if (keys.length === 1 && typeof i[keys[0]] === 'string') return i[keys[0]];
     // What the bot asked for in words, one line per field ("Beschreibung: …", "Format: quadratisch");
-    // only what has parts of its own (a scene's figures) stays in its structure.
+    // only what has parts of its own stays in its structure.
     return keys.map((k) => {
       const v = i[k], label = INPUT_LABEL[k] || k;
       if (v && typeof v === 'object') return label + ':\n' + JSON.stringify(v, null, 2);
@@ -200,11 +194,11 @@
     const step = m.parts[index];
     // A plugin call that changes something waits here for a yes or a no (not one a restart ended).
     const ask = step.state === 'running' ? step.approval : null;
-    const node = el('details', { class: 'step ' + step.state + (ask ? ' asking' : ''), dataset: { part: index, message: m.id } });
+    const node = el('details', { class: 'step ' + step.state + (ask ? ' asking' : ''), dataset: { part: index } });
     const decide = decideApproval(ask);
     // A plugin tool, or an action the bot asked about (consent: send, buy, delete, publish, a routine).
     const euro = (n) => n.toLocaleString('de-DE', { style: 'currency', currency: 'EUR' });
-    const asking = !ask ? null : ask.action === 'login' ? loginCard(m, ask) : ask.action === 'pay' ? payCard(m, ask) : ask.action ? el('span', { class: 'ask' },
+    const asking = !ask ? null : ask.action === 'login' ? loginCard(m, ask) : ask.action ? el('span', { class: 'ask' },
       el('b', { text: MAG.name(m.from) + ' bittet um Freigabe: ' + ask.label + (ask.amount_eur ? ' · ' + euro(ask.amount_eur) : '') + (ask.to ? ' · ' + ask.to : '') }),
       el('span', { class: 'what', text: ask.what }),
       S.you.role === 'owner' ? el('span', { class: 'btns' },
@@ -232,8 +226,8 @@
       step.state === 'running' && !ask && !(step.tool || '').startsWith('browser_') ? el('span', { class: 'peek', text: lastLines(step.output || '') }) : null));
     const out = el('pre', { class: 'out', text: step.output || '' });
     const input = stepInput(step);
-    // A card's step (approval, login, payment) is the card and nothing more: no raw input, no output.
-    if (['consent', 'browser_login', 'browser_pay'].includes(step.tool)) {
+    // A card's step (approval, login) is the card and nothing more: no raw input, no output.
+    if (['consent', 'browser_login'].includes(step.tool)) {
       node.classList.add('card-step');
       // While it waits, the card is the browser live; afterwards the card is done and shows nothing.
       return node;
@@ -294,101 +288,31 @@
         el('button', { class: 'no', text: 'Abbrechen', onclick: decide('cancel') })) : null);
   }
 
-  // A checkout in a bot's browser: Chris picks a saved card and gives its
-  // security code; the room types the card into the page (the bot never
-  // sees it). Or he pays himself in the bot's browser.
-  function payCard(m, ask) {
-    const name = MAG.name(m.from), owner = S.you.role === 'owner';
-    const note = el('small', { class: 'note' });
-    const decide = decideApproval(ask);
-    const choice = el('select', { 'aria-label': 'Karte' });
-    const cvc = el('input', { type: 'password', inputMode: 'numeric', autocomplete: 'cc-csc', placeholder: 'Prüfnummer (CVC)', maxLength: 4 });
-    const go = el('button', { class: 'yes', type: 'submit', text: 'Karte eintragen', disabled: true });
-    if (owner) MAG.api('GET', '/api/pay/cards').then((out) => {
-      if (!out.cards.length) { note.textContent = 'Noch keine Karte gespeichert (Einstellungen › Zahlung). Oder bezahle selbst im Browser.'; go.disabled = true; }
-      go.disabled = !out.cards.length;
-      for (const c of out.cards) choice.append(el('option', { value: c.id, text: c.brand + ' •••• ' + c.last4 + ' · ' + c.exp }));
-    }).catch(() => { note.textContent = 'Karten konnten nicht geladen werden.'; });
-    const form = el('form', { class: 'login', onsubmit: (e) => {
-      e.preventDefault();
-      go.disabled = true;
-      note.textContent = 'Wird in den Browser von ' + name + ' eingetragen …';
-      MAG.api('POST', '/api/pay/fill/' + ask.id, { card: choice.value, cvc: cvc.value })
-        .then(() => { cvc.value = ''; note.textContent = 'Eingetragen; ' + name + ' schließt die Bestellung ab.'; },
-          (x) => { go.disabled = false; note.textContent = x.message; });
-    } }, choice, cvc, go);
-    const euro = ask.amount_eur ? ask.amount_eur.toLocaleString('de-DE', { style: 'currency', currency: 'EUR' }) : '';
-    return el('span', { class: 'ask', onclick: keepOpen },
-      el('b', { text: name + ' ist an der Kasse: ' + (ask.site || '') + (euro ? ' · ' + euro : '') }),
-      ask.what ? el('span', { class: 'what', text: ask.what }) : null,
-      owner ? form : null,
-      owner ? liveIn(m.from, ask.id) : null,
-      owner ? el('small', { class: 'fine', text: 'Oder bezahle selbst, direkt im Browser von ' + name + ' oben.' }) : null,
-      owner ? el('span', { class: 'btns' },
-        el('button', { text: 'Bezahlt, weiter', onclick: decide('done') }),
-        el('button', { class: 'no', text: 'Abbrechen', onclick: decide('cancel') })) : null,
-      note);
-  }
-
-  const isBrowser = (p) => p.k === 'step' && (p.tool || '').startsWith('browser_') && !['browser_login', 'browser_pay'].includes(p.tool);
+  const isBrowser = (p) => p.k === 'step' && (p.tool || '').startsWith('browser_') && p.tool !== 'browser_login';
   const lastLines = (text) => text.replace(/\s+$/, '').split('\n').slice(-3).join('\n');
 
-
-  // ---- one compact task group for every run of tools ----------------------
-  // A browser goal can span several bot messages (after a retry/deploy).
-  // New messages carry the immutable server goal_id; legacy/unrelated tool
-  // turns get a separate per-message group instead of a page of step cards.
-  const groupKey = (m) => m.goal_id ? 'goal:' + m.from + ':' + m.goal_id : 'turn:' + m.id;
-  const stepsOf = (m) => (m.parts || []).map((p, i) => ({ m, p, i })).filter((x) => x.p.k === 'step');
-  function groupMembers(m) {
-    const key = groupKey(m);
-    return [...S.messages.values()].filter((x) => x.from === m.from && groupKey(x) === key)
-      .sort((a, b) => a.id.localeCompare(b.id));
-  }
-  function groupEntries(m) { return groupMembers(m).flatMap(stepsOf); }
-  function groupAnchor(m) {
-    return groupMembers(m).find((x) => (x.parts || []).some((p) => p.k === 'step')) || m;
-  }
+  // ---- one compact task group for the tools of an answer -------------------
   function groupInfo(m) {
-    const entries = groupEntries(m), members = groupMembers(m), bot = MAG.bot(m.from),
-      goal = m.goal_id && bot?.goal?.id === m.goal_id ? bot.goal : null;
-    const lastMessage = members.at(-1), lastStep = entries.at(-1)?.p;
+    const entries = (m.parts || []).map((p, i) => ({ p, i })).filter((x) => x.p.k === 'step'), last = entries.at(-1)?.p;
     const approval = entries.findLastIndex(({ p }) => p.state === 'running' && p.approval);
     const running = entries.findLastIndex(({ p }) => p.state === 'running');
     const current = Math.max(0, approval >= 0 ? approval : running >= 0 ? running : entries.length - 1);
-    const waiting = approval >= 0;
-    const unfinished = running >= 0 || lastMessage?.state === 'streaming';
-    const pending = goal?.state === 'active' && ['paused', 'stalled'].includes(goal.progress);
-    const stopped = lastMessage?.state === 'stopped' || lastStep?.state === 'cancelled';
-    const failed = lastMessage?.state === 'error' || ['error', 'timeout'].includes(lastStep?.state);
-    let status = MAG.goalStatus(goal), state = 'paused';
-    if (waiting) {
+    let state = 'done', status = entries.some(({ p }) => p.state !== 'ok') ? 'Mit Fehlern' : 'Ausgeführt';
+    if (approval >= 0) {
       state = 'running';
-      const action = entries[approval].p.approval.action;
-      status = action === 'login' ? 'Anmeldung nötig' : action === 'pay' ? 'Zahlung offen' : 'Freigabe nötig';
-    } else if (goal?.state === 'done') state = 'done';
-    else if (!goal) {
-      if (unfinished) { state = 'running'; status = 'Läuft'; }
-      else if (stopped) status = 'Gestoppt';
-      else if (failed) status = 'Fehlgeschlagen';
-      else {
-        state = 'done';
-        status = entries.some(({ p }) => p.state !== 'ok') ? 'Mit Fehlern' : 'Ausgeführt';
-      }
-    } else if (!pending && ['active', 'pending'].includes(goal.state)) state = 'running';
-    const first = entries[0]?.p.t0 || members[0]?.ts || Date.now();
-    const last = entries[entries.length - 1]?.p;
-    const finished = (state === 'running' || state === 'paused' && unfinished) ? Date.now()
-      : last?.t1 || last?.t0 || first;
-    return { entries, state, status, current, first, finished, last, hasBrowser: entries.some(({ p }) => isBrowser(p)),
-      awaitingApproval: entries.some(({ p }) => p.state === 'running' && p.approval) };
+      status = entries[approval].p.approval.action === 'login' ? 'Anmeldung nötig' : 'Freigabe nötig';
+    } else if (running >= 0 || m.state === 'streaming') { state = 'running'; status = 'Läuft'; }
+    else if (m.state === 'stopped' || last?.state === 'cancelled') { state = 'paused'; status = 'Gestoppt'; }
+    else if (m.state === 'error' || ['error', 'timeout'].includes(last?.state)) { state = 'paused'; status = 'Fehlgeschlagen'; }
+    const first = entries[0]?.p.t0 || m.ts || Date.now();
+    return { entries, state, status, current, first, last, finished: state === 'running' ? Date.now() : last?.t1 || last?.t0 || first,
+      hasBrowser: entries.some(({ p }) => isBrowser(p)), awaitingApproval: approval >= 0 };
   }
   function goalGroup(m) {
-    const info = groupInfo(m), key = groupKey(m);
+    const info = groupInfo(m);
     if (!info.entries.length) return null;
-    const manual = groupPrefs.get(key), active = info.state === 'running' || info.state === 'paused' && info.entries.some(({ p }) => p.state === 'running');
-    const node = el('details', { class: 'goal-group ' + info.state, dataset: { groupkey: key, since: info.first,
-      done: info.finished, status: info.state } });
+    const manual = groupPrefs.get(m.id);
+    const node = el('details', { class: 'goal-group ' + info.state, dataset: { since: info.first } });
     const duration = el('span', { class: 'goal-duration', text: MAG.stopwatch(info.finished - info.first) });
     const latest = el('span', { class: 'goal-latest', text: info.last?.title || info.last?.tool || '' });
     const status = info.status;
@@ -402,18 +326,18 @@
       el('span', { class: 'goal-chevron', html: MAG.icons.chev }),
       latest));
     const body = el('div', { class: 'goal-steps' });
-    info.entries.forEach(({ m: owner, i }, j) => {
-      const step = buildStep(owner, i);
+    info.entries.forEach(({ i }, j) => {
+      const step = buildStep(m, i);
       if (j === info.current) step.classList.add('current');
       body.append(step);
     });
     node.append(body);
-    node.open = info.awaitingApproval || (manual === undefined ? active : manual);
+    node.open = info.awaitingApproval || (manual ?? info.state === 'running');
     node.classList.toggle('history-open', manual === true);
     node.querySelector(':scope > summary').addEventListener('click', () => {
       // A human click, not a synthetic toggle event, is the only override.
       const next = !node.open;
-      groupPrefs.set(key, next);
+      groupPrefs.set(m.id, next);
       node.classList.toggle('history-open', next);
     });
     return node;
@@ -421,13 +345,13 @@
   function goalBrowser(m) {
     const info = groupInfo(m);
     if (!info.hasBrowser || S.you.role !== 'owner') return null;
-    const key = groupKey(m), node = el('details', { class: 'goal-browser', dataset: { groupkey: key } });
+    const node = el('details', { class: 'goal-browser' });
     const active = info.state === 'running' && !info.awaitingApproval;
     const summary = el('summary', {}, el('span', { text: 'Live-Browser' }),
       el('span', { class: 'goal-browser-caption', text: active ? 'Live bedienen' : 'Öffnen' }),
       el('span', { class: 'goal-chevron', html: MAG.icons.chev }));
     // His tap on the summary is his choice; a later step does not undo it.
-    summary.addEventListener('click', () => browserPrefs.set(key, !node.open));
+    summary.addEventListener('click', () => browserPrefs.set(m.id, !node.open));
     node.append(summary);
     const slot = el('div', { class: 'goal-browser-slot' });
     node.append(slot);
@@ -437,21 +361,16 @@
       if (node.open && !slot.firstChild) slot.append(liveIn(m.from, 'group-live-' + m.from));
       else if (!node.open) slot.replaceChildren();
     });
-    node.open = browserPrefs.get(key) ?? active;
+    node.open = browserPrefs.get(m.id) ?? active;
     return node;
   }
-  function locateStep(m, index) {
-    const owner = groupAnchor(m), article = nodes.get(owner.id);
-    return article?.querySelector('.goal-group .step[data-message="' + m.id + '"][data-part="' + index + '"]');
-  }
+  const locateStep = (m, index) => nodes.get(m.id)?.querySelector('.goal-group .step[data-part="' + index + '"]');
   function refreshGroup(m) {
-    if (!(m.parts || []).some((p) => p.k === 'step') && !m.goal_id) return;
-    const anchor = groupAnchor(m), article = nodes.get(anchor.id);
-    if (!article) return;
-    const fresh = goalGroup(anchor), old = article.querySelector('.goal-group');
-    if (!fresh) return;
+    const article = nodes.get(m.id), fresh = goalGroup(m);
+    if (!article || !fresh) return;
+    const old = article.querySelector('.goal-group');
     const oldBrowser = article.querySelector('.goal-browser');
-    const browser = goalBrowser(anchor);
+    const browser = goalBrowser(m);
     if (old) old.replaceWith(fresh);
     else {
       const body = article.querySelector(':scope > .body');
@@ -467,7 +386,6 @@
       if (oldBrowser.open !== browser.open) oldBrowser.open = browser.open;
     } else if (oldBrowser) oldBrowser.remove();
     else if (browser) fresh.after(browser);
-    goalPhases.set(groupKey(m), groupInfo(m).status);
   }
 
   // A picture the answer names on the bot's own site (gemma.bot.…/images/…) is
@@ -667,8 +585,8 @@
 
   // ---- attachments and 3D -------------------------------------------------
   const fileUrl = (a, extra) => '/api/file/' + encodeURIComponent(a.file) + (extra || '');
-  // A picture of the chat goes on: to a 3D model (which can then be animated)
-  // or to a video. Both are jobs of the MI50's one line.
+  // A picture of the chat goes on: to a 3D model or to a
+  // video. Both are jobs of the MI50's one line.
   function makeModel(a) {
     MAG.api('POST', '/api/image/act', { file: a.file, do: '3d', quality: localStorage.getItem('mag-3d-quality') || 'normal' })
       .then(() => MAG.scrollToEnd(), (x) => MAG.toast(x.message, true));
@@ -711,34 +629,23 @@
       setTimeout(() => words.focus(), 50);
     });
   }
-  function buildAttachment(a, m) {
-    // What the bots were told about a picture is its caption (and its alt text).
+  function buildAttachment(a) {
     if (a.kind === 'image') {
-      const pic = el('button', { class: 'att-img', title: a.description || a.name, onclick: () => lightbox(fileUrl(a), a.name, a.description, a.file) },
-        el('img', { src: fileUrl(a), alt: a.description || a.name, loading: 'lazy' }));
+      const pic = el('button', { class: 'att-img', title: a.name, onclick: () => lightbox(fileUrl(a), a.name) },
+        el('img', { src: fileUrl(a), alt: a.name, loading: 'lazy' }));
       if (S.you?.role !== 'owner') return pic;
       return el('div', { class: 'att-pic' }, pic, el('div', { class: 'pic-acts' },
-        el('button', { class: 'pill', title: '3D-Modell aus diesem Bild (danach animierbar)', onclick: () => makeModel(a) }, MAG.icon('cube'), el('b', { text: '3D' })),
+        el('button', { class: 'pill', title: '3D-Modell aus diesem Bild', onclick: () => makeModel(a) }, MAG.icon('cube'), el('b', { text: '3D' })),
         el('button', { class: 'pill', title: 'Video aus diesem Bild', onclick: () => makeVideo(a) }, MAG.icon('play'), el('b', { text: 'Video' }))));
     }
-    // Voice, melody, effects, consolidated mix and baked MP4 belong to the
-    // video card's compact controls, never become extra chat rows/players.
-    if (a.voiceover_kind) return null;
     if (a.kind === 'audio') return el('audio', { controls: true, preload: 'none', src: fileUrl(a) });
-    if (a.kind === 'video') return MAG.voiceover ? MAG.voiceover.player(m, a)
-      : el('video', { controls: true, preload: 'metadata', src: fileUrl(a), playsInline: true });
+    if (a.kind === 'video') return el('video', { controls: true, preload: 'metadata', src: fileUrl(a), playsInline: true });
     return el('a', { class: 'att-file', href: fileUrl(a, '?download=1'), download: a.name }, MAG.icon(a.kind === 'model' ? 'cube' : 'file'),
       el('span', { text: a.name }), el('small', { text: MAG.bytes(a.size) }));
   }
   // A picture over the chat: Esc, the back gesture, a swipe or the X close it.
-  function lightbox(src, name, caption, file) {
-    const img = el('img', { src, alt: caption || name || '' });
-    // What the bots were told the picture shows. If that is wrong, the owner has it looked at again.
-    const again = file && caption && S.you.role === 'owner'
-      ? el('button', { class: 'pill', title: 'Die Beschreibung stimmt nicht: ein Bot sieht das Bild noch einmal an', onclick: () =>
-          MAG.api('POST', '/api/file/' + encodeURIComponent(file) + '/describe').then(() => { MAG.toast('Das Bild wird neu beschrieben'); close(); }, (x) => MAG.toast(x.message, true)) },
-          MAG.icon('reset'), 'Neu beschreiben')
-      : null;
+  function lightbox(src, name) {
+    const img = el('img', { src, alt: name || '' });
     const leave = () => {
       box.remove();
       document.removeEventListener('keydown', key);
@@ -748,7 +655,6 @@
     const key = (e) => e.key === 'Escape' && close();
     const box = el('div', { id: 'lightbox', onclick: (e) => e.target === box && close() }, img,
       el('div', { class: 'bar' },
-        caption ? el('p', { class: 'cap', text: caption }) : null, again,
         el('a', { class: 'pill', href: src, target: '_blank', rel: 'noopener' }, MAG.icon('open'), 'In neuem Tab öffnen'),
         el('a', { class: 'pill', href: src + '?download=1', download: name || '' }, MAG.icon('down'), 'Herunterladen')),
       el('button', { class: 'icon-btn', 'aria-label': 'Schließen', html: MAG.icons.x, onclick: close }));
@@ -773,12 +679,6 @@
     document.addEventListener('keydown', key);
     document.body.append(box);
   }
-  // The description a seeing bot wrote for a room file, if there is one.
-  function captionOf(file) {
-    for (const m of S.messages.values())
-      for (const a of m.attachments || []) if (a.file === file && a.description) return a.description;
-    return '';
-  }
   MAG.lightbox = lightbox;
   // A message of the loaded history, scrolled to and marked for a moment.
   MAG.showMessage = (id) => {
@@ -802,42 +702,6 @@
     pushTarget = e.data.show;
     showPushTarget();
   });
-  // What a model or a scene should do is said right below it. The line goes
-  // into the chat as a message about it. A scene shows the request it was
-  // made from, ready to be changed.
-  function wish(m, label, hint, words) {
-    const deliver = MAG.messageSender();
-    const input = el('input', { type: 'text', value: words || '', placeholder: hint, 'aria-label': label, maxLength: 400, autocomplete: 'off', enterKeyHint: 'send' });
-    const clear = el('button', { type: 'button', class: 'clear', 'aria-label': 'Feld leeren', title: 'Feld leeren', html: MAG.icons.x });
-    const go = el('button', { class: 'go', 'aria-label': 'Senden', title: 'Senden', html: MAG.icons.send });
-    const form = el('form', { class: 'wish' }, el('small', { text: label }), el('label', {}, MAG.icon('film'), input, clear), go);
-    const paint = () => { clear.hidden = !input.value; go.disabled = !input.value.trim() || form.classList.contains('busy'); };
-    clear.addEventListener('click', () => { input.value = ''; paint(); input.focus(); });
-    input.addEventListener('input', paint);
-    form.addEventListener('submit', async (e) => {
-      e.preventDefault();
-      const text = input.value.trim();
-      if (go.disabled) return;
-      form.classList.add('busy');
-      paint();
-      try {
-        await deliver({ text, about: m.id });
-        if (input.value.trim() === text) {
-          input.value = words || '';
-          input.blur();
-        }
-        MAG.scrollToEnd();
-      } catch (err) {
-        MAG.toast(err.message, true);
-      }
-      form.classList.remove('busy');
-      paint();
-    });
-    paint();
-    return form;
-  }
-  // The view and the line below it stay while the card around them changes (see upsert).
-  const play = (key, stage, line) => el('div', { class: 'play', dataset: { keep: key } }, stage, line);
   const quality = { fast: 'Schnell', normal: 'Normal', high: 'Hoch' };
   const kinds = { glb: 'Modell mit Textur', stl: 'für den 3D-Druck', ply: 'Punktwolke (Gaussian Splat)' };
   // Runtime, and what the sampler itself expects to remain for its step.
@@ -949,11 +813,11 @@
     const src = m3.image ? '/api/file/' + encodeURIComponent(m3.image) : '';
     // The photo it is made from: a thumbnail that opens over the chat.
     const thumb = src
-      ? el('button', { class: 'src', 'aria-label': 'Ausgangsbild ansehen', title: 'Ausgangsbild', onclick: () => lightbox(src, m3.source, captionOf(m3.image), m3.image) },
+      ? el('button', { class: 'src', 'aria-label': 'Ausgangsbild ansehen', title: 'Ausgangsbild', onclick: () => lightbox(src, m3.source) },
           el('img', { src, alt: '', loading: 'lazy', onerror: (e) => e.target.closest('.src')?.replaceWith(el('span', { class: 'src' }, MAG.icon('cube'))) }))
       : el('span', { class: 'src' }, MAG.icon('cube'));
-    const label = 'Qualität ' + (quality[m3.quality] || m3.quality);
-    const sub = m3.state === 'done' ? label + (m3.took ? ' · ' + MAG.dur(m3.took * 1000) : '')
+    const label = quality[m3.quality] ? 'Qualität ' + quality[m3.quality] : '';
+    const sub = m3.state === 'done' ? [label, m3.took && MAG.dur(m3.took * 1000)].filter(Boolean).join(' · ')
       : m3.state === 'error' ? (m3.error || 'Fehler') : m3.state === 'cancelled' ? 'Abgebrochen' : label;
     // A job that failed or was cancelled is taken up again where it stopped: what was done is not done twice.
     const again = jobAction('/api/3d/' + m.id + '/retry');
@@ -972,7 +836,8 @@
         el('div', { class: 'tools' },
           el('button', { 'aria-label': 'Ansicht zurücksetzen', title: 'Ansicht zurücksetzen', html: MAG.icons.reset, onclick: () => MAG.viewer3d.reset(canvas) }),
           el('button', { class: 'full', 'aria-label': 'Vollbild', title: 'Vollbild', html: MAG.icons.full + MAG.icons.x, onclick: () => MAG.viewer3d.fullscreen(stage) })));
-      card.append(play(glb.file, stage, wish(m, 'Dieses Modell animieren', 'z. B. „läuft im Kreis und winkt“')));
+      // The view stays while the card around it changes (see keep).
+      card.append(el('div', { class: 'play', dataset: { keep: glb.file } }, stage));
       MAG.viewer3d.attach(canvas, fileUrl(glb));
       card.append(el('div', { class: 'links' }, (m.attachments || []).map((a) => {
         const ext = a.name.split('.').pop().toLowerCase();
@@ -982,169 +847,13 @@
     }
     return card;
   }
-  // A scene a bot built from 3D models: it plays in the chat at once, from
-  // every side. Its film is rendered when it is asked for and joins the card,
-  // and so is its file for Blender.
-  const sceneFiles = { glb: 'Szene mit Animation', mp4: 'Film', blend: 'für Blender' };
-  async function fetchBlend(m, button) {
-    if (button.disabled) return;
-    button.disabled = true;
-    try {
-      const { file } = await MAG.api('POST', '/api/3d/' + m.id + '/blend');
-      el('a', { href: fileUrl(file, '?download=1'), download: file.name }).click();
-    } catch (err) {
-      MAG.toast(err.message, true);
-    }
-    button.disabled = false;
-  }
-  // The sound of a scene's film: what its figures say, each in a voice of its
-  // own, made on this device and laid where it is said; a WAV as base64, or ''
-  // (the film is silent) where no voice can be made here.
-  // What the figures of a scene say, as one WAV (the voices are made here on
-  // the device, each fitted to how long its mouth moves): sent along with the
-  // film, and played in the chat in step with the scene. Made once per scene.
-  const voiced = new Map(); // message id -> Promise<Uint8Array | null>
-  function sceneVoices(m) {
-    if (!voiced.has(m.id)) voiced.set(m.id, mixVoices(m.model3d).catch(() => null));
-    return voiced.get(m.id);
-  }
-  async function mixVoices(m3) {
-    const said = (m3.speech || []).filter((s) => s && s.text);
-    if (!said.length || !MAG.voices?.make) return null;
-    let rate = 0, parts = [];
-    for (const s of said) {
-      const made = await MAG.voices.make(s.text, s.voice, +s.seconds || 0).catch(() => null);
-      if (!made) continue;
-      rate = rate || made.rate;
-      parts.push({ at: Math.max(0, +s.start || 0), audio: made.audio });
-    }
-    if (!rate || !parts.length) return null;
-    const total = Math.ceil(rate * Math.max(+m3.seconds || 0, ...parts.map((p) => p.at + p.audio.length / rate)));
-    const mix = new Float32Array(total);
-    for (const p of parts) {
-      const from = Math.round(p.at * rate);
-      for (let i = 0; i < p.audio.length && from + i < total; i++) mix[from + i] += p.audio[i];
-    }
-    const bytes = new DataView(new ArrayBuffer(44 + 2 * total));
-    const text = (at, word) => { for (let i = 0; i < word.length; i++) bytes.setUint8(at + i, word.charCodeAt(i)); };
-    text(0, 'RIFF'); bytes.setUint32(4, 36 + 2 * total, true); text(8, 'WAVE'); text(12, 'fmt ');
-    bytes.setUint32(16, 16, true); bytes.setUint16(20, 1, true); bytes.setUint16(22, 1, true); bytes.setUint32(24, rate, true);
-    bytes.setUint32(28, 2 * rate, true); bytes.setUint16(32, 2, true); bytes.setUint16(34, 16, true); text(36, 'data'); bytes.setUint32(40, 2 * total, true);
-    for (let i = 0; i < total; i++) bytes.setInt16(44 + 2 * i, Math.max(-1, Math.min(1, mix[i])) * 32767, true);
-    return new Uint8Array(bytes.buffer);
-  }
-  function base64(raw) {
-    let bin = '';
-    for (let i = 0; i < raw.length; i += 0x8000) bin += String.fromCharCode.apply(null, raw.subarray(i, i + 0x8000));
-    return btoa(bin);
-  }
-  // The scene's voices in the chat: they follow the viewer's clock (play,
-  // pause, from the start, the loop), so the lips and the voice go together.
-  function sceneSound(m, canvas, button) {
-    let audio = null, timer = 0, url = '', disposed = false;
-    const follow = () => {
-      const st = canvas._viewer?.state?.();
-      if (!audio || !st) return;
-      if (!st.playing || st.time >= st.duration) { if (!audio.paused) audio.pause(); return; }
-      if (Math.abs(audio.currentTime - st.time) > 0.12) audio.currentTime = Math.min(st.time, audio.duration || st.time);
-      if (audio.paused && st.time < (audio.duration || 0)) audio.play().catch(() => {});
-    };
-    const off = () => { clearInterval(timer); timer = 0; audio?.pause(); button.classList.remove('on'); };
-    const click = async () => {
-      if (disposed) return;
-      if (timer) return off();
-      button.disabled = true;
-      const wav = await sceneVoices(m);
-      if (disposed || !canvas.isConnected) return;
-      button.disabled = false;
-      if (!wav) return MAG.toast('Die Stimmen sind auf diesem Gerät nicht geladen', true);
-      if (!audio) { url = URL.createObjectURL(new Blob([wav], { type: 'audio/wav' })); audio = new Audio(url); }
-      button.classList.add('on');
-      MAG.viewer3d.reset(canvas);
-      audio.currentTime = 0;
-      timer = setInterval(() => { if (!canvas.isConnected) off(); else follow(); }, 80);
-      follow();
-    };
-    button.addEventListener('click', click);
-    canvas.addEventListener('magviewerdispose', () => {
-      disposed = true;
-      off();
-      button.removeEventListener('click', click);
-      if (audio) { audio.removeAttribute('src'); audio.load(); audio = null; }
-      if (url) { URL.revokeObjectURL(url); url = ''; }
-    }, { once: true });
-  }
-  function buildScene(m) {
-    const m3 = m.model3d, card = el('div', { class: 'm3 scene ' + m3.state });
-    const running = m3.state === 'queued' || m3.state === 'running';
-    const files = m.attachments || [], glb = files.find((a) => a.name.endsWith('.glb')),
-      film = files.find((a) => a.kind === 'video' && !a.voiceover_kind);
-    const by = MAG.bot(m3.by)?.name;
-    const facts = [m3.seconds ? String(Math.round(m3.seconds * 10) / 10).replace('.', ',') + ' s' : '', (m3.cast || []).join(', '), by ? 'von ' + by : ''].filter(Boolean).join(' · ');
-    const sub = m3.state === 'error' ? 'Kein Film: ' + (m3.error || 'Fehler') : m3.state === 'cancelled' ? facts + ' · Film abgebrochen' : facts;
-    const order = (path, body) => MAG.api('POST', '/api/3d/' + m.id + path, body).catch((x) => MAG.toast(x.message, true));
-    card.append(el('div', { class: 'head' }, el('span', { class: 'src' }, MAG.icon('film')),
-      el('div', { class: 'txt' }, el('b', { text: m3.title || '3D-Szene' }), el('small', { text: sub })),
-      running ? el('button', { class: 'pill danger', text: 'Film abbrechen', onclick: () => order('/cancel') })
-        // No film yet: it is rendered when it is asked for (of one that failed, what was rendered stays).
-        : !film && glb ? el('button', { class: 'pill', title: 'Rendert die Szene als Video (MP4)', onclick: async (e) => {
-            const b = e.currentTarget, label = b.querySelector('b');
-            b.disabled = true;
-            // What the figures say is spoken in the film, in voices made here first.
-            if (m3.speech?.length && label) label.textContent = 'Stimmen …';
-            const wav = m3.speech?.length ? await sceneVoices(m) : null, voice = wav ? base64(wav) : '';
-            await order('/film', voice ? { voice } : undefined);
-            if (label) label.textContent = 'Film rendern';
-            b.disabled = false; } },
-            MAG.icon('film'), el('b', { text: 'Film rendern' })) : null));
-    if (glb) {
-      const canvas = el('canvas', {});
-      const stage = el('div', { class: 'stage' }, canvas, el('span', { class: 'wait', text: 'Szene wird geladen …' }), el('span', { class: 'hint' }),
-        el('div', { class: 'tools' },
-          el('button', { class: 'play', 'aria-label': 'Abspielen oder anhalten', title: 'Abspielen oder anhalten', html: MAG.icons.pause + MAG.icons.play, onclick: () => MAG.viewer3d.toggle(canvas) }),
-          el('button', { 'aria-label': 'Von vorn', title: 'Von vorn', html: MAG.icons.reset, onclick: () => MAG.viewer3d.reset(canvas) }),
-          m3.speech?.length ? el('button', { class: 'sound', 'aria-label': 'Mit Stimmen abspielen', title: 'Mit Stimmen abspielen (auf diesem Gerät gemacht)', html: MAG.icons.speak }) : null,
-          el('button', { class: 'full', 'aria-label': 'Vollbild', title: 'Vollbild', html: MAG.icons.full + MAG.icons.x, onclick: () => MAG.viewer3d.fullscreen(stage) })));
-      const sound = stage.querySelector('.sound');
-      if (sound) sceneSound(m, canvas, sound);
-      card.append(play(glb.file, stage, wish(m, 'Neue Bewegung für diese Szene', 'z. B. „Der Fuchs springt hoch“', m3.prompt)));
-      MAG.viewer3d.attach(canvas, fileUrl(glb));
-    }
-    if (running) card.append(progress3d(m3));
-    if (film) card.append(MAG.voiceover && film.voiceover_kind !== 'baked'
-      ? MAG.voiceover.player(m, film, 'film') : el('video', { class: 'film', controls: true, preload: 'metadata', playsInline: true, src: fileUrl(film) }));
-    const link = (a) => {
-      const ext = a.name.split('.').pop().toLowerCase();
-      return el('a', { class: 'pill', href: fileUrl(a, '?download=1'), download: a.name, title: (sceneFiles[ext] || a.name) + ' herunterladen' },
-        MAG.icon('down'), el('b', { text: ext.toUpperCase() }), el('small', { text: (sceneFiles[ext] ? sceneFiles[ext] + ' · ' : '') + MAG.bytes(a.size) }));
-    };
-    card.append(el('div', { class: 'links' }, files.filter((a) => !a.voiceover_kind).map(link),
-      glb && !files.some((a) => a.name.endsWith('.blend'))
-        ? el('button', { class: 'pill', title: 'Die Szene als Datei für Blender holen und herunterladen', onclick: (e) => fetchBlend(m, e.currentTarget) },
-            MAG.icon('down'), el('b', { text: 'BLEND' }), el('small', { text: sceneFiles.blend })) : null));
-    return card;
-  }
   // A part of a message that must live on while the message changes (a 3D
-  // view that is playing, perhaps in fullscreen): it stays where it is, and
+  // view, perhaps in fullscreen): it stays where it is, and
   // everything around it becomes the new message. False: nothing to keep.
-  function keep(old, node, message) {
-    const prior = [...old.querySelectorAll('[data-keep]')];
-    const kept = prior[0], twin = kept && [...node.querySelectorAll('[data-keep]')]
-      .find((n) => n.dataset.keep === kept.dataset.keep);
-    // A scene keeps BOTH the 3D canvas (first) and the separate video player
-    // (second). Migrate every other live element before reconstructing the
-    // surrounding DOM, otherwise a recorder is unmounted and discarded.
-    for (const extra of prior.slice(1)) {
-      if (kept?.contains(extra)) continue;
-      const partner = [...node.querySelectorAll('[data-keep]')]
-        .find((n) => n.dataset.keep === extra.dataset.keep);
-      if (partner) {
-        partner.replaceWith(extra);
-        extra._voiceoverRefresh?.(message);
-      }
-    }
+  function keep(old, node) {
+    const kept = old.querySelector('[data-keep]');
+    const twin = kept && [...node.querySelectorAll('[data-keep]')].find((n) => n.dataset.keep === kept.dataset.keep);
     if (!twin) return false;
-    kept._voiceoverRefresh?.(message);
     twin.querySelectorAll('canvas').forEach((canvas) => MAG.viewer3d.drop(canvas));
     for (let a = old, b = node; ;) {
       a.className = b.className;
@@ -1187,132 +896,47 @@
       speak.dataset.speak = m.id; // the one that is being read shows it (speak.js)
       row.append(speak);
     }
-    // Teilen: the message's files (a 3D result's model, scene and film too), or its words.
+    // Teilen: the message's files (a 3D result's model too), or its words.
     const files = (m.attachments || []).filter((a) => a.file);
     const shareable = files.length || (words && !m.model3d);
-    // Ab hier stays available while the answer is still being written. The
-    // reading follows the growing text and whatever arrives after it.
-    // Deleting that answer waits until it is finished.
-    if (S.you.role === 'owner' && (MAG.speaking?.startFrom || !streaming)) row.append(button('dots', 'Mehr', (e) => { MAG.shareReady(files); MAG.menu(e.currentTarget, [
-      // One tap reads this and every subsequent loaded text message in
-      // chronological order. Speeds apply only to that playback session.
-      MAG.speaking?.startFrom ? { icon: 'play', label: 'Play from here',
-        run: () => MAG.speaking.startFrom(m.id, 1) } : null,
-      ...[1.25, 1.5, 1.75, 2].map((rate) => MAG.speaking?.startFrom ? {
-        icon: 'speak', label: (rate === 2 ? '2,0' : String(rate).replace('.', ',')) + '× Talk Speed · ab hier',
-        run: () => MAG.speaking.startFrom(m.id, rate)
-      } : null),
+    // Vorlesen reads on into whatever follows. A growing answer has no menu yet.
+    if (S.you.role === 'owner' && !streaming) row.append(button('dots', 'Mehr', (e) => { MAG.shareReady(files); MAG.menu(e.currentTarget, [
       MAG.speaking?.readingFrom?.() ? { icon: 'stop', label: 'Vorlesen stoppen',
         run: () => MAG.speaking.stop() } : null,
-      !streaming && shareable ? { icon: 'share', label: 'Teilen', run: () => MAG.share(files, files.length ? '' : m.text) } : null,
-      // A video goes back to a 3D scene whose figures do what the video shows.
-      !streaming && files.find((a) => a.kind === 'video') && MAG.sceneFromVideo ? { icon: 'cube', label: '3D-Szene aus diesem Video', run: () => MAG.sceneFromVideo(files.find((a) => a.kind === 'video')) } : null,
-      !streaming ? { icon: 'trash', label: 'Nachricht löschen', danger: true, run: () => MAG.api('DELETE', '/api/message/' + m.id).catch((x) => MAG.toast(x.message, true)) } : null,
+      shareable ? { icon: 'share', label: 'Teilen', run: () => MAG.share(files, files.length ? '' : m.text) } : null,
+      { icon: 'trash', label: 'Nachricht löschen', danger: true, run: () => MAG.api('DELETE', '/api/message/' + m.id).catch((x) => MAG.toast(x.message, true)) },
     ]); }));
     return row.children.length ? row : null;
-  }
-  // A message written at a scene or a 3D model says so; a tap leads there.
-  function aboutChip(m) {
-    const ref = m.about && S.messages.get(m.about), m3 = ref?.model3d;
-    if (!m3) return null;
-    const scene = m3.kind === 'scene', glb = (ref.attachments || []).find((a) => a.name.endsWith('.glb'));
-    return el('button', { class: 'about', title: 'Zur ' + (scene ? 'Szene' : 'Vorlage') + ' springen',
-      onclick: () => nodes.get(ref.id)?.scrollIntoView({ block: 'center', behavior: 'smooth' }) },
-      MAG.icon(scene ? 'film' : 'cube'), el('span', { text: scene ? 'zur Szene „' + (m3.title || 'Szene') + '“' : 'zum 3D-Modell ' + (glb?.name || '') }));
-  }
-  // Every queued/running/completed/failed/aborted media job uses model3d.
-  // This is view state only; the room and live players are not changed.
-  function isMediaMessage(m) {
-    return !!m.model3d || (m.attachments || []).some(a =>
-      !a.voiceover_kind && (a.kind === 'video' || a.kind === 'audio' ||
-        (a.kind === 'image' && m.role !== 'user')));
-  }
-  // Only the owner can request the structured server-generated cue.
-  // Never read m.reasoning or display raw model thoughts.
-  const orientationCache = new Map(), orientationOpen = new Set();
-  const WILL_STEP = new Set(['will_set', 'will_progress', 'will_finish', 'will_drop', 'shell', 'write_file']);
-  // Missing or any value other than false keeps the line. The switch only
-  // hides this display; it does not change the narrator, the goal or a step.
-  const willLineOn = () => S.settings?.show_will_line !== false;
-  const orientationEnabled = () => S.you?.role === 'owner' && willLineOn();
-  const oneLine = (text, n) => String(text || '').replace(/\s+/g, ' ').trim().slice(0, n || 72);
-  function stepGlance(p) {
-    const name = { will_set: 'Ziel gesetzt', will_progress: 'Fortschritt', will_finish: 'abgeschlossen',
-      will_drop: 'aufgegeben', shell: 'shell', write_file: 'Datei' }[p.tool] || p.tool;
-    const result = { ok: 'ok', error: 'fehlgeschlagen', timeout: 'Zeit', cancelled: 'abgebrochen', running: 'läuft' }[p.state] || '';
-    const raw = p.tool === 'shell' ? p.input?.command : p.tool === 'write_file' ? p.input?.path
-      : p.input?.text || p.input?.progress || p.input?.done_when || '';
-    return [name, result, oneLine(raw, 64)].filter(Boolean).join(' · ');
-  }
-  function orientationLine(m) {
-    if (m.role !== 'bot' || !orientationEnabled()) return null;
-    const details = el('details', { class: 'self-orientation', hidden: true });
-    const summary = el('summary', { text: 'Wille · ' + MAG.name(m.from) });
-    const body = el('div', { class: 'self-orientation-body' });
-    details.append(summary, body);
-    details.open = orientationOpen.has(m.id);
-    details.addEventListener('toggle', () => {
-      if (details.open) orientationOpen.add(m.id); else orientationOpen.delete(m.id);
-    });
-    function paint(data) {
-      if (!orientationEnabled() || !S.messages.has(m.id)) return;
-      const steps = (m.parts || []).filter((p) => p.k === 'step' && WILL_STEP.has(p.tool));
-      const goal = data?.objective && data.objective !== 'Kein eigenes Ziel' ? oneLine(data.objective, 72) : 'kein eigenes Ziel';
-      const last = steps.length ? stepGlance(steps[steps.length - 1]) : 'kein Schritt';
-      summary.textContent = 'Wille · ' + MAG.name(m.from) + ' · ' + goal + ' · ' + last;
-      // The narrator paragraph is exactly what this round sent the model.
-      body.replaceChildren(...[
-        data?.narrator ? el('div', { text: data.narrator }) : null,
-        ...steps.map((p) => el('div', { text: stepGlance(p) }))
-      ].filter(Boolean));
-      details.hidden = !(data?.narrator || steps.length);
-    }
-    const known = orientationCache.get(m.id);
-    paint(known || null);
-    if (!known) {
-      // The first streaming event can precede the private sidecar write.
-      // A completed message is fetched again if the earlier result was empty.
-      MAG.api('GET', '/api/self-orientation?message=' + encodeURIComponent(m.id)).then(data => {
-        if (!orientationEnabled() || !S.messages.has(m.id)) return;
-        if (data?.narrator) orientationCache.set(m.id, data);
-        paint(data);
-      }).catch(() => paint(null));
-    }
-    return details;
   }
   function build(m) {
     const user = m.role === 'user';
     const node = el('article', { class: 'msg ' +
       (user ? 'user' : m.role === 'service' ? 'service' : 'bot'),
-      dataset: { id: m.id, from: m.from, state: m.state || '',
-        media: isMediaMessage(m) ? '1' : '' } });
+      dataset: { id: m.id, from: m.from, state: m.state || '' } });
     const picture = m.model3d?.kind === 'image' || m.model3d?.kind === 'video';   // its result is an ordinary image or video
-    const files = (m.model3d && !picture ? [] : m.attachments || []).filter((a) => !a.voiceover_kind);
-    const atts = files.length ? el('div', { class: 'atts' }, files.map((a) => buildAttachment(a, m))) : null;
+    const files = m.model3d && !picture ? [] : m.attachments || [];
+    const atts = files.length ? el('div', { class: 'atts' }, files.map((a) => buildAttachment(a))) : null;
     if (user) {
       // The bubble, what was attached, and below them the actions.
       // A routine that came due speaks like a request, marked as the routine's.
       const bubble = m.text ? el('div', { class: 'bubble' + (m.routine ? ' routine' : '') }, m.routine ? el('small', { class: 'tag', text: '⏰ Routine' }) : null, markdown(m.text, false, m.id + ':user')) : null;
-      const col = el('div', { class: 'col' }, aboutChip(m), bubble, atts);
+      const col = el('div', { class: 'col' }, bubble, atts);
       node.append(el('div', { class: 'line' }, col, actions(m)));
       return node;
     }
     node.append(el('div', { class: 'meta' }, el('span', { class: 'who', text: picture ? (m.model3d.kind === 'video' ? 'Video' : 'Bild') : MAG.name(m.from) }),
       el('span', { class: 'time', text: MAG.clock(m.ts), title: MAG.day(m.ts) })));
-    const orientation = orientationLine(m);
-    if (orientation) node.append(orientation);
     if (picture) {
       node.append(buildPicture(m));
       if (atts) node.append(atts);
     } else if (m.model3d) {
-      node.append(m.model3d.kind === 'scene' ? buildScene(m) : build3d(m));
+      node.append(build3d(m));
     } else {
       const body = el('div', { class: 'body' });
-      const anchor = groupAnchor(m);
       let placed = false;
       (m.parts || []).forEach((p, i) => {
         if (p.k === 'step') {
-          if (!placed && anchor.id === m.id) {
+          if (!placed) {
             placed = true;
             const group = goalGroup(m);
             if (group) body.append(group);
@@ -1327,12 +951,6 @@
       // A finished answer of nothing but what is not shown (a request in words, a written-out call) is no message.
       const texts = (m.parts || []).length ? m.parts : [{ k: 'text', text: m.text || '' }];
       if (m.role === 'bot' && m.state !== 'streaming' && !(m.attachments || []).length && texts.every((p) => p.k === 'text' && !tidy(p.text || '')))
-        node.hidden = true;
-      // Continuation messages may contain only tool steps. Their steps
-      // appear in the original goal group, not as a second empty bot row.
-      if (m.goal_id && groupAnchor(m).id !== m.id &&
-          !(m.attachments || []).length &&
-          (m.parts || []).every((p) => p.k === 'step' || p.k === 'text' && !tidy(p.text || '')))
         node.hidden = true;
     }
     if (atts) node.append(atts);
@@ -1461,9 +1079,8 @@
     let last = '';
     for (const node of list.children) {
       const m = S.messages.get(node.dataset.id);
-      // Hidden bot rows must never eat the day's separator from the first
-      // visible generation. This also respects the room's own hidden rows.
-      if (node.hidden || (mediaOnly && node.dataset.media !== '1')) {
+      // Hidden bot rows must never eat the day's separator of the first visible one.
+      if (node.hidden) {
         delete node.dataset.day;
         continue;
       }
@@ -1473,69 +1090,7 @@
       if (day) last = day;
     }
   }
-  function paintEmpty() {
-    const hasMedia = [...S.messages.values()].some(isMediaMessage);
-    empty.hidden = mediaOnly ? hasMedia : S.messages.size > 0;
-    if (mediaOnly && !hasMedia) empty.textContent = mediaLoading
-      ? 'Medien werden geladen …' : 'Noch keine Medien vorhanden.';
-    else if (empty.dataset.originalHtml) empty.innerHTML = empty.dataset.originalHtml;
-  }
-  async function loadMedia(reset = false) {
-    if (reset) {
-      // A new view must fetch its own first page, even when an older-page
-      // request is still in flight. Do not let the stale response change
-      // the cursor or the live message DOM after this reset.
-      mediaGeneration++;
-      mediaCursor = '';
-      mediaMore = true;
-      mediaRequest = null;
-    }
-    if (mediaRequest) return mediaRequest;
-    if (!mediaMore) return;
-    const generation = mediaGeneration;
-    const cursor = mediaCursor;
-    mediaLoading = true;
-    paintEmpty();
-    const request = (async () => {
-      try {
-        const page = await MAG.api('GET', '/api/media?limit=200' +
-          (cursor ? '&before=' + encodeURIComponent(cursor) : ''));
-        if (generation !== mediaGeneration) return; // stale page or reset
-        // Preserve existing chat/SSE objects; only add historical media.
-        for (const m of page.messages || []) if (!S.messages.has(m.id)) S.messages.set(m.id, m);
-        mediaCursor = page.messages?.[0]?.id || cursor;
-        mediaMore = !!page.more;
-        if (mediaOnly) MAG.onMediaPage?.();
-      } catch (err) {
-        if (generation === mediaGeneration)
-          MAG.toast?.('Medien konnten nicht geladen werden: ' + err.message, true);
-      } finally {
-        if (generation === mediaGeneration) {
-          mediaLoading = false;
-          mediaRequest = null;
-          if (mediaOnly) { paintEmpty(); olderBtn.hidden = !mediaMore; }
-        }
-      }
-    })();
-    mediaRequest = request;
-    return request;
-  }
-  function setMediaOnly(value, resetPosition = true) {
-    mediaOnly = !!value;
-    $('#app')?.classList.toggle('media', mediaOnly);
-    const button = $('#media-filter');
-    if (button) {
-      button.setAttribute('aria-pressed', String(mediaOnly));
-      button.classList.toggle('on', mediaOnly);
-      button.title = mediaOnly ? 'Alle Nachrichten anzeigen' : 'Nur Medien anzeigen';
-    }
-    try { localStorage.setItem('mag-media-only', mediaOnly ? '1' : '0'); } catch (_) {}
-    paintDays();
-    paintEmpty();
-    olderBtn.hidden = mediaOnly ? !mediaMore : !S.more;
-    if (mediaOnly && S.ready) loadMedia(true);
-    if (resetPosition) toBottom();
-  }
+  const paintEmpty = () => { empty.hidden = S.messages.size > 0; };
 
   // Reuse an existing editor/preview when the server's ORIGINAL code did
   // not change. This keeps focus, selection, scroll and WebGL iframe state
@@ -1586,23 +1141,19 @@
     let node = build(m);
     if (old) {
       preserveEditors(old, node);
-      // Keep what the reader opened.
-      old.querySelectorAll('details[open]').forEach((d) => {
-        const twin = d.classList.contains('goal-group') ? node.querySelector('.goal-group')
-          : d.classList.contains('goal-browser') ? node.querySelector('.goal-browser')
-          : node.querySelector('details[data-part="' + d.dataset.part + '"]');
-        if (twin && (!d.classList.contains('goal-group') || groupPrefs.has(d.dataset.groupkey))) twin.open = true;
+      // Keep what the reader opened (the step group and its browser remember it themselves).
+      old.querySelectorAll('details[open]:not(.goal-group, .goal-browser)').forEach((d) => {
+        const twin = node.querySelector('details[data-part="' + d.dataset.part + '"]');
+        if (twin) twin.open = true;
       });
-      grow(() => { if (keep(old, node, m)) node = old; else old.replaceWith(node); });
+      grow(() => { if (keep(old, node)) node = old; else old.replaceWith(node); });
     } else {
       // Ids sort by time: a new message goes where its id belongs (almost always the end).
       let after = null;
       for (const kid of list.children) if (kid.dataset.id > m.id) { after = kid; break; }
-      grow(() => list.insertBefore(node, after), fresh && !after &&
-        (!mediaOnly || isMediaMessage(m)));
+      grow(() => list.insertBefore(node, after), fresh && !after);
     }
     nodes.set(m.id, node);
-    if (m.goal_id && groupAnchor(m).id !== m.id) refreshGroup(m);
     paintEmpty();
     paintDays();
     MAG.speaking?.paint();
@@ -1615,7 +1166,7 @@
     const ordered = [...S.messages.values()].sort((a, b) => (a.id < b.id ? -1 : 1));
     for (const m of ordered) { const node = build(m); nodes.set(m.id, node); list.append(node); }
     paintEmpty();
-    olderBtn.hidden = mediaOnly ? !mediaMore : !S.more;
+    olderBtn.hidden = !S.more;
     paintDays();
     toBottom();
   }
@@ -1657,7 +1208,7 @@
     if (!list) return;
     list.querySelectorAll('.m3 .clock').forEach((node) => { node.textContent = clock3d(node.dataset); });
     list.querySelectorAll('.step.running').forEach((node) => {
-      const m = S.messages.get(node.dataset.message || node.closest('.msg')?.dataset.id);
+      const m = S.messages.get(node.closest('.msg')?.dataset.id);
       const step = m?.parts?.[+node.dataset.part];
       if (step && node.querySelector('.time')) node.querySelector('.time').textContent = stepTime(step);
     });
@@ -1671,12 +1222,6 @@
   document.addEventListener('DOMContentLoaded', () => {
     scroller = $('#scroll'); list = $('#list'); jump = $('#jump');
     empty = $('#empty'); olderBtn = $('#older');
-    if (empty) empty.dataset.originalHtml = empty.innerHTML;
-    const button = $('#media-filter');
-    if (button && $('#app')) {
-      button.addEventListener('click', () => setMediaOnly(!mediaOnly));
-      setMediaOnly(mediaOnly, false);
-    } else mediaOnly = false; // Old embedded jsdom fixtures work without the optional toggle.
     // Scroll position alone is not intent: native anchoring or a group
     // redraw can produce small downward scroll events. Only a fresh USER
     // gesture toward the true bottom is allowed to re-enable follow mode.
@@ -1713,39 +1258,14 @@
       }
     }, { passive: true });
     jump.addEventListener('click', toBottom);
-    olderBtn.addEventListener('click', () =>
-      (mediaOnly ? loadMedia(false) : MAG.loadOlder()).catch((x) => MAG.toast(x.message, true)));
+    olderBtn.addEventListener('click', () => MAG.loadOlder().catch((x) => MAG.toast(x.message, true)));
     new ResizeObserver(() => { if (pinned) setScrollTop(scroller.scrollHeight); }).observe(scroller);
   });
-  MAG.on('settings', () => {
-    // Update only these small lines; do not recreate playing media or editors.
-    if (!orientationEnabled()) { orientationCache.clear(); orientationOpen.clear(); }
-    for (const [id, node] of nodes) {
-      node.querySelector('.self-orientation')?.remove();
-      const m = S.messages.get(id), line = m && orientationLine(m);
-      if (line) node.querySelector('.meta')?.after(line);
-    }
-  });
-  MAG.on('reset', () => {
-    orientationCache.clear(); orientationOpen.clear();
-    mediaGeneration++;
-    mediaRequest = null;
-    mediaLoading = false;
-    mediaCursor = ''; mediaMore = false;
-    goalPhases.clear();
-    renderAll(); showPushTarget();
-    if (mediaOnly) loadMedia(true);
-  });
+  MAG.on('reset', () => { renderAll(); showPushTarget(); });
   MAG.on('message', (m) => { upsert(m, !nodes.has(m.id)); showPushTarget(); });
   MAG.on('gone', (id) => {
-    orientationCache.delete(id); orientationOpen.delete(id);
     nodes.get(id)?.remove(); nodes.delete(id);
-    // The deleted message may have been the anchor for a multi-turn goal.
-    // Rebuild remaining groups using their next historical owner.
-    for (const m of S.messages.values()) {
-      if (!m.goal_id || !(m.parts || []).some((p) => p.k === 'step')) continue;
-      if (groupAnchor(m).id === m.id) upsert(m, false);
-    }
+    groupPrefs.delete(id); browserPrefs.delete(id);
     paintEmpty(); paintDays();
   });
   MAG.on('delta', (m, part) => {
@@ -1766,8 +1286,7 @@
     if (!node) return;
     flush();
     // Every step lives in its task group.
-    const anchor = groupAnchor(m);
-    if (!nodes.get(anchor.id)?.querySelector('.goal-group')) upsert(anchor, false);
+    if (!node.querySelector('.goal-group')) upsert(m, false);
     else refreshGroup(m);
   });
   MAG.on('step_output', (m, part, text) => {
@@ -1798,25 +1317,10 @@
           const picture = m?.model3d && (m.model3d.kind === 'image' || m.model3d.kind === 'video');
           const who = node.querySelector(':scope > .meta > .who');
           if (who && !picture) who.textContent = name;
-          const willSum = node.querySelector(':scope > details.self-orientation > summary');
-          if (willSum) willSum.textContent = willSum.textContent.replace(/^Wille · [^·]+/, 'Wille · ' + name + ' ').replace(/\s+$/, '');
         }
       }
     }
-    for (const m of S.messages.values()) {
-      if (!m.goal_id || groupAnchor(m).id !== m.id) continue;
-      const phase = groupInfo(m).status, key = groupKey(m);
-      if (goalPhases.get(key) !== phase) refreshGroup(m);
-    }
   });
-  MAG.onMediaPage = () => {
-    // Media history arrives as an ordinary append-only snapshot, but must not
-    // replace existing player DOM nodes that are currently playing.
-    const ordered = [...S.messages.values()].sort((a,b) => a.id < b.id ? -1 : 1);
-    for (const m of ordered) if (!nodes.has(m.id)) upsert(m, false);
-    paintDays();
-    olderBtn.hidden = !mediaMore;
-  };
   MAG.on('older', () => {
     const before = scroller.scrollHeight;
     const ordered = [...S.messages.values()].sort((a, b) => (a.id < b.id ? -1 : 1));

@@ -85,13 +85,11 @@
         stagedBox.append(el('div', { class: 'staged source' },
           el('button', { class: 'pill', onclick: () => pick('image/png,image/jpeg,image/webp', false, paintStaged) }, MAG.icon('image'), el('b', { text: 'Galerie' })),
           el('button', { class: 'pill', onclick: () => shoot(paintStaged) }, MAG.icon('camera'), el('b', { text: 'Kamera' }))));
-      // Sent as it is, the photo is one model. When Chris wants more: which
-      // thing of it is meant, or the photo's whole room as one scene.
+      // Sent as it is, the photo is one model. In a photo with several things Chris says which is meant.
       const photo = staged.find((s) => s.att.kind === 'image');
       if (photo && !photo.cut && !uploading)
         stagedBox.append(el('div', { class: 'staged source' },
-          el('button', { class: 'pill', onclick: () => choose(photo) }, MAG.icon('cube'), el('b', { text: 'Objekt wählen' })),
-          el('button', { class: 'pill', onclick: () => choose(photo, true) }, MAG.icon('cube'), el('b', { text: 'Ganze Szene' }))));
+          el('button', { class: 'pill', onclick: () => choose(photo) }, MAG.icon('cube'), el('b', { text: 'Objekt wählen' }))));
     }
     refresh();
   }
@@ -232,21 +230,15 @@
   }
   // The sheet: tap an object and see what was understood, or have every
   // object found and take those that are wanted, each as a model of its own.
-  // `video`: the photo is the first frame of this video of the chat (its file): the scene's
-  // figures then do what the people in the video do.
-  function choose(photo, scene = false, video = '') {
+  function choose(photo) {
     const base = (photo.att.name || 'foto').replace(/\.[a-z0-9]+$/i, '');
-    MAG.sheet(video ? 'Szene aus dem Video' : scene ? 'Ganze Szene' : 'Objekt wählen', async (content, _, close) => {
+    MAG.sheet('Objekt wählen', (content, _, close) => {
       const view = el('div', { class: 'choose' }), img = el('img', { src: photo.url, alt: '' }), over = el('div', { class: 'cut' });
-      const hint = el('p', { class: 'hint', text: 'Tippe auf das Objekt, aus dem das Modell werden soll, oder nenne es.' });
+      const hint = el('p', { class: 'hint', text: 'Tippe auf das Objekt, aus dem das Modell werden soll.' });
       const bar = el('div', { class: 'row' }), list = el('div', { class: 'objects' });
-      // Or its name: a bot that sees finds it in the photo.
-      const named = el('input', { type: 'text', placeholder: 'oder nennen: z. B. Waschbecken', enterkeyhint: 'search', autocomplete: 'off' });
-      const byName = el('form', { class: 'name', onsubmit: (e) => { e.preventDefault(); if (named.value.trim() && !busy && !batch) { named.blur(); find({ name: named.value.trim() }, '»' + named.value.trim() + '« wird im Foto gesucht …'); } } },
-        named, el('button', { class: 'pill', type: 'submit' }, el('b', { text: 'Suchen' })));
       view.append(img, over);
-      content.append(hint, view, byName, bar, list);
-      let busy = false, one = null, many = [], room = null;   // room: the photo's whole room is wanted, as one scene
+      content.append(hint, view, bar, list);
+      let busy = false, one = null, many = [];
       let batch;
       const say = (text) => { hint.textContent = text; };
       const paint = () => {
@@ -257,9 +249,8 @@
         if (one) bar.append(el('button', { class: 'pill on', onclick: take }, MAG.icon('cube'), el('b', { text: 'Dieses Objekt' })));
         const wanted = many.filter((o) => o.on).length;
         if (wanted) bar.append(el('button', { class: 'pill on', onclick: takeAll }, MAG.icon('cube'),
-          el('b', { text: room ? 'Szene aus ' + wanted + (wanted === 1 ? ' Objekt' : ' Objekten') + ' erstellen' : wanted === 1 ? '1 Modell erstellen' : wanted + ' Modelle erstellen' })));
-        bar.append(el('button', { class: 'pill', onclick: () => all(false) }, el('b', { text: 'Alle einzeln' })));
-        bar.append(el('button', { class: 'pill', onclick: () => all(true) }, el('b', { text: 'Ganze Szene' })));
+          el('b', { text: wanted === 1 ? '1 Modell erstellen' : wanted + ' Modelle erstellen' })));
+        bar.append(el('button', { class: 'pill', onclick: all }, el('b', { text: 'Alle einzeln' })));
       };
       const ask = async (body, wait) => {
         busy = true; paint(); say(wait);
@@ -289,16 +280,14 @@
         const l = Math.max(0, mask.box[0] - pad), t = Math.max(0, mask.box[1] - pad), r = Math.min(found.width, mask.box[2] + pad), b = Math.min(found.height, mask.box[3] + pad);
         return `left:${100 * l / found.width}%;top:${100 * t / found.height}%;width:${100 * (r - l) / found.width}%;height:${100 * (b - t) / found.height}%`;
       }
-      // Every object by itself; with `whole` also where each stands, for one scene of the photo's room.
-      async function all(whole) {
-        const found = await ask(whole ? { scene: true } : {}, 'Alle Objekte werden gesucht. Das dauert etwa eine halbe Minute …');
+      // Every object by itself.
+      async function all() {
+        const found = await ask({}, 'Alle Objekte werden gesucht. Das dauert etwa eine halbe Minute …');
         if (!found) return;
         if (!found.masks.length) return say('Im Foto ist kein einzelnes Objekt zu erkennen.');
         const image = await picture(photo.url);
         many = [];
-        room = whole && found.room ? found.room : null;
-        // A scene has room for eight figures: the eight largest.
-        for (const mask of masks(found).slice(0, room ? 8 : 99)) many.push({ canvas: await cutOut(image, mask), on: true, place: mask.place });
+        for (const mask of masks(found)) many.push({ canvas: await cutOut(image, mask), on: true });
         one = null;
         over.replaceChildren();
         view.classList.remove('picked');
@@ -306,9 +295,7 @@
           const b = el('button', { class: 'object on', onclick: () => { if (busy || batch) return; o.on = !o.on; b.classList.toggle('on', o.on); paint(); } }, el('img', { src: o.canvas.toDataURL(), alt: '' }));
           return b;
         }));
-        say(room && video ? 'Aus jedem markierten Objekt wird ein Modell, und alle zusammen werden die Szene des Videos: jedes dort, wo es am Anfang stand, und wer im Video auf zwei Beinen steht, bewegt sich wie dort. Tippe ab, was nicht dazugehört.'
-          : room ? 'Aus jedem markierten Objekt wird ein Modell, und alle zusammen werden der Raum aus dem Foto: jedes dort, wo es stand, einzeln beweglich. Tippe ab, was nicht dazugehört.'
-          : 'Aus jedem markierten Objekt wird ein eigenes Modell. Tippe ab, was nicht gebraucht wird.');
+        say('Aus jedem markierten Objekt wird ein eigenes Modell. Tippe ab, was nicht gebraucht wird.');
         paint();
       }
       async function take() {
@@ -322,25 +309,18 @@
       }
       async function takeAll() {
         if (busy) return;
-        // A retry resumes at the first unacknowledged object. Freeze
-        // membership and group ID so one scene cannot split into two.
-        batch ||= {
-          group: [...crypto.getRandomValues(new Uint8Array(8))].map((b) => b.toString(16).padStart(2, '0')).join(''),
-          wanted: many.filter((o) => o.on), index: 0, quality, send: MAG.messageSender()
-        };
+        // A retry resumes at the first unacknowledged object.
+        batch ||= { wanted: many.filter((o) => o.on), index: 0, quality, send: MAG.messageSender() };
         busy = true;
-        byName.hidden = true;
         list.inert = true;
         paint();
         try {
-          const { wanted, group } = batch;
+          const { wanted } = batch;
           while (batch.index < wanted.length) {
             const index = batch.index, o = wanted[index];
             say('Objekt ' + (index + 1) + ' von ' + wanted.length + ' wird gesendet …');
             batch.cut ||= await uploadCut(o.canvas, base + '-objekt-' + (index + 1) + '.png');
-            const order = { text: '', attachments: [batch.cut.att.file], mode: '3d', quality: batch.quality };
-            if (room && o.place) order.scene = Object.assign({ group, index, count: wanted.length, room }, o.place, video ? { video } : {});
-            await batch.send(order);
+            await batch.send({ text: '', attachments: [batch.cut.att.file], mode: '3d', quality: batch.quality });
             batch.cut = null;
             batch.index++;
           }
@@ -352,28 +332,8 @@
         } catch (err) { busy = false; paint(); say(err.message); }
       }
       paint();
-      if (scene) all(true);        // straight to the room's objects, each to be ticked off
     });
   }
-
-  // A video of the chat as a 3D scene: its first frame is the photo whose
-  // objects become the models, each where it stood; the room puts them
-  // together and its figures do what the people in the video do.
-  MAG.sceneFromVideo = async (a) => {
-    try {
-      const v = el('video', { muted: true, playsInline: true, preload: 'auto', src: '/api/file/' + encodeURIComponent(a.file) });
-      await new Promise((done, fail) => {
-        v.addEventListener('loadeddata', () => { v.currentTime = 0; }, { once: true });
-        v.addEventListener('seeked', done, { once: true });
-        v.addEventListener('error', () => fail(new Error('Das Video lässt sich nicht lesen')), { once: true });
-      });
-      const c = el('canvas', { width: v.videoWidth, height: v.videoHeight });
-      c.getContext('2d').drawImage(v, 0, 0);
-      const base = (a.name || 'video').replace(/\.[a-z0-9]+$/i, '');
-      const still = await uploadCut(c, base + '-anfang.png');
-      choose(still, true, a.file);
-    } catch (err) { MAG.toast(err.message, true); }
-  };
 
   MAG.on('bots', () => { if (sendBtn) refresh(); });
   const deliver = MAG.messageSender();

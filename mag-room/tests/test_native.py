@@ -749,6 +749,15 @@ class RoomContract(unittest.TestCase):
         self.assertEqual([c.get("tool_choice") for c in r.lena.chats()[before:]], [None, None, "required", None])
         self.assertIn("Nur Ubuntu.", r.texts("lena")[-1])
         self.assertNotIn("halb.example.org", r.texts("lena")[-1])
+        # It says it has no computer, though it has one: sent to look too.
+        script = iter(["Ich habe keinen physischen Computer.", look, "Es ist Ubuntu."])
+        r.lena.reply = lambda body: next(script, "")
+        before = len(r.lena.chats())
+        r.say("Was läuft auf deinem Computer?")
+        r.idle()
+        self.assertEqual([c.get("tool_choice") for c in r.lena.chats()[before:]], [None, "required", None])
+        self.assertIn("Du hast einen eigenen Computer", r.lena.chats()[before + 1]["messages"][-1]["content"])
+        self.assertNotIn("physischen", r.texts("lena")[-1])
         # It does not look even then: the room says so, nothing invented stays.
         r.lena.reply = lambda body: "Erfunden, siehe https://nirgends.example.org/."
         before = len(r.lena.chats())

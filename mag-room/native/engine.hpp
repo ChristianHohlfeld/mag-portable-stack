@@ -1576,6 +1576,16 @@ private:
     return "";
   }
 
+  // "I have no computer", "I cannot read that": the bot has both, the model forgets it.
+  static bool denies(const std::string &text) {
+    const std::string low = lower(text);
+    for (const char *w : {"keinen physischen computer", "keinen eigenen computer", "keinen computer", "kein terminal", "keine shell", "keinen internetzugriff",
+                          "keinen internetzugang", "keinen zugriff auf das internet", "keinen zugriff auf aktuelle", "keinen zugriff auf echtzeit",
+                          "keine echtzeit", "nicht auslesen", "nicht abrufen"})
+      if (low.find(w) != std::string::npos) return true;
+    return false;
+  }
+
   // What Chris (or a job of his) asked last, without what the room put around it.
   static std::string question(const Val &log) {
     const auto &all = log.asArr();
@@ -2305,12 +2315,16 @@ private:
         // The answer. Once per turn a bot that stopped short is sent on: it
         // wrote a call as text, said nothing, or only announced its next step.
         const bool silent = trim(reply::strip_speaker_tags(res.content)).empty() || reply::name_only(res.content, names());
-        if (const std::string claim = reminded || !offered.count("web_search") ? "" : unproven(res.content, given(b.wire["messages"]), t.steps > 0); !claim.empty()) {
+        if (const std::string claim = reminded || !offered.count("web_search") ? "" : unproven(res.content, given(b.wire["messages"]), t.steps > 0); 
+            !claim.empty() || (!t.steps && !reminded && offered.count("shell") && denies(res.content))) {
           reminded = t.must_call = true;
           t.again = question(b.wire["messages"]);
           logf("engine: " + b.id + " showed something it had not looked up; sent to look");
           retake(t, "", text0, shown0, name);
-          remind(b, t, "Du hast " + claim + " angegeben, ohne dort nachgesehen zu haben. Was du früher geschrieben hast, ist kein Beleg. Chris sieht den Text nicht. "
+          if (claim.empty())
+            remind(b, t, "Das stimmt nicht: Du hast einen eigenen Computer (eine Linux-VM mit Shell und Browser) und das Internet, und deine Werkzeuge "
+                         "funktionieren. Chris sieht den Text nicht. Sieh jetzt damit nach und beantworte dann die ganze Frage.");
+          else remind(b, t, "Du hast " + claim + " angegeben, ohne dort nachgesehen zu haben. Was du früher geschrieben hast, ist kein Beleg. Chris sieht den Text nicht. "
                        "Sieh jetzt mit dem passenden Werkzeug wirklich nach und beantworte dann die ganze Frage neu, nur mit dem, was Werkzeuge ergeben haben.");
           continue;
         }

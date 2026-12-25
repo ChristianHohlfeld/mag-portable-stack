@@ -200,13 +200,15 @@ held stage, restores the stage name, and puts the clocks back on auto.
 | `auth.hpp` | Tailscale LocalAPI whois for nginx, HMAC proof, owner check, CSRF |
 | `room.hpp`, `room_model.hpp` | configuration, event bus, the message store, bots, settings |
 | `llm.hpp` | llama-server client through the audit gateway: chat stream, slot actions; what a model wrote made fit for the chat |
-| `engine.hpp` | the bot's turns: answers, own turns, append-only prompt log, context budget, PASS, reset and restore |
-| `reply_filter.hpp` | pure helpers for what a reply may show: PASS, silent markers, speaker tags (tested by `test_reply_filter.cpp`) |
+| `engine.hpp` | the bot's turns, their guards, append-only prompt log, context budget, reset and restore |
+| `rescue.hpp` | a tool call the model wrote as markup, read as the call it meant |
+| `assist.hpp` | approvals and jobs |
+| `reply_filter.hpp` | pure helpers for what a reply may show: copied speaker tags (tested by `test_reply_filter.cpp`) |
 | `tools.hpp` | tool schemas and dispatch |
 | `vm.hpp`, `guest_pty.hpp`, `browser_udp.hpp`, `browser_recovery.hpp` | guest exec with live output, file writes, browser controller, terminal, VM tokens |
 | `site.hpp` | bot web pages: HTML blocks and `www` files published on the bot's site, shown as live previews |
 | `idol.hpp` | MI50 jobs (3D, pictures, videos) as room messages |
-| `mcp.hpp` | plugins: remote MCP servers, their tools per bot, approvals |
+| `mcp.hpp` | plugins: remote MCP servers, their tools, approvals |
 | `backup.hpp` | backup on request: starts it and reports its state |
 | `gitea_account.hpp` | the bots' Gitea accounts |
 | `push.hpp`, `push_core.hpp` | Web Push (VAPID) |
@@ -239,7 +241,7 @@ Everything the room keeps is below `/var/lib/magbot/room` (`STATE`):
 | `wire/<bot>.json` | the bot's append-only prompt log |
 | `agents.json`, `bots.json` | the bots: name, VM, model, pause, plugins, reset or restore in progress |
 | `settings.json` | room settings |
-| `skills.json` | the bots' shared notebook of skills |
+| `routines.json` | jobs |
 | `mcp/servers.json`, `mcp/<id>.secret` | plugins and their tokens (0600) |
 | `push_subscriptions.json` | Web Push subscriptions |
 | `access.json` | owner logins |
@@ -284,7 +286,7 @@ whether a message of the turn exists yet). The mark goes when the turn ends,
 unless the room itself is going down. A room that starts and finds it knows
 that a restart cut the turn off: if Chris had asked and nothing of the
 answer could be seen yet, the turn runs again once the model is ready (at
-most three times for one turn), for the bots his message had named. An
+most three times for one turn). An
 answer that was cut off in view stays as it is ("Gestoppt").
 
 Each llama-server has one slot (`--parallel 1`), no host prompt cache
@@ -329,48 +331,41 @@ room does not rely on that going well (`llm.hpp`):
 - **Errors.** What an answer ended with is one short line; a server error
   may quote a whole generation and is never shown.
 
-### Conversation rules
+### Turns
 
-The execution contract is in [`AGENTS.md`](../AGENTS.md). In short:
+The execution contract is in [`AGENTS.md`](../AGENTS.md). `Engine::turn` runs
+when Chris writes or a job is due, never by itself:
 
-- Every message of Chris is for the bot and is answered; there is no
-  addressing and no second voice.
-- Eigenständigkeit (settings) lets the bot take turns of its own:
-  `auto_chat` switches them on, `pass_enabled` lets it leave one out,
-  `auto_chat_visible` shows them to the owner.
-- The room starts an own turn without browser/SSE when the model is ready,
-  the bot is idle and no task of Chris or browser goal is pending. Between
-  two own turns the bot rests `MAG_ROOM_AUTO_CHAT_INTERVAL_S` (60 seconds by
-  default, minimum 5), counted from the end of the last one. A fresh message
-  of Chris gets a 15-second quiet period.
-- In an own turn the bot may update its Will and work in its own VM; every
-  other tool is refused.
-- `PASS` and room control markers are always invisible. When PASS is enabled,
-  repeated answers and bare acknowledgements count as PASS and the room rests.
-  When disabled, the model must respond substantively: the room rejects
-  voluntary ending signals, duplicate filler and forbidden tool attempts
-  before posting, retries once and then reports a technical failure instead
-  of looping.
-- A new message of Chris and Stop end an own turn at once.
-- One request per llama-server at a time.
-- Tool work Chris asked for continues on its own only after a successful
-  tool result with distinct progress and `[[MAG:WEITER]]`.
-- A message Chris sends while a bot is working on his earlier request is
-  handed to that bot at its next step.
-- A paused bot gets no turn and makes no model request; it reads what it
-  missed when it is back. A stopped bot's model server is off.
+1. Read what is new (`append_unseen`), count the prompt and cut it if it does
+   not fit (`fit_context`), ask the model.
+2. Tool calls run one after the other as visible steps (`run_step`); then the
+   model is asked again. What Chris writes meanwhile is read before the next
+   step.
+3. An answer without a tool call ends the turn.
+
+Guards, in code and not in the prompt:
+
+- `needless`: while a job of the graphics card is under way, a shell command
+  that only waits (`sleep`, polling loops) and the same order again are not
+  run. The second refusal ends the turn with a sentence for Chris.
+- The same call with the same result: a note at the third time, the end of
+  the turn at the fifth.
+- An empty answer, a mere announcement or a call written as text is sent back
+  once per turn (`remind`). After that an empty turn is an error in the chat.
+- `turn_budget_s` and `max_steps` end what takes too long.
+
+One request per llama-server at a time. While the bot is switched off it gets
+no turn and makes no model request; it reads what it missed when it is back.
 
 ### Tools
 
-The list is fixed and in a stable order, so the prompt prefix stays
-cacheable (`tools.hpp`). With a VM: `shell`, `write_file`, `browser_open`,
-`browser_look`, `browser_read`, `browser_click`, `browser_type`,
-`browser_key`, `browser_login`, `browser_pay`, `browser_wait`,
-`browser_scroll`, `browser_back`, `share_file`. For every bot: `web_search`,
-`remember`, `consent`, `routine`, `skill`, `backup`,
-`image_generate`, `photo_to_3d`, `video_generate`. The phone tools `s23_status`,
-`s23_tap`, `s23_swipe`, `s23_text`, `s23_key` are offered
-only while Chris runs the phone's control daemon. Plugin tools follow as
+The list is fixed and in a stable order, so the prompt prefix stays cacheable
+(`tools.hpp`); prompt and schemas together are about 10 KB. With a VM: `shell`,
+`write_file`, `share_file` and the `browser_*` tools (`open`, `look`, `read`,
+`click`, `type`, `key`, `login`, `wait`, `scroll`, `back`). Always:
+`web_search`, `remember`, `consent`, `routine`, `image_generate`,
+`photo_to_3d`, `video_generate`. The phone tools `s23_*` are offered only while
+Chris runs the phone's control daemon. Plugin tools follow as
 `mcp__<server>__<tool>`.
 
 ### Trash button
@@ -410,19 +405,11 @@ text once and keeps it in `STATE/text/<file>.txt` (removed with the message):
 their XML reduced to paragraphs. The bots get up to 12,000 characters of each
 document inline; the whole text is copied to the bot's VM as `<name>.txt`.
 
-### What the bots read
+### What the bot reads
 
-Every finished message of the others, with what belongs to it: small text
-files inline, 3D orders and results, images. A bot with a vision projector
-gets the image itself (a 1280 px copy, each image right in front of its own
-`[Bild …]` line); once per picture it writes down what it shows, asked on a
-branch of its prompt log that is not appended, with the picture again in
-front of the question; the description begins with what the picture shows in
-one to three words and a colon ("Roter Stuhl: …"). Pictures are told apart
-by their content (SHA256): a picture posted twice has one description, and
-`POST /api/file/<f>/describe` (owner) has it made anew for every copy. The
-description is for the page and the file folder; the bot itself
-looks at the picture.
+Every finished message with what belongs to it: small text files inline,
+documents as text, orders for the graphics card and their results. The model
+reads text only; it knows a picture by its name.
 
 `POST /api/upload` follows a JPEG, PNG or WebP to its end; one that ends in
 its picture data is answered with 422 `truncated`. The page reads the file
@@ -437,10 +424,9 @@ A plugin is a remote MCP server (Streamable HTTP, protocol 2025-06-18; JSON
 or event-stream answers). The owner connects it in the settings
 (`POST /api/plugins`: the room initializes a session, reads `tools/list` and
 keeps name, description, schema and the read-only hint of every tool in
-`STATE/mcp/servers.json`) and gives it to a bot in the bot's sheet
-(`PUT /api/bot/<id>` with `plugins: {<server>: {approval, off[], always[]}}`).
+`STATE/mcp/servers.json`). Connected is all it takes: the bot has its tools.
 Only `https://` is accepted, or `http://` on this machine and the tailnet;
-everything else leaves through the audit proxy, and "Internet für Bots" off
+everything else leaves through the audit proxy, and "Internet" off
 means no plugin outside is reached. A token lives in `STATE/mcp/<id>.secret`
 (0600) and is sent as `Authorization: Bearer` or a header of the owner's
 choice; it never reaches the page, a prompt or a log.
@@ -448,74 +434,32 @@ choice; it never reaches the page, a prompt or a log.
 A bot's plugin tools follow the room's own in its tool list (at most 64);
 what the owner wrote about a plugin and what the server says about itself
 stand in the system prompt. Both are part of the prompt prefix, so they
-change only with a binding or a refresh. A call of a tool that is not
+change only when Chris connects, refreshes or removes one. A call of a tool that is not
 read-only holds the bot's turn: its step carries `approval`, the page shows
 "Erlauben / Immer erlauben / Ablehnen" (`POST /api/approval/<id>`), a push
 goes out, and without an answer it runs out after 15 minutes
-(`MAG_MCP_APPROVAL_S`). A binding set to `auto` asks nothing. A server that
+(`MAG_MCP_APPROVAL_S`). With "Ohne Rückfrage arbeiten" on nothing is asked. A server that
 works with the owner's own connector token (`auth: connector`) is sent
 `X-MCP-Readonly` and never changes anything unasked.
 
-### Skills
+### Approvals and jobs (`assist.hpp`)
 
-`skill` (list, read, save) is the bots' shared notebook in
-`STATE/skills.json`: how they do recurring work, the steps, how to check the
-result and what needs Chris's approval. A skill grants nothing; credentials
-in a skill are refused. Chris reads and removes skills in the settings
-(`/api/skills`).
+`consent` (action send, buy, delete or publish; what, to, amount_eur) is
+called by the bot right before a consequential action. With `assist.auto`
+("Ohne Rückfrage arbeiten") everything but buying is allowed at once; else a
+card is put on the bot's step (`approval`, answered through
+`/api/approval/<id>`, allow or deny, 15 minutes, a push notification). A yes
+in the chat allows nothing. The room cannot intercept a click in the VM's
+browser, so there the rule lives in the tool and the prompt; plugin tools keep
+their enforced card. `browser_login` puts a card with the live browser on the
+step; Chris types there, the room reads and keeps nothing of it.
 
-### Approvals and routines (`assist.hpp`)
-
-`consent` (action send, buy, delete, publish or routine; what, to,
-amount_eur) is called by a bot right before a consequential action. The
-rules are `assist` in the settings (`auto`, `rules` per kind ask/auto/never,
-`once_eur`, `day_eur`): never refuses, auto (or the auto mode for ask)
-allows at once, a purchase only within both limits (the day's sum comes
-from the journal), anything else puts a card on the bot's step
-(`approval` with `action`, the same `/api/approval/<id>` as plugin cards,
-allow or deny, 15 minutes, a push notification). Every decision is appended
-to `STATE/assist/ledger.enc` (who, what, amount, to, when, the decision and
-why, whether by the auto mode), one AES-256-GCM sealed line each (random
-nonce, tag); the key is `STATE/assist/ledger.key` (0600, made on first use,
-in the encrypted backup with the state), read only by the room and never
-part of a prompt, a tool result or the page. The settings show the last
-twenty (owner only). An answer without tool calls that asks for approval in
-words (`Engine::asks_in_words`) is taken back once per turn and the bot is
-told by a room note to call `consent`; decisions only come from
-`/api/approval` (owner) or the rules. The room cannot intercept a click in a VM's
-browser, so for actions there the rule lives in the tool and the prompt;
-plugin tools keep their enforced card. Paying goes through `browser_pay`:
-`consent` first, then a pay card where Chris picks a saved card and gives its
-security code; cards are sealed in `STATE/pay/cards.enc` (`vault.hpp`,
-AES-256-GCM, key `STATE/pay/vault.key`, 0600), the security code is never
-stored, the page and the bots see brand and last four digits only.
-
-`routine` (add, list, remove, pause, resume, run) keeps routines in
-`STATE/routines.json`: a name, a bot, an instruction and when (`time` with
-`days` 1-7, `every_minutes` at least 15, `once` as a time, or `event`
-picture, job_done or file), with `next` and `last`. Setting one up goes through
-`consent` (kind routine). A tick every 30 s fires what is due as a chat
-message from `routine` (role user, mentions its bot, `routine` id) and
-`Engine::on_human` for that bot only. A run missed while the room was down
-runs once if it is at most 12 hours late; an event routine runs at most
-every 15 minutes, so one that makes pictures cannot set itself off.
-`event: file` (optional `path`, a folder below `/home/bot`, and `pattern`, a
-name glob such as `*.pdf`) fires on a new file in the bot's VM: once a
-minute, only for a bot with such a routine not paused and only while its VM
-answers (`Guests::state` ready; the guest helper never starts a VM), a
-read-only Python walk lists the regular files below `/home/bot` (no dot files
-or folders, no `node_modules`, no unfinished downloads, at most 15000; it
-removes its own previous output log in `~/.mag-shell`). A file is new when it
-was not in the last listing, kept in `STATE/assist/vm-files.json` with the
-files that wait, so a restart neither fires for old files nor misses new
-ones; the first listing of a bot only notes what is there, and a file changed
-in the last 20 s waits for the next look. The message names the files
-(`/home/bot/…`, ten at most). What appears while the routine's own run goes
-on (from its firing until the bot is idle again) is its own and is dropped;
-what appears in the 15 minutes after a run waits and fires when they are
-over.
-`GET /api/routines` lists them with the rules; the owner pauses, resumes,
-runs (`POST /api/routines/<id>/<what>`) and removes (`DELETE`) them.
+`routine` (add, list, update, remove, pause, resume, run) and
+`/api/routines` keep jobs in `STATE/routines.json`: name, instruction and when
+(`time` with `days` 1-7, `every_minutes`, or `once`), with `next` and `last`.
+A tick every 30 s fires what is due as a chat message from `routine`; while
+the bot works it stays due, and several missed runs are one. A run missed
+while the room was down runs once if it is at most 12 hours late.
 
 ## Models (`ops/models`)
 
@@ -603,7 +547,7 @@ account, prepares its browser sandbox and points it at the audit proxy.
   tailnet and link-local ranges is rejected. These rules are the table
   `inet mag_agents` in `ops/mag-agents.nft`, loaded by `ops/firewall.sh`
   from `mag-agents-network.service` on every deploy and boot.
-- "Internet für Bots" off is `magbot-netmode offline`: a host nft table that
+- "Internet" off is `magbot-netmode offline`: a host nft table that
   leaves a VM only DHCP, the room bridge, the publisher and the live link.
 
 ### Browser and terminal
@@ -644,76 +588,8 @@ and nothing of what Chris types passes a model or a log. While the card
 waits, the step shows the live browser. Cookies stay in the
 VM's Chrome profile.
 
-`browser_pay` (shop, amount_eur, what, the card number field as n or x/y,
-the order of the further fields) first asks `consent` with kind buy; only
-when that allows, a pay card waits (`action: pay`). Chris picks a saved card
-and gives its security code: `POST /api/pay/fill/<card>` (owner only) opens
-the card from the vault (`vault.hpp`: `STATE/pay/cards.enc`, one sealed
-JSON, key `STATE/pay/vault.key`; Luhn-checked number, MM/YY, name; never
-the code) and types it into the page: fields of the page by their names
-(`/elements`), else the field the bot named is clicked, the number typed,
-then Tab and each further field. Or he pays himself in the bot's browser
-from the card. Cards are managed in the settings ("Zahlung",
-`/api/pay/cards`); the page gets brand, last four digits, expiry and name.
-`/elements` lists frames too (`kind: frame`), so a provider's card frame can
-be named.
-
-### Goal driver
-
-A browser task Chris gives a bot (a shop, a search, a page to open, or a
-task he addresses to that bot) is a `BrowserGoal` in
-`STATE/goals/<bot>.json`, outside the prompt log. It keeps the task text,
-corrections, what "done" means, the last page (url, title, scroll, the full
-element list and its version), candidates and the last error. It survives a
-restart of the room. Trash and Stop end it. "Nicht … sondern …" updates the
-text. "Done?", "Und?" and "Hallo" do not replace it.
-
-While it is open, the goal instructions are appended **once per goal ID and
-revision** to the persistent wire log. Later browser tool calls extend the
-same byte-stable prefix; no ephemeral tail is inserted into a past user
-message. This is necessary for llama.cpp one-slot KV reuse on the CPU. `tool_choice` is `required`,
-`parallel_tool_calls` is false, and the sample is temperature 0.3, top_p
-0.9, top_k 40. A stop without a tool call is an unfinished step:
-the room asks for the next tool, and the same stall twice (or four tries)
-becomes one line, "Ich hänge bei …". Only `goal_finish` (a summary; a request for two distinct products needs
-two distinct URLs from pages the bot actually saw) and `goal_blocked` (login, captcha, consent) end it. A login wall is
-the login card, not a made-up result. `[[MAG:WEITER]]` is not required.
-The next human message continues the same goal and the current page.
-
-The model sees about 2500 characters of page text and up to 40 numbered
-elements (a product line keeps name, price and link). Element numbers
-belong to that page version. The full snapshot stays in the goal. No picture
-of the page goes to the model: on the CPU the image prefill was too costly.
-A tool call written into the
-thoughts as `<|tool_call>call:NAME{…}<tool_call|>` is executed when it is
-the only complete call, the tool is offered and the arguments match;
-otherwise the open goal is retried. That markup is never shown.
-
-Compaction while a goal is open estimates tokens (about four characters
-each), drops older page dumps first, and always keeps the task, the
-corrections, the latest page and the last two tool pairs. It does not
-shrink the log to the system line plus a nudge.
-
-Before every model call the whole prompt is counted by the bot's server
-(`/apply-template` renders the chat template with the tool schemas,
-`/tokenize` counts it; images count by their size). The room target
-(`MAG_ROOM_CTX_TOKENS`, 16000 by default, plus plugin allowance) triggers history compaction when exceeded. The retention goal
-is 5/6 of that target, capped at 40960 retained tokens. The safe prompt limit
-is `max(ctx / 2, ctx - 8192 - 8192)`. The room target is capped there.
-After compaction the current turn may use that safe limit if counted.
-For estimates the target may grow only to half the safe limit. An unknown
-slot never allows expansion. Tool text is shortened only in the outgoing
-request, from the original each time, keeping both ends and all call IDs.
-Older/newest caps in approximate tokens are 4096/4096, 1024/4096,
-512/1536 and 128/384. Each changed request is measured again. If it still
-does not fit, the room reports the limit and keeps the task open. A server that
-refuses a prompt as too long names its context; the room keeps that number
-until the model process changes. Without the two endpoints the room falls
-back to the byte estimate with a margin. Every call logs
-`engine: <bot> context prompt: N/B tokens (counted|estimated: why)`.
-
-While a browser goal is open the bot takes no own turn. Without a browser goal, a turn that only announces the
-next step is still sent on, three times at most.
+Card numbers are Chris's to type as well: at a checkout the bot asks
+`consent` for the purchase and then shows the same live card.
 
 ### Bot sites
 

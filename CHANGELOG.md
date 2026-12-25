@@ -8,6 +8,31 @@ hand, a minor version for new features, a patch for fixes.
 
 ## Unreleased
 
+- The stack is one chat with one capable assistant (Chris, 2026-12-25: state
+  of the art, no gimmicks, simple settings). The room's engine went from 4,936
+  to about 2,500 lines, the page lost a third, the repository about 23,000 net.
+  - Gone: turns of the bot's own and PASS, its will, narrator and self-image,
+    the notebook of skills, the browser-goal driver, 3D scenes and films
+    (`mag-scene`), dubbing of videos, the card vault, approval rules per kind
+    and money limits, per-tool plugin bindings, file and event routines,
+    picture descriptions, a voice per speaker, the media filter, the
+    screen-awake switch, `/api/self-orientation`, `/api/pay`, `/api/skills`.
+  - The settings are one sheet with four groups (assistant, rights, this
+    device, system). Every switch saves at once and shows the saved value.
+    Two room settings are left: `web` and `assist.auto`. Old ones are dropped
+    when the room starts.
+  - A tap on the bot in the header opens its computer (browser, terminal,
+    files). While it works the send button stops it.
+  - The bot no longer waits for the graphics card: on 2026-12-24 it slept in
+    the shell for hours after ordering a 3D model, ordered it again and
+    blocked the chat. Waiting commands and repeated orders are refused while a
+    job is under way, a step that brings the same result over and over ends the
+    turn, and a turn never ends without a word.
+  - The system prompt and the tool list are 10 KB instead of 38 KB, so the
+    first answer after a change starts minutes earlier on the CPU.
+  - `test_page.py` clicks through the page of a real room in a real Chrome:
+    header, every setting, jobs, memories, an answer, Stop.
+  - By hand on an existing host: nothing; the deploy retires `mag-scene`.
 - A video is made by all three MI50 at once (Chris, 2026-12-24: render speed
   to fit the host's hardware). Until now one card made the clip and two
   stood by. The first card keeps the graph and hands the other two their

@@ -44,21 +44,13 @@ What a deploy does not do:
 
 A turn the restart cut off: if nothing of the answer could be seen yet, the
 bot answers after the restart; an answer that was cut off in view stays as it
-is ("Gestoppt"). An open browser goal (`goals/<bot>.json`) is kept across
-that restart; Trash and Stop end it. While it is open the model is sampled
-at temperature 0.3, and no picture of the page is sent to it (the image
-prefill was too costly on the CPU). Goal reminders are
-persisted once per task revision, not reinserted as an ephemeral tail;
-`cache_prompt=true`, one slot and NUMA pinning remain unchanged.
+is ("Gestoppt").
 
-To verify the cache regression, check the bot details (KV-Cache, Prompt-Lesen,
-Browser-Auftrag) and `journalctl -u mag-120 -f` for
-`engine: lena prefill prompt=N cached=M ms=T goal=active eyes=off`.
-The cache counts depend on what the llama-server version reports. Compare
-at least three consecutive tool calls: prompt processing should no longer
-re-read the full history on every call. `MAG_ROOM_GOAL_COMPACT_TOKENS=3500`
-is the CPU-oriented default retention target when the goal's context budget
-is exceeded. Do not restart model servers merely to disable browser images.
+What an answer costs: `journalctl -u mag-120 -f` shows
+`engine: lena step=N prompt=… cached=… read_ms=… gen_ms=… tokens=…` for every
+model call. After the first answer `cached` is nearly the whole prompt; reading
+costs about 28 ms a token. If every call reads everything, the prompt prefix
+changes or the server lost its slot.
 
 Release pruning keeps the new release and one fallback.
 
@@ -165,8 +157,7 @@ Timers: daily 03:30, weekly check Monday 04:30, monthly 10 % data check and
 restore test on the 1st, hourly health monitor (unhealthy after 26 hours
 without success). A deploy takes one before it switches.
 
-**On request:** "Jetzt alles sichern" in the settings, or ask a bot (its
-`backup` tool). That starts `mag-backup-chat.service` and
+**On request:** "Jetzt sichern" in the settings. That starts `mag-backup-chat.service` and
 `mag-bot-saves@chat.service`. From a shell:
 
 ```bash
@@ -203,8 +194,7 @@ in `/var/lib/mag-backup/system-meta` (packages, disks, users, libvirt
 definitions, a consistent Gitea database, the model manifest). Models and
 weights only with `--with-models`, and never onto mag's own disk.
 
-- When: on request only, no timer: "Gesamtsystem sichern" in the settings;
-  a bot's `backup` tool with scope `system`.
+- When: on request only, on the host: `sudo systemctl start mag-backup-system`.
 - Where, the first that applies: `MAG_SYSTEM_REPO` in
   `/etc/mag-backup/system.env` (any restic repository; a remote one with
   `RESTIC_PASSWORD_FILE`), a disk mounted at `/mnt/mag-backup`, else
@@ -316,7 +306,7 @@ secret ever reaches it, `ops/security/secrets-scan.sh` finds where and
 
 | Path | Content | In the restic backup |
 | --- | --- | --- |
-| `/var/lib/magbot/room` | messages, files, prompt logs, bots, settings, skills, plugins, `access.json`, `goals/<bot>.json` (an open browser task, outside the prompt log) | yes |
+| `/var/lib/magbot/room` | messages, files, prompt logs, bots, settings, jobs, plugins, `access.json` | yes |
 | `/var/lib/mag-models` | verification stamps, control verbs, prefix slot files | no |
 | `/home/chris/models` | GGUF model files | no |
 | `/var/lib/mag-idol/jobs` | MI50 jobs, one folder each | no |

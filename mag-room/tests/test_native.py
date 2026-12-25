@@ -725,7 +725,8 @@ class RoomContract(unittest.TestCase):
         r = self.room
         look = {"content": "", "tool_calls": [{"name": "shell", "arguments": {"command": "cat /etc/os-release"}}]}
         for invented in ("Hier ist der Stand:\n```\n$ cat /etc/os-release\nNAME=\"Erfunden\"\n```",
-                         "Erfunden ist die neueste Version (Quelle: https://www.python.org/downloads/)."):
+                         "Erfunden ist die neueste Version (Quelle: https://www.python.org/downloads/).",
+                         "Erfunden, Quelle: postgres.com - Downloads.", "Erfunden: Die neueste Version ist 16.3.", "Erfunden (Stand: Dezember 2026)."):
             script = iter([invented, look, "Es ist Ubuntu, siehe https://www.python.org/."])
             r.lena.reply = lambda body: next(script, "")
             before = len(r.lena.chats())
@@ -767,7 +768,7 @@ class RoomContract(unittest.TestCase):
         self.assertTrue(r.lena.chats()[-1]["chat_template_kwargs"]["enable_thinking"])
         self.assertEqual(r.texts("lena")[-1], "Das konnte ich gerade nicht nachsehen. Frag bitte noch einmal.")
         # A command to copy, a link Chris gave himself and a page with links are fine as they are.
-        for fine in ("```\n$ free -h\n```", "Auf https://beispiel.de/ steht es.", "```html\n<a href=\"https://anderswo.de\">x</a>\n```"):
+        for fine in ("```\n$ free -h\n```", "Auf https://beispiel.de/ steht es.", "Schreib an max@firma.com, das kostet 3.50 Euro.", "```html\n<a href=\"https://anderswo.de\">x</a>\n```"):
             r.lena.reply = lambda body: fine
             before = len(r.lena.chats())
             r.say("Was ist mit https://beispiel.de/?")

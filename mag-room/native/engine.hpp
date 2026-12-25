@@ -1261,13 +1261,15 @@ private:
   }
 
   // Right at the question, because the same words in the system prompt do not
-  // hold: there the model invented a command's output, a source or a weather
-  // report in every fourth such answer; with this line in none of 24
-  // (2026-12-25, Nemotron without thinking), and small talk stays without tools.
+  // hold. Every clause is measured with the live model (2026-12-25, temperature
+  // 0.3, no thinking): without "deine Linux-VM" it takes "dein Computer" for
+  // itself and answers that a language model has none; without "Fragen nach dir"
+  // it asks the shell who it is. As it stands: 20 of 20.
   static constexpr const char *kLookFirst =
-      "\n[Hinweis des Raums, nie erwähnen: Geht es um deinen Computer, eine Webseite oder etwas Aktuelles wie Wetter, Nachrichten, "
-      "Preise oder Versionen, rufe jetzt zuerst das Werkzeug auf, ohne Text davor. Was du sicher weißt, und Geplauder, beantwortest "
-      "du direkt ohne Werkzeug.]";
+      "\n[Hinweis des Raums, nie erwähnen: „Dein Computer“ ist deine Linux-VM; alles über sie (Prozessor, Speicher, Laufzeit, Dateien, "
+      "Programme) zeigt dir shell. Versionen, Preise, Wetter, Nachrichten, Termine und alles, wozu eine Quelle verlangt ist, holst du mit "
+      "web_search. In diesen Fällen rufst du jetzt zuerst das Werkzeug auf, ohne Text davor, auch wenn du die Antwort zu kennen glaubst. "
+      "Fragen nach dir als Assistent, was du sicher weißt, und Geplauder beantwortest du direkt ohne Werkzeug.]";
 
   // A job of the graphics card: what it is, how it ended, what came out.
   static std::string render_job(const Val &job, const Val *atts, const std::vector<std::string> &pushed_paths) {
@@ -1553,8 +1555,9 @@ private:
   }
 
   // What an answer shows as looked up although it was not: a terminal with its
-  // output in a turn without a step, or a source that stands in nothing the
-  // bot was given (`known`: messages, results; its own words prove nothing).
+  // output, a version or "Stand …" in a turn without a step, or a source that
+  // stands in nothing the bot was given (`known`: messages, results; its own
+  // words prove nothing).
   // "" when there is nothing.
   static std::string unproven(const std::string &text, const std::string &known, bool worked) {
     if (text.find("```html") != std::string::npos) return ""; // a page it writes, with its own links
@@ -1567,12 +1570,19 @@ private:
       if (starts_with(l, "$ ") || starts_with(l, "bot@")) command = true;
       else if (command && !worked && l[0] != '#') return "eine Terminalausgabe";
     }
-    for (size_t at = text.find("://"); at != std::string::npos; at = text.find("://", at + 3)) {
-      size_t end = at + 3;
-      while (end < text.size() && (isalnum((unsigned char)text[end]) || text[end] == '.' || text[end] == '-')) ++end;
-      const std::string host = text.substr(at + 3, end - at - 3);
-      if (host.find('.') != std::string::npos && known.find(host) == std::string::npos) return "die Quelle " + host;
+    // Every address it names, with or without https:// (mail addresses are none).
+    static const std::regex site(R"((^|[^A-Za-z0-9@._-])((?:[A-Za-z0-9-]+\.)+(?:com|org|net|de|io|dev|info|eu|at|ch|ai))(?![A-Za-z0-9-]|\.[A-Za-z0-9]))");
+    for (std::sregex_iterator it(text.begin(), text.end(), site), none; it != none; ++it) {
+      const std::string host = lower((*it)[2].str());
+      if (known.find(host) == std::string::npos) return "die Quelle " + host;
     }
+    if (worked) return "";
+    const std::string low = lower(text);
+    if (low.find("(stand") != std::string::npos || low.find("stand:") != std::string::npos) return "einen aktuellen Stand";
+    static const std::regex number(R"([0-9]+(?:\.[0-9]+)+)");
+    if (low.find("version") != std::string::npos)
+      for (std::sregex_iterator it(text.begin(), text.end(), number), none; it != none; ++it)
+        if (known.find(it->str()) == std::string::npos) return "die Version " + it->str();
     return "";
   }
 
@@ -1606,7 +1616,13 @@ private:
     std::string all;
     for (auto &m : log.asArr())
       if (jstr(m, "role") != "assistant") all += jstr(m, "content") + "\n";
-    return all;
+    // The room's own notes quote what was invented: no proof either.
+    for (size_t at = 0; (at = all.find("(Notiz des Raums, nicht von Chris: Du hast ", at)) != std::string::npos;) {
+      const size_t end = all.find(" angegeben, ohne dort", at);
+      if (end == std::string::npos) break;
+      all.erase(at, end - at);
+    }
+    return lower(all);
   }
 
   // A tool call written into the text as JSON instead of being made: a code

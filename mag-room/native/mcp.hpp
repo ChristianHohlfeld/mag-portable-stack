@@ -1,19 +1,18 @@
-// Plugins: remote MCP servers a bot may use, chosen per bot by the owner.
-// Streamable HTTP only: the room speaks JSON-RPC over HTTPS from the host.
-// Nothing is installed on the host or in a VM and no server process is
+// Plugins: remote MCP servers the owner connects; a connected one belongs to
+// the bot. Streamable HTTP only: the room speaks JSON-RPC over HTTPS from the
+// host. Nothing is installed on the host or in a VM and no server process is
 // started. A secret stays in STATE/mcp/<id>.secret (0600) and never reaches
 // the browser or a prompt.
 //
 // Stack plugins: a service this stack runs itself on this machine (forma,
-// ops/forma) is connected by the room at start (seed_stack) and given to
-// every bot once, without the owner's settings. The owner may still take it
-// from a bot or remove it; a removed stack plugin stays removed.
+// ops/forma) is connected by the room at start (seed_stack). The owner may
+// remove it; a removed stack plugin stays removed.
 //
 // The tool list of a server is kept in servers.json and only changes when the
-// owner connects or refreshes it, so a bot's tools (and with them its prompt
-// prefix) change only when the owner changes them. A tool that is not marked
-// read-only needs the owner's approval in the chat, unless the bot's binding
-// says "auto" or the owner said "always" for that tool.
+// owner connects or refreshes it, so the prompt prefix changes only then. A
+// tool that is not marked read-only needs the owner's approval in the chat,
+// unless he lets the bot work without asking or said "always" for that tool;
+// with his own account behind it (connector) it always asks.
 #pragma once
 #include "http.hpp"
 #include "room.hpp"
@@ -60,9 +59,7 @@ public:
       "die eval nicht gemeldet hat. Meldet eval einen Fehler, lies die Meldung und ändere genau diese Stelle; schicke nie denselben "
       "code zweimal. inspect(topic=…) zeigt Spezialthemen, tx(action=\"undo\") nimmt einen Schritt zurück.";
 
-  // Connects the stack's own services and gives each to every bot once
-  // (approval "auto": forma works in its own folder only). Runs in the
-  // background until the service answers; idempotent across restarts.
+  // Connects the stack's own service in the background, once it answers.
   void seed_stack(const std::string &forma_url) {
     if (forma_url.empty() || !check_url(forma_url).empty() || !private_host(host_of(forma_url))) return;
     seeder_ = std::thread([this, forma_url] {
@@ -91,9 +88,6 @@ public:
           Val o = Val::object();
           o["name"] = jstr(t, "name");
           o["title"] = jstr(t, "title");
-          o["description"] = clip(jstr(t, "description"), 200, "…");
-          o["read_only"] = jbool(t, "read_only");
-          o["tokens"] = (double)weigh(clip(jstr(t, "description"), 700) + (t.find("input_schema") ? mj::dump(*t.find("input_schema")) : "")) + 30; // roughly, for the owner
           tools.push(o);
         }
       v["tools"] = tools;
@@ -191,39 +185,7 @@ public:
     }
     if (safe_id(id)) unlink((dir() + "/" + id + ".secret").c_str());
     if (id == kFormaId) write_atomic(dir() + "/" + id + ".removed", "removed by the owner\n", 0600); // seed_stack leaves it out from now on
-    // No bot keeps a binding to a server that is gone.
-    const Val bots = room_.bots();
-    for (auto &b : bots.asArr())
-      room_.update_bot(jstr(b, "id"), [&](Val &bot) {
-        Val *plugins = bot.find("plugins");
-        if (plugins && plugins->isObj())
-          plugins->obj->erase(std::remove_if(plugins->obj->begin(), plugins->obj->end(), [&](const auto &kv) { return kv.first == id; }), plugins->obj->end());
-      });
     return true;
-  }
-
-  // A bot's bindings as the owner sets them: {server: {approval, off[], always[]}}.
-  // Returns "" or what is wrong; unknown servers are refused.
-  std::string bind(const std::string &bot, const Val &plugins) {
-    if (!plugins.isObj()) return "plugins ist ein Objekt.";
-    Val clean = Val::object();
-    {
-      std::lock_guard<std::mutex> lk(mu_);
-      for (auto &kv : *plugins.obj) {
-        if (!find_locked(kv.first)) return "Das Plugin " + kv.first + " gibt es nicht.";
-        Val b = Val::object();
-        b["approval"] = jstr(kv.second, "approval") == "auto" ? "auto" : "ask";
-        for (const char *key : {"off", "always"}) {
-          Val names = Val::array();
-          if (const Val *given = kv.second.find(key); given && given->isArr())
-            for (auto &n : given->asArr())
-              if (n.type == Val::STR && n.str.size() <= 128 && names.size() < 200) names.push(n);
-          b[key] = names;
-        }
-        clean[kv.first] = b;
-      }
-    }
-    return room_.update_bot(bot, [&](Val &b) { b["plugins"] = clean; }) ? "" : "Bot nicht gefunden.";
   }
 
   // ---- what a bot gets ---------------------------------------------------------
@@ -232,66 +194,57 @@ public:
     bool read_only = false;
     Val def;
   };
-  // The bot's plugin tools in a stable order: servers as listed, tools as the server lists them.
-  std::vector<Tool> tools_of(const Val &bot) {
+  // Every connected plugin's tools, in a stable order: servers as listed,
+  // tools as the server lists them.
+  std::vector<Tool> tools_of() {
     std::vector<Tool> out;
-    const Val *binds = bot.find("plugins");
-    if (!binds || !binds->isObj() || binds->obj->empty()) return out;
     std::lock_guard<std::mutex> lk(mu_);
     std::set<std::string> seen;
     for (auto &srv : servers_.asArr()) {
       const std::string sid = jstr(srv, "id"), sname = jstr(srv, "name");
-      const Val *b = binds->find(sid);
       const Val *tools = srv.find("tools");
-      if (!b || !tools || !tools->isArr()) continue;
+      if (!tools || !tools->isArr()) continue;
       for (auto &t : tools->asArr()) {
         if (out.size() >= kMaxBotTools) return out;
-        const std::string tname = jstr(t, "name");
-        if (has(b->find("off"), tname)) continue;
         Tool tool;
-        tool.fn = fn_name(sid, tname);
+        tool.tool = jstr(t, "name");
+        tool.fn = fn_name(sid, tool.tool);
         if (!seen.insert(tool.fn).second) continue;
         tool.server = sid;
         tool.server_name = sname;
-        tool.tool = tname;
         tool.read_only = jbool(t, "read_only");
+        const Val *schema = t.find("input_schema");
         Val fn = Val::object();
         fn["name"] = tool.fn;
         fn["description"] = "[Plugin " + sname + "] " + clip(jstr(t, "description"), desc_max(srv));
-        const Val *schema = t.find("input_schema");
         fn["parameters"] = schema && schema->isObj() ? *schema : jparse(R"({"type":"object","properties":{}})");
-        Val def = Val::object();
-        def["type"] = "function";
-        def["function"] = fn;
-        tool.def = def;
+        tool.def = Val::object();
+        tool.def["type"] = "function";
+        tool.def["function"] = fn;
         out.push_back(tool);
       }
     }
     return out;
   }
-  Val schemas(const Val &bot) {
+  Val schemas() {
     Val out = Val::array();
-    for (auto &t : tools_of(bot)) out.push(t.def);
+    for (auto &t : tools_of()) out.push(t.def);
     return out;
   }
   // Roughly how many tokens the bot's plugins take at the head of its prompt.
   // They are evaluated once and reused; the room does not take them from the
   // bot's room for the conversation.
-  long weight(const Val &bot) {
-    size_t tokens = weigh(notes(bot));
-    for (auto &t : tools_of(bot)) tokens += weigh(mj::dump(t.def));
+  long weight() {
+    size_t tokens = weigh(notes());
+    for (auto &t : tools_of()) tokens += weigh(mj::dump(t.def));
     return (long)tokens;
   }
-  // For the system prompt: the plugins of this bot, what the owner says about
-  // each and what the server says about itself. It changes only with a
-  // binding or a refresh, like the tools.
-  std::string notes(const Val &bot) {
-    const Val *binds = bot.find("plugins");
-    if (!binds || !binds->isObj() || binds->obj->empty()) return "";
+  // For the system prompt: the plugins, what the owner says about each and
+  // what the server says about itself.
+  std::string notes() {
     std::lock_guard<std::mutex> lk(mu_);
     std::string out;
     for (auto &srv : servers_.asArr()) {
-      if (!binds->find(jstr(srv, "id"))) continue;
       const Val *info = srv.find("server");
       const std::string guide = jstr(srv, "guide"), how = info ? jstr(*info, "instructions") : "";
       out += "- Plugin " + jstr(srv, "name") + (guide.empty() && how.empty() ? "" : ": ") + guide + (guide.empty() || how.empty() ? "" : " ") +
@@ -316,8 +269,7 @@ public:
   struct Outcome {
     std::string text;
     bool ok = true;
-    bool refused = false; // Chris said no or did not answer: not a step to try another way
-    std::vector<File> files; // files the tool handed over (embedded resources): they go into the chat
+    std::vector<File> files = {}; // files the tool handed over (embedded resources): they go into the chat
   };
   static constexpr size_t kMaxFileBytes = 40u << 20, kMaxFiles = 8;
   // Calls a plugin tool for a bot. `ask` shows a pending approval to the owner
@@ -327,9 +279,9 @@ public:
     const Val bot = room_.bot(bot_id); // as it is now: the owner may have said "always" a moment ago
     Tool hit;
     bool found = false;
-    for (auto &t : tools_of(bot))
+    for (auto &t : tools_of())
       if (t.fn == fn) { hit = t; found = true; break; }
-    if (!found) return {"Fehler: Dieses Plugin-Werkzeug ist für dich nicht eingeschaltet: " + fn, false};
+    if (!found) return {"Fehler: Dieses Plugin-Werkzeug gibt es nicht: " + fn, false};
     Val srv;
     {
       std::lock_guard<std::mutex> lk(mu_);
@@ -338,22 +290,24 @@ public:
       srv = *known;
     }
     if (!web && !private_host(host_of(jstr(srv, "url")))) return {"Fehler: Internet ist in den Einstellungen ausgeschaltet; das Plugin " + hit.server_name + " ist nicht erreichbar.", false};
-    const Val *binds = bot.find("plugins");
-    const Val *b = binds ? binds->find(hit.server) : nullptr;
-    // A server that works with the owner's own connector token is never
-    // allowed to change things without being asked, whatever the binding says.
-    const bool owners = jstr(srv, "auth") == "connector";
-    const bool free = hit.read_only || (!owners && b && (jstr(*b, "approval") == "auto" || has(b->find("always"), hit.tool)));
+    // Reading is free, and so is the stack's own service, which works in its
+    // own folder. The rest follows "Ohne Rückfrage arbeiten" and what Chris
+    // allowed for good. A server that works with his own connector token
+    // never changes anything without being asked.
+    const Val settings = room_.settings();
+    const Val *assist = settings.find("assist"), *always = bot.find("always");
+    const bool free = hit.read_only || jstr(srv, "preset") == kFormaId ||
+                      (jstr(srv, "auth") != "connector" && ((assist && jbool(*assist, "auto", false)) || has(always, hit.fn)));
     if (!free) {
       const std::string decision = await(bot_id, hit, args, cancel, ask);
       if (decision == "stopped") return {"abgebrochen (Stop)", false};
-      if (decision == "timeout") return {"Chris hat den Aufruf von " + hit.tool + " nicht freigegeben; er wurde nicht ausgeführt. Frag ihn, ob er ihn noch möchte.", false, true};
-      if (decision == "deny") return {"Chris hat den Aufruf von " + hit.tool + " abgelehnt. Versuch es nicht noch einmal, außer er bittet darum.", false, true};
+      if (decision == "timeout") return {"Chris hat den Aufruf von " + hit.tool + " nicht freigegeben; er wurde nicht ausgeführt. Frag ihn, ob er ihn noch möchte.", false};
+      if (decision == "deny") return {"Chris hat den Aufruf von " + hit.tool + " abgelehnt. Versuch es nicht noch einmal, außer er bittet darum.", false};
       if (decision == "always")
         room_.update_bot(bot_id, [&](Val &me) {
-          Val &always = me["plugins"][hit.server]["always"];
+          Val &always = me["always"];
           if (!always.isArr()) always = Val::array();
-          if (!has(&always, hit.tool)) always.push(hit.tool);
+          if (!has(&always, hit.fn)) always.push(hit.fn);
         });
     }
     try {
@@ -418,41 +372,13 @@ private:
     srv = probe(srv);
     const bool ok = jstr(srv, "status") == "ok";
     if (!ok && !known) return false; // only a service that answered is listed
-    Val seeded = Val::array();
     {
       std::lock_guard<std::mutex> lk(mu_);
-      if (Val *k = find_locked(kFormaId)) {
-        if (const Val *was = k->find("seeded"); was && was->isArr()) seeded = *was;
-        *k = srv;
-      } else {
-        servers_.push(srv);
-      }
+      if (Val *k = find_locked(kFormaId)) *k = srv;
+      else servers_.push(srv);
       store_locked();
     }
     if (!ok) return false;
-    // Every bot gets it once; what the owner changes later stays as he set it.
-    bool more = false;
-    for (auto &b : room_.bots().asArr()) {
-      const std::string id = jstr(b, "id");
-      if (id.empty() || has(&seeded, id)) continue;
-      room_.update_bot(id, [&](Val &me) {
-        Val &plugins = me["plugins"];
-        if (!plugins.isObj()) plugins = Val::object();
-        if (plugins.find(kFormaId)) return;
-        Val bind = Val::object();
-        bind["approval"] = "auto";
-        bind["off"] = Val::array();
-        bind["always"] = Val::array();
-        plugins[kFormaId] = bind;
-      });
-      seeded.push(Val(id));
-      more = true;
-    }
-    if (more) {
-      std::lock_guard<std::mutex> lk(mu_);
-      if (Val *k = find_locked(kFormaId)) (*k)["seeded"] = seeded;
-      store_locked();
-    }
     return true;
   }
   Val *find_locked(const std::string &id) {

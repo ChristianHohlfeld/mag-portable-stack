@@ -2,7 +2,6 @@
 // stays cacheable). Each call returns the text the model reads; what the
 // user sees (real command, live output, runtime) is the step in the message.
 #pragma once
-#include "backup.hpp"
 #include "room.hpp"
 #include "site.hpp"
 #include "vm.hpp"
@@ -32,23 +31,41 @@ struct Ctx {
   std::function<std::string(const std::string &, const std::string &, const std::string &, std::string &, int)> extend;
   // A 3D model from a picture of the chat (photo to 3D): (picture's name, quality, error) -> message id.
   std::function<std::string(const std::string &, const std::string &, std::string &)> model;
-  std::string goal;                                      // the open task, so a look can prefer its elements
-  int page_version = 0;                                  // element numbers belong to this look
 };
 
 struct Result {
   std::string text; // goes back to the model
   bool ok = true;
-  bool blocker = false; // Chris said no, or the work is done as far as it may go: the goal driver does not send the bot on
   std::string shown = {}; // what the step shows in the chat, where the text is meant for the bot alone (empty: the text)
-  Val snapshot;            // the full /elements document; the model sees a short form
-  Val fs_evidence;         // server-generated, never accepted from model arguments
 };
 // A result whose text tells the bot what to do next; Chris reads in the step what happened.
-inline Result told(std::string bot, std::string chat, bool ok = true, bool blocker = false) {
-  Result r{std::move(bot), ok, blocker};
+inline Result told(std::string bot, std::string chat, bool ok = true) {
+  Result r{std::move(bot), ok};
   r.shown = std::move(chat);
   return r;
+}
+
+// Orders for the graphics card: they run in the background.
+inline bool is_job(const std::string &name) { return name == "image_generate" || name == "video_generate" || name == "photo_to_3d"; }
+
+// A command that does nothing but wait and look whether something came.
+inline bool only_waits(const std::string &command) {
+  bool sleeps = false;
+  std::string part;
+  const auto harmless = [&](std::string p) {
+    p = trim(p);
+    for (const char *lead : {"do ", "then ", "while ", "until "}) if (starts_with(p, lead)) p = trim(p.substr(std::string(lead).size()));
+    if (starts_with(p, "sleep ")) return sleeps = true;
+    const std::string word = p.substr(0, p.find_first_of(" \t"));
+    static const std::set<std::string> looks = {"", "echo", "date", "true", "ls", "find", "stat", "test", "[", "for", "done", "do", "seq", "wait", "cd", "break", "fi", "if", "head", "tail", "grep", "wc", "sort", "file"};
+    return looks.count(word) > 0;
+  };
+  for (const char c : command + "\n") {
+    if (c != '\n' && c != ';' && c != '&' && c != '|') { part += c; continue; }
+    if (!harmless(part)) return false;
+    part.clear();
+  }
+  return sleeps;
 }
 
 inline Val fn(const char *name, const char *description, const char *params_json) {
@@ -71,190 +88,70 @@ inline std::string phone_token(const Config &cfg) {
   return token.size() >= 16 && cfg.s23_port != 8720 ? token : "";
 }
 
-// Same list, same order, for every request of a bot.
+// Same list, same order, for every request of a bot: it is part of the prompt
+// the model server keeps, and every word of it is read before the first answer.
 inline Val schemas(bool has_vm, bool phone = false) {
   Val list = Val::array();
   if (has_vm) {
-    list.push(fn("shell",
-                 "Run a bash command as user bot in your own Linux VM (home /home/bot). Output is shown live. "
-                 "Use it to inspect, build, test, download, use git.",
-                 R"({"type":"object","properties":{"command":{"type":"string","description":"bash command or script"},"timeout_s":{"type":"integer","description":"limit in seconds, default 300, at most 1800"}},"required":["command"]})"));
-    list.push(fn("write_file",
-                 "Create or replace a text file in your VM (relative paths are below /home/bot). Prefer this over heredocs. "
-                 "A file below /home/bot/www is published on your website at once; an .html file there is shown to Chris as a live page in the chat.",
+    list.push(fn("shell", "Run a bash command in your Linux VM as user bot. Not for waiting: never call it only to sleep.",
+                 R"({"type":"object","properties":{"command":{"type":"string"},"timeout_s":{"type":"integer","description":"default 300, at most 1800"}},"required":["command"]})"));
+    list.push(fn("write_file", "Create or replace a text file in your VM. Below /home/bot/www it is published on your website at once.",
                  R"({"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}},"required":["path","content"]})"));
-    list.push(fn("read_file",
-                 "Observe a real regular file below your own VM home: canonical path, byte count, SHA-256 and up to 8192 bytes of text. "
-                 "metadata_only=true returns no contents. This is observation, not execution or a test.",
-                 R"({"type":"object","properties":{"path":{"type":"string"},"metadata_only":{"type":"boolean"}},"required":["path"]})"));
-    list.push(fn("delete_file",
-                 "Delete a file or folder in your own VM only when Chris requests its removal. Never delete the VM home itself, "
-                 "other users' data, or a path outside your home. For files in www, the published website is "
-                 "synchronized immediately so obsolete URLs no longer serve old copies.",
-                 R"({"type":"object","properties":{"path":{"type":"string","description":"file or folder below /home/bot"}},"required":["path"]})"));
-    list.push(fn("browser_open", "Open a URL in your own VM browser (real Chrome, persistent profile: logins and cookies stay). Shows the page as browser_look does.",
-                 R"({"type":"object","properties":{"url":{"type":"string"}},"required":["url"]})"));
-    list.push(fn("browser_look",
-                 "Read the current browser when its state is unknown: URL, title, visible text and numbered clickable elements "
-                 "(kind, label, x/y). browser_open, browser_click, browser_type, browser_scroll, browser_wait, "
-                 "browser_back and browser_flow already return an updated page with valid numbers; do not call browser_look "
-                 "again between those actions unless their observation is incomplete.",
-                 R"({"type":"object","properties":{}})"));
-    list.push(fn("browser_read", "Read URL, title and the whole visible text of the current page (long pages, articles, order lists).",
-                 R"({"type":"object","properties":{}})"));
-    list.push(fn("browser_click",
-                 "Click like a person: an element by its number n from the last browser_look (best), a point x/y of the window, or a visible "
-                 "text (also part of a label, any case). Shows the page afterwards.",
-                 R"({"type":"object","properties":{"n":{"type":"integer","description":"element number from browser_look"},"x":{"type":"number"},"y":{"type":"number"},"text":{"type":"string"},"selector":{"type":"string","description":"CSS selector, only if nothing else works"}}})"));
-    list.push(fn("browser_type",
-                 "Type into a field: by its number n from browser_look (it is clicked and its old text replaced), or into the focused field. "
-                 "The controller verifies editable focus and the field value. enter:false only types, it does NOT submit. "
-                 "To search, use enter:true or submit with browser_key Enter / browser_click afterwards. "
-                 "Never type passwords, card numbers or codes: when a page wants a login, call browser_login.",
-                 R"({"type":"object","properties":{"text":{"type":"string"},"n":{"type":"integer","description":"field number from browser_look"},"selector":{"type":"string"},"enter":{"type":"boolean","description":"press Enter afterwards"}},"required":["text"]})"));
-    list.push(fn("browser_key", "Press a key in the browser: Enter, Tab, Escape, ArrowDown, ArrowUp, PageDown, Backspace.",
-                 R"({"type":"object","properties":{"key":{"type":"string"}},"required":["key"]})"));
-    list.push(fn("browser_login",
-                 "A page wants a login (or a captcha, a passkey, a code by SMS): call this instead of typing anything. Chris gets your browser "
-                 "live in the chat and logs in there himself (you never see what he types). You wait; then you see the page and go on. "
-                 "The login stays in your browser for next time. No consent is needed for it.",
-                 R"({"type":"object","properties":{"site":{"type":"string","description":"the site, e.g. amazon.de"},"reason":{"type":"string","description":"why, in German, one sentence"}},"required":["site"]})"));
-    list.push(fn("browser_pay",
-                 "At a checkout, when the page asks for a payment card: never type card data yourself. Call this with the shop, the price and "
-                 "what is bought; Chris approves the purchase (by his rules) and picks a saved card, and the room types it into the page "
-                 "(you never see it). Give the card number field: its number n from browser_look (a field, or the frame it sits in) or its "
-                 "point x/y. Afterwards check the page and finish the order yourself. PayPal and the like: browser_login.",
-                 R"j({"type":"object","properties":{"shop":{"type":"string"},"amount_eur":{"type":"number"},"what":{"type":"string","description":"what is bought, in German"},)j"
-                 R"j("n":{"type":"integer","description":"card number field (or its frame) from browser_look"},"x":{"type":"number"},"y":{"type":"number"},)j"
-                 R"j("order":{"type":"array","items":{"type":"string","enum":["exp","cvc","name"]},"description":"the fields after the number in the order the form has them (Tab), default exp, cvc, name"}},)j"
-                 R"j("required":["shop","amount_eur","what"]})j"));
-    list.push(fn("browser_wait", "Wait until the page has loaded and, if given, a text is on it (at most 15 s). Then shows the page.",
-                 R"({"type":"object","properties":{"text":{"type":"string"},"seconds":{"type":"number"}}})"));
-    list.push(fn("browser_scroll", "Scroll the page vertically; positive dy scrolls down.",
-                 R"({"type":"object","properties":{"dy":{"type":"integer"}}})"));
-    list.push(fn("browser_back", "Go back one page.", R"({"type":"object","properties":{}})"));
-    list.push(fn("browser_flow", "One browser decision, followed by up to three read-only operations, one final page observation. "
-                  "steps: first open(url), link_click(n from the current page), scroll(dy), or wait(seconds); "
-                  "after that only scroll/wait. No typing, submits, payments or multiple clicks.",
-                  R"MAG({"type":"object","properties":{"steps":{"type":"array","items":{"type":"object","properties":{"op":{"type":"string","enum":["open","link_click","scroll","wait"]},"url":{"type":"string"},"n":{"type":"integer"},"dy":{"type":"integer"},"seconds":{"type":"number"}},"required":["op"]}}},"required":["steps"]})MAG"));
-    list.push(fn("goal_requirements", "Before finishing any browser goal, derive ALL independently checkable user requirements. "
-                  "IDs must be unique. Persist these criteria once; after a user correction derive them anew.",
-                  R"MAG({"type":"object","properties":{"requirements":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"need":{"type":"string"}},"required":["id","need"]}}},"required":["requirements"]})MAG"));
-    list.push(fn("goal_finish",
-                  "End the open task only after goal_requirements and page inspection. For EACH saved requirement provide "
-                  "one proof: id, exact quote from the visible page and the observed URL. Missing/unseen quotes reject finish. "
-                  "Summary is one or two German sentences. Shopping/search also needs witnessed item names and URLs.",
-                  R"MAG({"type":"object","properties":{"summary":{"type":"string"},"proofs":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"url":{"type":"string"},"quote":{"type":"string"}},"required":["id","url","quote"]}},"items":{"type":"array","items":{"type":"object","properties":{"name":{"type":"string"},"url":{"type":"string"},"price":{"type":"string"}},"required":["name","url"]}}},"required":["summary","proofs"]})MAG"));
-    list.push(fn("goal_blocked",
-                 "End the open task because it cannot go on: a login, a captcha, or something that needs Chris (consent). "
-                 "Say why in German. This is the only other way to stop; a plan in the text does not end the task.",
-                 R"({"type":"object","properties":{"reason":{"type":"string","description":"why, in German, one or two sentences"},"kind":{"type":"string","enum":["login","captcha","consent","other"]}},"required":["reason"]})"));
-    list.push(fn("share_file", "Post a file from your VM in the chat so Chris can open or download it.",
+    list.push(fn("read_file", "Read a text file of your VM (its first 8 KB; use shell for more).",
+                 R"({"type":"object","properties":{"path":{"type":"string"}},"required":["path"]})"));
+    list.push(fn("delete_file", "Delete a file or folder below /home/bot when Chris wants it gone.",
+                 R"({"type":"object","properties":{"path":{"type":"string"}},"required":["path"]})"));
+    list.push(fn("share_file", "Post a file of your VM in the chat.",
                  R"({"type":"object","properties":{"path":{"type":"string"},"name":{"type":"string"}},"required":["path"]})"));
-    list.push(fn("goal_plan", "Optional durable execution plan: up to 12 generic steps with a test of completion. "
-                  "Use it for multi-stage tasks, not for simple one-page visits.",
-                  R"MAG({"type":"object","properties":{"steps":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"action":{"type":"string"},"done_when":{"type":"string"}},"required":["id","action","done_when"]}}},"required":["steps"]})MAG"));
-    list.push(fn("goal_step", "Mark one planned step as done or blocked. Done requires an exact visible quote and its seen page URL.",
-                  R"MAG({"type":"object","properties":{"id":{"type":"string"},"state":{"type":"string","enum":["done","blocked","pending"]},"note":{"type":"string"},"url":{"type":"string"},"quote":{"type":"string"}},"required":["id","state"]})MAG"));
+    list.push(fn("browser_open", "Open a URL in your Chrome (logins stay). Like every browser tool it returns the page with numbered elements.",
+                 R"({"type":"object","properties":{"url":{"type":"string"}},"required":["url"]})"));
+    list.push(fn("browser_look", "Show the current page and its numbered elements again.", R"({"type":"object","properties":{}})"));
+    list.push(fn("browser_read", "Read the whole text of the current page.", R"({"type":"object","properties":{}})"));
+    list.push(fn("browser_click", "Click an element by its number n, by its visible text, or at a point x/y.",
+                 R"({"type":"object","properties":{"n":{"type":"integer"},"text":{"type":"string"},"x":{"type":"number"},"y":{"type":"number"}}})"));
+    list.push(fn("browser_type", "Type into field n (its old text is replaced). enter: true submits.",
+                 R"({"type":"object","properties":{"text":{"type":"string"},"n":{"type":"integer"},"enter":{"type":"boolean"}},"required":["text"]})"));
+    list.push(fn("browser_key", "Press Enter, Tab, Escape, ArrowDown, ArrowUp, PageDown, PageUp or Backspace.",
+                 R"({"type":"object","properties":{"key":{"type":"string"}},"required":["key"]})"));
+    list.push(fn("browser_scroll", "Scroll the page; positive dy scrolls down.", R"({"type":"object","properties":{"dy":{"type":"integer"}}})"));
+    list.push(fn("browser_back", "Go back one page.", R"({"type":"object","properties":{}})"));
+    list.push(fn("browser_wait", "Wait up to 15 s for the page to load or for a text to appear on it.",
+                 R"({"type":"object","properties":{"text":{"type":"string"},"seconds":{"type":"number"}}})"));
+    list.push(fn("browser_login", "The page wants a login, a code, a captcha or payment data: Chris does it himself in your browser, then you go on.",
+                 R"({"type":"object","properties":{"site":{"type":"string","description":"e.g. amazon.de"},"reason":{"type":"string","description":"in German, one sentence"}},"required":["site"]})"));
   }
-  list.push(fn("web_search", "Search the web (Brave) for current facts; returns sources with excerpts.",
-               R"({"type":"object","properties":{"query":{"type":"string"}},"required":["query"]})"));
-  list.push(fn("remember", "Store one durable fact in your long-term memory (kept when the room is emptied).",
-               R"({"type":"object","properties":{"fact":{"type":"string"}},"required":["fact"]})"));
-  list.push(fn("consent",
-               "Ask before a consequential action: sending something to others (mail, message, form), buying (money), deleting data that is "
-               "not yours or cannot come back, publishing outside, setting up a routine. Not for opening, reading, searching or logging in: "
-               "those need no approval (a login is browser_login). Chris's rules decide: allowed at once, refused, or "
-               "he gets a card in the chat and you wait for his yes. You call it yourself, right before the action, with exactly what will "
-               "happen; never ask him in words instead (he cannot call tools, and a yes in the chat is no approval). Do only what it allowed. "
-               "Card numbers and passwords never go into it or anywhere else.",
-               R"j({"type":"object","properties":{"action":{"type":"string","enum":["send","buy","delete","publish","routine"]},)j"
-               R"j("what":{"type":"string","description":"exactly what will happen, in German, one or two sentences"},)j"
-               R"j("to":{"type":"string","description":"recipient, shop or site"},"amount_eur":{"type":"number","description":"buy: the price in euros"}},)j"
-               R"j("required":["action","what"]})j"));
-  list.push(fn("routine",
-               "Routines: work you do again by yourself, at a time or on an event, without Chris asking each time (a morning briefing, a "
-               "daily check, something to do with every new picture); Chris calls them jobs and sees each bot's in its sheet. action add "
-               "sets one up (Chris approves it), list shows them, update changes one (name, instruction, when or bot; approved like add), "
-               "remove, pause and resume change one, run starts one now. A job runs as yours, in your VM. When it is due you get its "
-               "instruction as a message and answer it like a request of Chris.",
-               R"j({"type":"object","properties":{"action":{"type":"string","enum":["add","list","update","remove","pause","resume","run"]},)j"
-               R"j("id":{"type":"string","description":"update/remove/pause/resume/run: the routine's id or name"},"name":{"type":"string"},)j"
-               R"j("instruction":{"type":"string","description":"add/update: what to do each time, as a request to yourself, in German"},)j"
-               R"j("bot":{"type":"string","description":"add/update: which bot does it (id), default you"},)j"
-               R"j("when":{"type":"object","description":"add/update: one of {"daily":"07:30"}, {"weekdays":"08:00"}, {"days":[1,3],"time":"18:00"} (1 = Monday), {"every_minutes":120}, {"once":"2026-11-14 18:00"}, {"event":"picture"} (Chris posts a picture), {"event":"job_done"} (a 3D model, picture or video he ordered is done), {"event":"file"} (a new file appears in your VM below /home/bot; optional "path":"Downloads" for one folder and "pattern":"*.pdf" for names; the message names the files; what your own run of it writes does not set it off)"}},)j"
-               R"j("required":["action"]})j"));
-  list.push(fn("skill",
-               "Your notebook of how-tos: list them, read one, save one. A skill says when it applies, its steps, how to check "
-               "the result and what needs Chris's approval. It describes work and grants no permission.",
-               R"j({"type":"object","properties":{"action":{"type":"string","enum":["list","read","save"]},"name":{"type":"string"},)j"
-               R"j("when":{"type":"string","description":"save: when the skill applies"},"steps":{"type":"string","description":"save: the steps"},)j"
-               R"j("verify":{"type":"string","description":"save: how to check the result"},)j"
-               R"j("approval":{"type":"string","description":"save: what needs Chris's approval first"}},"required":["action"]})j"));
-  list.push(fn("backup",
-               "A backup of the whole MAG system, when Chris asks for one: the room (chat, files, memories, skills, settings), Gitea and the "
-               "configuration as an encrypted snapshot, and a save of every bot's VM (files, programs, browser data, site). action start "
-               "begins it in the background (minutes); action status tells how the last ones went. scope system instead backs up the whole "
-               "server (operating system, services, every bot VM, all data; models by their manifest) for a restore on new hardware "
-               "(an hour or more). Restoring is Chris's: he does it in a bot's sheet or on the host, never you.",
-               R"({"type":"object","properties":{"action":{"type":"string","enum":["start","status"]},"scope":{"type":"string","enum":["all","system"],"description":"default all"}},"required":["action"]})"));
-  list.push(fn("image_generate",
-               "Paint a picture from words (FLUX.2 klein, on the server's graphics card). Use it when Chris asks for a picture, a drawing, an "
-               "illustration or a photo of something that does not exist yet. Write the prompt in English, detailed: subject, style, light, "
-               "composition; text that is to appear in the picture stays German, in quotes. The picture appears in the chat as its own "
-               "message; it can then become a 3D model.",
-               R"j({"type":"object","properties":{"prompt":{"type":"string","description":"what the picture shows, in English, detailed"},)j"
-               R"j("shape":{"type":"string","enum":["square","wide","tall"],"description":"default square"}},"required":["prompt"]})j"));
-  list.push(fn("photo_to_3d",
-               "Make a 3D model of what a picture in the chat shows (photo to 3D, on the server's graphics card): its whole shape, the "
-               "picture laid on it. Use it when Chris asks for a picture as 3D, a figure or a model to animate. Name the picture as the chat "
-               "shows it ([Bild <name> ...]); without a name the newest picture is taken. It waits in the graphics card's line and takes "
-               "several minutes; the model appears in the chat as its own message.",
-               R"j({"type":"object","properties":{"image":{"type":"string","description":"the picture's file name as in the chat"},)j"
-               R"j("quality":{"type":"string","enum":["fast","normal","high"],"description":"default normal"}}})j"));
+  list.push(fn("web_search", "Search the web; returns sources with excerpts.", R"({"type":"object","properties":{"query":{"type":"string"}},"required":["query"]})"));
+  list.push(fn("remember", "Remember one lasting fact about Chris or his things.", R"({"type":"object","properties":{"fact":{"type":"string"}},"required":["fact"]})"));
+  list.push(fn("consent", "Ask for approval right before you buy, send something to others, publish or delete for good.",
+               R"j({"type":"object","properties":{"action":{"type":"string","enum":["send","buy","delete","publish"]},"what":{"type":"string","description":"exactly what will happen, in German"},)j"
+               R"j("to":{"type":"string","description":"recipient or shop"},"amount_eur":{"type":"number"}},"required":["action","what"]})j"));
+  list.push(fn("routine", "Jobs you do by yourself at a time (e.g. a morning briefing): add, list, update, remove, pause, resume, run.",
+               R"j({"type":"object","properties":{"action":{"type":"string","enum":["add","list","update","remove","pause","resume","run"]},"id":{"type":"string","description":"id or name of the job"},)j"
+               R"j("name":{"type":"string"},"instruction":{"type":"string","description":"what to do each time, in German"},)j"
+               R"j("when":{"type":"object","description":"{\"daily\":\"07:30\"} or {\"weekdays\":\"08:00\"} or {\"days\":[1,3],\"time\":\"18:00\"} (1 = Monday) or {\"every_minutes\":120} or {\"once\":\"2026-12-31 18:00\"}"}},"required":["action"]})j"));
+  list.push(fn("image_generate", "Paint a picture from words. Runs in the background and posts itself.",
+               R"j({"type":"object","properties":{"prompt":{"type":"string","description":"English, detailed: subject, style, light, composition"},)j"
+               R"j("shape":{"type":"string","enum":["square","wide","tall"]}},"required":["prompt"]})j"));
+  list.push(fn("photo_to_3d", "Make a 3D model of a picture of the chat. Takes minutes in the background and posts itself.",
+               R"j({"type":"object","properties":{"image":{"type":"string","description":"file name of the picture; default the newest"},"quality":{"type":"string","enum":["fast","normal","high"]}}})j"));
   list.push(fn("video_generate",
-               "Make a video WITH its sound (HyperFlow H3 Flash, a few-step MiniMax H3, on the server's graphics card): 5 or 10 seconds "
-               "at 480p, with voices, noises and music as the words say. From words alone (no image), or from a picture in the chat "
-               "as its first frame, or with as: reference the picture shows who or what is in the video (name it <Picture 1> in the "
-               "words). Use it when Chris asks for a video, a clip or for a picture to come alive. Name the picture as the chat shows it "
-               "([Bild <name> ...]). Write the prompt in MiniMax's own form, in English (only the spoken words stay in their language): "
-               "three fields separated by blank lines: \"integrated_multimodal_description: [Shot 1] <style, e.g. Live-action, "
-               "cinematic or 3D cartoon>, <shot and camera motion with amplitude and speed>, <who is where, what they do along the "
-               "timeline>; [Shot 2] At 00:04.000, the camera cuts to ... only when wanted\", then \"overall_soundscape: <1-4 sentences of "
-               "ambient and action sounds>\", then \"non_diegetic_music: <1-3 sentences, or N/A>\". Speech: describe the speaker and voice, "
-               "then a stable ID and the verb, then the words: the old man with a deep, calm voice (S1) says: <d>[German] Komm her!</d> "
-               "(two at once: (S1,S2)). Inside <d> only the language tag and Chris's words, verbatim, never translated; never make up "
-               "lines. Put in exactly what Chris asked for and nothing else: no extra characters, events, objects or effects; "
-               "with a picture refer to its people and place (\"the man in <Picture 1>\") instead of describing their looks. With a picture as first frame (or `continue`) the description starts from <Picture 1> and keeps its people, "
-               "look and place. It waits in the graphics ""card's line behind other jobs and takes minutes (10 seconds take about three times as long as 5); the video appears in the chat as its "
-               "own message, marked as made by AI with MiniMax H3. To make a video longer, give `continue` with the H3 video's file "
-               "name as the chat shows it (or \"newest\"): a new part starts from its last frame, does what the prompt says (same "
-               "people, place and sound) and the whole video, joined without a seam, comes as a new message.",
-               R"j({"type":"object","properties":{"image":{"type":"string","description":"the picture's file name as in the chat; leave out for words alone"},)j"
-               R"j("seconds":{"type":"integer","enum":[5,10],"description":"default 5"},)j"
-               R"j("continue":{"type":"string","description":"an H3 video of the chat to make longer: its file name, or newest"},)j"
-               R"j("as":{"type":"string","enum":["first","reference"],"description":"with a picture: its first frame (default) or a reference"},)j"
-               R"j("prompt":{"type":"string","description":"in MiniMax's form: integrated_multimodal_description / overall_soundscape / non_diegetic_music, in English; spoken words verbatim in <d>[Language] ...</d>"}},"required":["prompt"]})j"));
+               "Make a video with sound (480p). Takes minutes in the background and posts itself. From words alone, from a picture of the chat, or "
+               "longer from an earlier video (continue). The prompt is English, only spoken words stay in their language, in three paragraphs: "
+               "\"integrated_multimodal_description: [Shot 1] <style>, <shot and camera>, <who is where and does what>\", "
+               "\"overall_soundscape: <sounds>\", \"non_diegetic_music: <music or N/A>\". Speech: the man with a deep voice (S1) says: "
+               "<d>[German] Komm her!</d>. Put in only what Chris asked for; a picture's people are \"the man in <Picture 1>\".",
+               R"j({"type":"object","properties":{"prompt":{"type":"string"},"seconds":{"type":"integer","enum":[5,10]},"image":{"type":"string","description":"file name of the picture"},)j"
+               R"j("as":{"type":"string","enum":["first","reference"],"description":"the picture is the first frame (default) or only shows who is in it"},)j"
+               R"j("continue":{"type":"string","description":"file name of the video to make longer, or newest"}},"required":["prompt"]})j"));
   if (phone) {
     list.push(fn("s23_status", "Chris's phone (Samsung S23): whether it is connected and how large its display is.", R"({"type":"object","properties":{}})"));
-    list.push(fn("s23_tap", "Tap the phone's screen at a point, in device pixels.",
+    list.push(fn("s23_tap", "Tap the phone's screen, in device pixels.",
                  R"({"type":"object","properties":{"x":{"type":"integer"},"y":{"type":"integer"}},"required":["x","y"]})"));
     list.push(fn("s23_swipe", "Swipe on the phone's screen, in device pixels.",
-                 R"j({"type":"object","properties":{"x1":{"type":"integer"},"y1":{"type":"integer"},"x2":{"type":"integer"},"y2":{"type":"integer"},)j"
-                 R"j("ms":{"type":"integer","description":"how long, 1 to 5000, default 120"}},"required":["x1","y1","x2","y2"]})j"));
-    list.push(fn("s23_text", "Type visible ASCII text into the phone.", R"({"type":"object","properties":{"text":{"type":"string"}},"required":["text"]})"));
-    list.push(fn("s23_key", "Send one Android key to the phone, e.g. KEYCODE_HOME, KEYCODE_BACK or KEYCODE_ENTER.",
-                 R"({"type":"object","properties":{"key":{"type":"string"}},"required":["key"]})"));
+                 R"j({"type":"object","properties":{"x1":{"type":"integer"},"y1":{"type":"integer"},"x2":{"type":"integer"},"y2":{"type":"integer"},"ms":{"type":"integer"}},"required":["x1","y1","x2","y2"]})j"));
+    list.push(fn("s23_text", "Type ASCII text into the phone.", R"({"type":"object","properties":{"text":{"type":"string"}},"required":["text"]})"));
+    list.push(fn("s23_key", "Send one Android key to the phone, e.g. KEYCODE_HOME.", R"({"type":"object","properties":{"key":{"type":"string"}},"required":["key"]})"));
   }
-  // Stable schemas independent of current will state: no KV prefix churn.
-  list.push(fn("will_set", "Choose one own goal in an unattended bot conversation, with a verifiable finish condition.",
-               R"({"type":"object","properties":{"text":{"type":"string"},"done_when":{"type":"string"}},"required":["text","done_when"]})"));
-  list.push(fn("will_progress", "Record factual progress on the existing own goal; do not claim a tool ran unless it did.",
-               R"({"type":"object","properties":{"progress":{"type":"string"}},"required":["progress"]})"));
-  list.push(fn("will_finish", "Finish your own goal only after at least one successful actual step.",
-               R"({"type":"object","properties":{"progress":{"type":"string"}}})"));
-  list.push(fn("will_drop", "Abandon your own goal; it stays closed until explicitly replaced.",
-               R"({"type":"object","properties":{}})"));
   return list;
 }
 
@@ -264,14 +161,10 @@ inline std::string title(const std::string &name, const Val &args) {
     for (auto &c : s) if (c == '\n' || c == '\r' || c == '\t') c = ' ';
     return clip(trim(s), max, "…");
   };
-  if (name == "will_set") return "Setzt eigenes Ziel";
-  if (name == "will_progress") return "Aktualisiert eigenes Ziel";
-  if (name == "will_finish") return "Schließt eigenes Ziel ab";
-  if (name == "will_drop") return "Gibt eigenes Ziel auf";
   if (name == "shell") return "$ " + one(jstr(args, "command"), 140);
   if (name == "delete_file") return "Löscht " + one(jstr(args, "path"), 90);
-  if (name == "write_file") return "Schreibt und prüft " + one(jstr(args, "path"), 100);
-  if (name == "read_file") return "Liest und prüft " + one(jstr(args, "path"), 100);
+  if (name == "write_file") return "Schreibt " + one(jstr(args, "path"), 100);
+  if (name == "read_file") return "Liest " + one(jstr(args, "path"), 100);
   if (name == "browser_open") return "Öffnet " + one(jstr(args, "url"), 120);
   if (name == "browser_read") return "Liest die Seite";
   if (name == "browser_look") return "Sieht sich die Seite an";
@@ -281,20 +174,13 @@ inline std::string title(const std::string &name, const Val &args) {
          : "Klickt " + one(jstr(args, "text", jstr(args, "selector")), 80);
   if (name == "browser_type") return "Tippt " + one(jstr(args, "text"), 60) + (args.find("n") ? " in Feld " + std::to_string((long)jnum(args, "n")) : "");
   if (name == "browser_key") return "Taste " + one(jstr(args, "key"), 30);
-  if (name == "browser_login") return "Braucht eine Anmeldung bei " + one(jstr(args, "site"), 60);
-  if (name == "browser_pay") return "Bezahlung bei " + one(jstr(args, "shop"), 60);
+  if (name == "browser_login") return "Braucht dich bei " + one(jstr(args, "site"), 60);
   if (name == "browser_wait") return "Wartet" + (jstr(args, "text").empty() ? std::string() : " auf " + one(jstr(args, "text"), 60));
   if (name == "browser_scroll") return "Scrollt";
   if (name == "browser_back") return "Zurück";
-  if (name == "goal_finish") return "Schließt den Auftrag ab";
-  if (name == "goal_blocked") return "Auftrag blockiert: " + one(jstr(args, "reason"), 80);
   if (name == "share_file") return "Teilt " + one(jstr(args, "path"), 100);
   if (name == "web_search") return "Sucht: " + one(jstr(args, "query"), 120);
   if (name == "remember") return "Merkt sich etwas";
-  if (name == "skill") {
-    const std::string action = jstr(args, "action");
-    return action == "save" ? "Speichert den Skill " + one(jstr(args, "name"), 60) : action == "read" ? "Liest den Skill " + one(jstr(args, "name"), 60) : "Sieht die Skills durch";
-  }
   if (name == "consent") return "Fragt um Freigabe: " + one(jstr(args, "what"), 80);
   if (name == "routine") {
     const std::string action = jstr(args, "action");
@@ -302,7 +188,6 @@ inline std::string title(const std::string &name, const Val &args) {
          : action == "update" ? "Ändert den Job " + one(jstr(args, "id"), 40)
          : "Job " + one(jstr(args, "id"), 40) + ": " + (action == "remove" ? "löschen" : action == "pause" ? "pausieren" : action == "resume" ? "fortsetzen" : action == "run" ? "jetzt ausführen" : action);
   }
-  if (name == "backup") return jstr(args, "action") == "start" ? "Startet eine Sicherung von allem" : "Sieht nach den Sicherungen";
   if (name == "image_generate") return "Malt ein Bild: " + one(jstr(args, "prompt"), 80);
   if (name == "video_generate") return "Macht ein Video: " + one(jstr(args, "prompt"), 80);
   if (name == "photo_to_3d") return "Macht ein 3D-Modell aus " + one(jstr(args, "image", "dem neuesten Bild"), 60);
@@ -328,140 +213,48 @@ inline Result fail(const std::string &text) { return {"Fehler: " + text, false};
 
 inline Result browser_result(const http::ClientResult &r, size_t budget = 6000);
 
-// Up to 40 elements, the ones that matter for the open task first, then in
-// number order. The full list stays on the result for the room.
-inline std::string page_for_model(const Val &v, const std::string &goal, int version) {
-  const std::string goal_low = lower(goal);
-  struct Row { long n; int score; const Val *e; };
+// The page as the bot reads it: title, address, the elements it can act on
+// (at most 40, fields and buttons before links), and the start of its text.
+inline std::string page_for_model(const Val &v) {
+  static constexpr size_t kElements = 40;
+  struct Row { long n; int rank; const Val *e; };
   std::vector<Row> rows;
   if (const Val *els = v.find("elements"); els && els->isArr())
     for (auto &e : els->asArr()) {
-      const std::string label = lower(jstr(e, "label")), href = lower(jstr(e, "href")), kind = lower(jstr(e, "kind"));
-      int score = 0;
-      if (jbool(e, "password")) score += 8;
-      if (kind == "search" || kind == "text" || kind == "textarea" || kind == "email") score += 5;
-      if (!jstr(e, "price").empty()) score += 1;
-      if (!href.empty()) score += 3;
-      if (kind == "button" || kind == "submit") score += 2;
-      std::string word;
-      for (char c : goal_low + " ") {
-        if (std::isalnum((unsigned char)c) || (unsigned char)c >= 0x80) word += c;
-        else {
-          if (word.size() >= 4 && (label.find(word) != std::string::npos || href.find(word) != std::string::npos)) score += 3;
-          word.clear();
-        }
-      }
-      if (jnum(e, "y") < 500) score += 1;
-      rows.push_back({(long)jnum(e, "n"), score, &e});
+      const std::string kind = lower(jstr(e, "kind"));
+      const int rank = kind == "search" || kind == "text" || kind == "textarea" || kind == "email" || jbool(e, "password") ? 0
+                       : kind == "button" || kind == "submit" || kind == "select" || kind == "checkbox" ? 1 : 2;
+      rows.push_back({(long)jnum(e, "n"), rank, &e});
     }
-  std::vector<Row> ranked = rows;
-  std::sort(ranked.begin(), ranked.end(), [](const Row &a, const Row &b) { return a.score != b.score ? a.score > b.score : a.n < b.n; });
-  // Read-only full DOM remains in the persisted evidence ledger. The model
-  // only needs the high-value clickable viewport controls for its next act.
-  // On CPU the old 24 controls + 10 links + 2500 text chars cost ~2200 tokens.
-  if (ranked.size() > 16) ranked.resize(16);
-  std::sort(ranked.begin(), ranked.end(), [](const Row &a, const Row &b) { return a.n < b.n; });
-  std::string out = "Seite-Version: " + std::to_string(version) + "\nSeite: " + clip(jstr(v, "title"), 140) + "\nURL: " + jstr(v, "url") + "\n";
-  if (jbool(v, "blocked")) out += "Achtung: Die Seite zeigt eine Prüfung (Captcha). Nicht wiederholt versuchen; goal_blocked oder browser_login.\n";
-  const double height = jnum(v, "height"), vh = jnum(v, "vh", 900), scroll = jnum(v, "scroll");
-  if (height > vh) out += "Gescrollt " + std::to_string((long)scroll) + " von " + std::to_string((long)(height - vh)) + " px\n";
-  out += "Elemente (Nummer gilt nur für Version " + std::to_string(version) + "):\n";
-  for (auto &row : ranked) {
+  const size_t all = rows.size();
+  std::stable_sort(rows.begin(), rows.end(), [](const Row &a, const Row &b) { return a.rank < b.rank; });
+  if (rows.size() > kElements) rows.resize(kElements);
+  std::sort(rows.begin(), rows.end(), [](const Row &a, const Row &b) { return a.n < b.n; });
+  std::string out = "Seite: " + clip(jstr(v, "title"), 140) + "\nURL: " + clip(jstr(v, "url"), 300) + "\n";
+  if (jbool(v, "blocked")) out += "Achtung: Die Seite zeigt eine Prüfung (Captcha). Rufe browser_login auf.\n";
+  const double height = jnum(v, "height"), vh = jnum(v, "vh", 900);
+  if (height > vh) out += "Gescrollt " + std::to_string((long)jnum(v, "scroll")) + " von " + std::to_string((long)(height - vh)) + " px\n";
+  out += "Elemente:\n";
+  for (auto &row : rows) {
     const Val &e = *row.e;
-    const std::string href = jstr(e, "href"), price = jstr(e, "price");
-    // All links and metadata matter, not merely an e-commerce URL shape.
     out += std::to_string(row.n) + " " + jstr(e, "kind") + " \"" + clip(jstr(e, "label"), 100) + "\"";
-    if (!price.empty()) out += " " + clip(price, 40);
-    if (!href.empty()) out += " " + clip(href, 120);
-    // Numbered DOM elements are operated by index. Their pixel coordinates
-    // add no useful control information, but cost prompt tokens each step.
-    if (row.n <= 0 && e.find("x") && e.find("y"))
-      out += " (" + std::to_string((long)jnum(e, "x")) + "," + std::to_string((long)jnum(e, "y")) + ")";
+    if (const std::string price = jstr(e, "price"); !price.empty()) out += " " + clip(price, 40);
+    if (const std::string href = jstr(e, "href"); !href.empty()) out += " " + clip(href, 100);
     if (jbool(e, "password")) out += " Passwortfeld";
-    else if (!jstr(e, "value").empty() &&
-             (jstr(e, "kind") == "search" || jstr(e, "kind") == "text" ||
-              jstr(e, "kind") == "textarea" || jstr(e, "kind") == "email" ||
-              jstr(e, "kind") == "contenteditable" || jstr(e, "kind") == "combobox"))
-      out += " Wert: \"" + clip(jstr(e, "value"), 110) + "\"";
+    else if (row.rank == 0 && !jstr(e, "value").empty()) out += " Wert: \"" + clip(jstr(e, "value"), 110) + "\"";
     if (jbool(e, "checked")) out += " an";
     out += "\n";
   }
-  if (rows.size() > ranked.size()) out += "… " + std::to_string(rows.size() - ranked.size()) + " weitere Elemente, nicht gezeigt\n";
-  // DOM link inventory is separate from viewport click targets. It covers
-  // actual hrefs further down the page and must not manufacture n indices.
-  if (const Val *links = v.find("links"); links && links->isArr() && !links->asArr().empty()) {
-    struct LinkRow { int score; size_t order; bool matched_goal; const Val *value; };
-    std::set<std::string> shown;
-    for (const auto &row : ranked) {
-      const std::string href = jstr(*row.e, "href");
-      if (!href.empty()) shown.insert(href);
-    }
-    std::vector<LinkRow> best;
-    for (size_t i = 0; i < links->asArr().size(); ++i) {
-      const Val &link = links->asArr()[i];
-      const std::string href = jstr(link, "url"), label = lower(jstr(link, "name"));
-      if (!starts_with(href, "https://") && !starts_with(href, "http://")) continue;
-      if (href.size() > 700 || shown.count(href)) continue;
-      int score = (!jstr(link, "price").empty() ? 4 : 0) + (label.size() >= 20 ? 2 : 0);
-      bool matched_goal = false;
-      std::string word;
-      for (char c : goal_low + " ") {
-        if (std::isalnum((unsigned char)c) || (unsigned char)c >= 0x80) word += c;
-        else {
-          if (word.size() >= 4 && label.find(word) != std::string::npos) {
-            score += 5;
-            matched_goal = true;
-          }
-          word.clear();
-        }
-      }
-      best.push_back({score, i, matched_goal, &link});
-    }
-    std::sort(best.begin(), best.end(), [](const LinkRow &a, const LinkRow &b) {
-      return a.score != b.score ? a.score > b.score : a.order < b.order;
-    });
-    if (!best.empty()) {
-      out += "Weitere echte Seitenlinks (auch unterhalb des sichtbaren Bereichs; keine Klicknummer):\n";
-      // Avoid copying long unrelated navigation menus into every CPU
-      // decision. If no task terms match, retain a tiny fallback so a bot
-      // can still open a link on tasks without specific keywords.
-      const bool relevant = std::any_of(best.begin(), best.end(),
-                                        [](const LinkRow &v) { return v.matched_goal; });
-      const size_t limit = relevant ? 4 : 2;
-      size_t count = 0;
-      for (const auto &row : best) {
-        if (count >= limit) break;
-        if (relevant && !row.matched_goal) continue;
-        const Val &link = *row.value;
-        out += "- " + clip(jstr(link, "name"), 100);
-        if (!jstr(link, "price").empty()) out += " | " + clip(jstr(link, "price"), 35);
-        out += " | " + jstr(link, "url") + "\n";
-        ++count;
-      }
-      if (best.size() > count) out += "… " + std::to_string(best.size() - count) + " weitere echte URLs im Seiten-Snapshot\n";
-    }
-  }
-  // Interactive pages already expose their relevant content in numbered
-  // controls, titles and selected direct hrefs. Spend more text budget only
-  // when there are few usable DOM elements (e.g. article/document pages).
-  const size_t text_limit = ranked.size() >= 4 ? 550 : 1200;
-  out += "Text (Anfang):\n" + clip(jstr(v, "text"), text_limit, "\n…[gekürzt]");
-  if (jstr(v, "text").size() > text_limit)
-    out += "\nFür mehr Text browser_read; vollständige DOM-Links bleiben als Belege gespeichert.";
+  if (all > rows.size()) out += "… " + std::to_string(all - rows.size()) + " weitere, nicht gezeigt\n";
+  const std::string text = jstr(v, "text");
+  out += "Text:\n" + clip(text, 1500, "\n… mehr mit browser_read");
   return out;
 }
 
-// The browser as a person sees it. The model gets a short page; the full
-// document stays on the result.
 inline Result look(Ctx &ctx, const std::string &vm) {
   const auto r = ctx.guests.browser(vm, "GET", "/elements", "", 30, ctx.cancel);
   if (!r.error.empty() || r.status != 200) return browser_result(r, 1500);
-  const Val v = jparse(r.body);
-  Result out;
-  out.ok = true;
-  out.snapshot = v;
-  out.text = page_for_model(v, ctx.goal, ctx.page_version > 0 ? ctx.page_version : 1);
-  return out;
+  return {page_for_model(jparse(r.body)), true};
 }
 
 // Old guest controllers serialize CDP exceptionDetails as JSON inside the
@@ -641,14 +434,7 @@ inline Result call(const std::string &name, const Val &args, Ctx &ctx) {
     if (r.timed_out)
       return {"Zeitlimit von " + std::to_string(timeout) + " s überschritten; der Befehl wurde beendet.\n" +
                   for_model(r.out, r.log_path, 3000), false};
-    Result out{"exit=" + std::to_string(r.code) + "\n" + for_model(r.out, r.log_path), r.code == 0};
-    if (r.code >= 0 && !r.log_path.empty()) {
-      out.fs_evidence = Val::object();
-      out.fs_evidence["kind"] = "command_exited";
-      out.fs_evidence["exit"] = r.code;
-      out.fs_evidence["output_sha256"] = sha256_hex(r.out); // observed output, not proof of task completion
-    }
-    return out;
+    return {"exit=" + std::to_string(r.code) + "\n" + for_model(r.out, r.log_path), r.code == 0};
   }
   if (name == "delete_file") {
     if (!need_vm()) return fail("Du hast keine eigene VM.");
@@ -679,15 +465,10 @@ inline Result call(const std::string &name, const Val &args, Ctx &ctx) {
   }
   if (name == "read_file") {
     if (!need_vm()) return fail("Du hast keine eigene VM.");
-    const Val seen = observe_file(ctx.guests, vm, jstr(args, "path"), jbool(args, "metadata_only"), ctx.cancel);
-    if (!seen.isObj()) return fail("Datei nicht beobachtet: fehlt, nicht lesbar oder außerhalb des eigenen Home.");
-    Result out{mj::dump(seen), true};
-    out.fs_evidence = Val::object();
-    out.fs_evidence["kind"] = "read_verified";
-    out.fs_evidence["path"] = jstr(seen, "path");
-    out.fs_evidence["sha256"] = jstr(seen, "sha256");
-    out.fs_evidence["bytes"] = *seen.find("bytes");
-    return out;
+    const Val seen = observe_file(ctx.guests, vm, jstr(args, "path"), false, ctx.cancel);
+    if (!seen.isObj()) return fail("Die Datei fehlt, ist nicht lesbar oder liegt außerhalb von /home/bot.");
+    return {jstr(seen, "path") + " (" + std::to_string((long)jnum(seen, "bytes")) + " Bytes" + (jbool(seen, "truncated") ? ", hier der Anfang" : "") +
+                "):\n" + jstr(seen, "preview"), true};
   }
   if (name == "write_file") {
     if (!need_vm()) return fail("Du hast keine eigene VM.");
@@ -700,9 +481,8 @@ inline Result call(const std::string &name, const Val &args, Ctx &ctx) {
     const Val seen = observe_file(ctx.guests, vm, path, true, ctx.cancel);
     if (!seen.isObj() || jstr(seen, "sha256") != sha256_hex(content->str) ||
         jnum(seen, "bytes") != (double)content->str.size())
-      return fail("Schreibversuch beendet, aber Rücklesen/Hash-Abgleich nicht bestätigt. Nicht als gespeichert oder getestet melden.");
+      return fail("Die Datei ließ sich nicht richtig schreiben.");
     std::string text = clip(trim(r.out), 400);
-    text += "\nDatei zurückgelesen: " + jstr(seen, "path") + ", SHA-256 " + jstr(seen, "sha256");
     // "saved <path> <n> bytes": a file of the bot's site goes online at once.
     const std::string rel = site::rel_path(jstr(seen, "path"));
     bool published = true;
@@ -716,13 +496,7 @@ inline Result call(const std::string &name, const Val &args, Ctx &ctx) {
         text += "\nVeröffentlicht: " + site::base_url(ctx.bot) + "/" + rel + " (Chris sieht die Seite live im Chat.)";
       } else text += "\nVeröffentlicht: " + site::base_url(ctx.bot) + "/" + rel;
     }
-    Result out{text, published};
-    out.fs_evidence = Val::object();
-    out.fs_evidence["kind"] = "write_verified";
-    out.fs_evidence["path"] = jstr(seen, "path");
-    out.fs_evidence["sha256"] = jstr(seen, "sha256");
-    out.fs_evidence["bytes"] = *seen.find("bytes");
-    return out;
+    return {text, published};
   }
   if (starts_with(name, "browser_")) {
     if (!need_vm()) return fail("Du hast keine eigene VM.");
@@ -735,93 +509,20 @@ inline Result call(const std::string &name, const Val &args, Ctx &ctx) {
         Result miss = browser_result(r, 1500);
         if (r.error.empty()) {
           const Result now = look(ctx, vm);
-          if (now.ok && now.snapshot.isObj()) {
-            // The action failed, but the replacement observation is real.
-            // Keep its versioned DOM in sync with the controller's new list.
-            // Never automatically retry the old click or mark it successful.
-            miss.snapshot = now.snapshot;
-            miss.text += "\nDie Seite jetzt; die alte Elementliste ist ungültig. Wähle das Ziel anhand dieser neuen Seite, nicht anhand der alten Nummer:\n" + now.text;
-          }
+          if (now.ok) miss.text += "\nDie Seite jetzt; die alten Nummern gelten nicht mehr:\n" + now.text;
         }
         return miss;
       }
       if (env("MAG_ROOM_BROWSER_ADDR").empty()) usleep(350000); // what the click or key set off
       return look(ctx, vm);
     };
-    if (name == "browser_flow") {
-      const Val *steps = args.find("steps");
-      if (!steps || !steps->isArr() || steps->asArr().empty() || steps->asArr().size() > 4)
-        return fail("browser_flow erwartet 1 bis 4 Schritte.");
-      // Validate the entire sequence BEFORE opening a URL or clicking.
-      // Otherwise a bad later step can leave the browser half-mutated.
-      for (size_t i = 0; i < steps->asArr().size(); ++i) {
-        const Val &step = steps->asArr()[i];
-        const std::string op = jstr(step, "op");
-        const double dy = jnum(step, "dy", 600);
-        const double seconds = jnum(step, "seconds", 1);
-        const bool open = i == 0 && op == "open" && ctx.web &&
-                          starts_with(jstr(step, "url"), "https://") &&
-                          jstr(step, "url").size() > 8;
-        const bool link = i == 0 && op == "link_click" && step.find("n") &&
-                          jnum(step, "n", -1) >= 0;
-        const bool scroll = op == "scroll" && std::isfinite(dy) && std::abs(dy) <= 5000;
-        const bool wait = op == "wait" && std::isfinite(seconds) &&
-                          seconds >= 0 && seconds <= 15;
-        if (!step.isObj() || !(open || link || scroll || wait))
-          return fail("Browserfolge vollständig abgelehnt: unsicherer oder ungültiger Teilschritt.");
-      }
-      for (size_t i = 0; i < steps->asArr().size(); ++i) {
-        if (ctx.cancel && ctx.cancel->stopped()) return fail("Abgebrochen (Stop).");
-        const Val &s = steps->asArr()[i];
-        const std::string op = jstr(s, "op");
-        http::ClientResult r;
-        if (op == "open" && i == 0 && ctx.web && starts_with(jstr(s, "url"), "https://")) {
-          r = ctx.guests.browser(vm, "GET", "/navigate?url=" + url_encode(jstr(s, "url")), "", 60, ctx.cancel);
-        } else if (op == "link_click" && i == 0 && s.find("n")) {
-          Val body = Val::object(); body["n"] = jnum(s, "n");
-          r = ctx.guests.browser(vm, "POST", "/click", mj::dump(body), 45, ctx.cancel);
-        } else if (op == "scroll") {
-          Val body = Val::object(); body["dy"] = std::to_string((int)jnum(s, "dy", 600));
-          r = ctx.guests.browser(vm, "POST", "/scroll", mj::dump(body), 30, ctx.cancel);
-        } else if (op == "wait") {
-          Val body = Val::object(); body["ms"] = std::clamp(jnum(s, "seconds", 1) * 1000, 100.0, 15000.0);
-          r = ctx.guests.browser(vm, "POST", "/wait", mj::dump(body), 30, ctx.cancel);
-        } else return fail("browser_flow: nur eine erste Navigation (https-URL oder geprüfter Link), danach scroll/wait.");
-        if (!r.error.empty() || r.status != 200) {
-          // A flow can also lose a numbered DOM element after rendering.
-          // Observe again without replaying any action from the flow.
-          Result miss = browser_result(r, 1500);
-          if (r.error.empty()) {
-            Result now = look(ctx, vm);
-            if (now.ok && now.snapshot.isObj()) {
-              miss.snapshot = now.snapshot;
-              miss.text += "\nDie Seite jetzt; alte Elementnummern nicht wiederverwenden:\n" + now.text;
-            }
-          }
-          return miss;
-        }
-      }
-      Result final_page = look(ctx, vm);
-      if (final_page.ok) final_page.text = "Browser-Folge abgeschlossen (" + std::to_string(steps->asArr().size()) + " Schritte).\n" + final_page.text;
-      return final_page;
-    }
     if (name == "browser_open") {
       const std::string url = jstr(args, "url");
       if (url.empty()) return fail("url fehlt.");
       return acted(ctx.guests.browser(vm, "GET", "/navigate?url=" + url_encode(url), "", 60, ctx.cancel));
     }
     if (name == "browser_look") return look(ctx, vm);
-    if (name == "browser_read") {
-      const auto r = ctx.guests.browser(vm, "GET", "/read", "", 30, ctx.cancel);
-      Result out = browser_result(r, 9000);
-      // The full read participates in the same URL-scoped evidence ledger as
-      // /elements; the room never invents text that the controller did not send.
-      if (out.ok) {
-        Val page = jparse(r.body);
-        if (page.isObj() && !jstr(page, "url").empty()) out.snapshot = page;
-      }
-      return out;
-    }
+    if (name == "browser_read") return browser_result(ctx.guests.browser(vm, "GET", "/read", "", 30, ctx.cancel), 9000);
     if (name == "browser_back") return acted(ctx.guests.browser(vm, "GET", "/back", "", 30, ctx.cancel));
     if (name == "browser_click") {
       Val body = Val::object();
@@ -912,45 +613,6 @@ inline Result call(const std::string &name, const Val &args, Ctx &ctx) {
     })) return fail("Erinnerung nicht gespeichert.");
     return {duplicate ? "Schon gemerkt." : "Gemerkt.", true};
   }
-  if (name == "skill") {
-    const std::string action = jstr(args, "action"), wanted = trim(jstr(args, "name"));
-    const Val all = ctx.room.skills();
-    if (action == "list") {
-      if (all.asArr().empty()) return {"Noch kein Skill gespeichert.", true};
-      std::string out;
-      for (auto &s : all.asArr()) out += "- " + jstr(s, "name") + ": " + clip(jstr(s, "when"), 180, "…") + "\n";
-      return {out, true};
-    }
-    if (action == "read") {
-      for (auto &s : all.asArr())
-        if (lower(jstr(s, "name")) == lower(wanted))
-          return {"Skill " + jstr(s, "name") + "\nWann: " + jstr(s, "when") + "\nSchritte: " + jstr(s, "steps") + "\nPrüfen: " + jstr(s, "verify") +
-                      "\nFreigabe: " + jstr(s, "approval"), true};
-      return fail("Diesen Skill gibt es nicht (skill mit action list zeigt alle).");
-    }
-    if (action != "save") return fail("action ist list, read oder save.");
-    Val skill = Val::object();
-    for (const char *key : {"name", "when", "steps", "verify", "approval"}) skill[key] = jstr(args, key);
-    skill["by"] = jstr(ctx.bot, "id");
-    const std::string why = ctx.room.save_skill(skill);
-    return why.empty() ? Result{"Skill gespeichert: " + wanted + ". Er beschreibt Arbeit und erlaubt nichts: Freigaben gelten wie immer.", true} : fail(why);
-  }
-  if (name == "backup") {
-    if (jstr(args, "action") == "start" && jstr(args, "scope") == "system") {
-      const std::string why = backup::start(ctx.guests, true);
-      if (!why.empty()) return fail(why);
-      return {"Die Sicherung des Gesamtsystems läuft im Hintergrund (Betriebssystem, Dienste, jede Bot-VM, alle Daten; Modelle nach "
-              "ihrem Verzeichnis). Sie dauert eine Stunde oder länger; mit action status siehst du später, wie sie ausging.", true};
-    }
-    if (jstr(args, "action") == "start") {
-      const std::string why = backup::start(ctx.guests);
-      if (!why.empty()) return fail(why);
-      return told("Die Sicherung läuft im Hintergrund: Raum, Gitea und Konfiguration (restic, etwa eine Minute) und jede Bot-VM "
-                  "(einige Minuten je VM; die VMs laufen dabei weiter). Sag Chris, dass sie läuft; mit action status siehst du später, wie sie ausging.",
-                  "Sicherung läuft im Hintergrund: Raum, Gitea, Konfiguration und jede Bot-VM.");
-    }
-    return {backup::report(ctx.room, ctx.guests), true};
-  }
   if (name == "image_generate") {
     if (!ctx.imagine) return fail("Bilder malen ist hier nicht eingerichtet.");
     const std::string shape = jstr(args, "shape", "square");
@@ -958,18 +620,14 @@ inline Result call(const std::string &name, const Val &args, Ctx &ctx) {
     std::string error;
     const std::string id = ctx.imagine(jstr(args, "prompt"), w, h, jstr(ctx.bot, "id"), error, "");
     if (id.empty()) return fail(error.empty() ? "Das Bild wurde nicht in Auftrag gegeben." : error);
-    return told("Das Bild wird gemalt (FLUX.2 klein auf der MI50, meist unter einer Minute, hinter laufenden 3D-Aufträgen). "
-                "Es erscheint im Chat als eigene Nachricht; warte nicht darauf und beschreibe es nicht, bevor du es gesehen hast.",
-                "Bild in Auftrag gegeben: FLUX.2 klein malt es auf der MI50, meist in unter einer Minute. Es erscheint als eigene Nachricht.");
+    return told("Bestellt: Das Ergebnis erscheint von selbst im Chat. Warte nicht darauf; sag Chris in einem Satz, dass es läuft, und beende deine Antwort.", "Das Bild wird gemalt, meist in unter einer Minute. Es erscheint als eigene Nachricht.");
   }
   if (name == "photo_to_3d") {
     if (!ctx.model) return fail("Foto zu 3D ist hier nicht eingerichtet.");
     std::string error;
     const std::string id = ctx.model(jstr(args, "image"), jstr(args, "quality", "normal"), error);
     if (id.empty()) return fail(error.empty() ? "Das Modell wurde nicht in Auftrag gegeben." : error);
-    return told("Das 3D-Modell wird gemacht (auf der MI50, einige Minuten, hinter anderen Aufträgen der Grafikkarte). "
-                "Es erscheint im Chat als eigene Nachricht; warte nicht darauf.",
-                "3D-Modell in Auftrag gegeben: Es entsteht auf der MI50 in einigen Minuten und erscheint als eigene Nachricht.");
+    return told("Bestellt: Das Ergebnis erscheint von selbst im Chat. Warte nicht darauf; sag Chris in einem Satz, dass es läuft, und beende deine Antwort.", "Das 3D-Modell entsteht in einigen Minuten und erscheint als eigene Nachricht.");
   }
   if (name == "video_generate") {
     if (!ctx.film) return fail("Videos sind hier nicht eingerichtet.");
@@ -979,17 +637,12 @@ inline Result call(const std::string &name, const Val &args, Ctx &ctx) {
       const std::string id = ctx.extend(from == "newest" ? "" : from, jstr(args, "prompt"), jstr(ctx.bot, "id"), error,
                                         jnum(args, "seconds", 5) < 10 ? 5 : 10);
       if (id.empty()) return fail(error.empty() ? "Das Video wurde nicht fortgesetzt." : error);
-      return told("Das Video wird fortgesetzt (HyperFlow H3 Flash auf der MI50, einige Minuten, hinter anderen Aufträgen der Grafikkarte): "
-                  "der neue Teil beginnt mit seinem letzten Bild, und das ganze Video erscheint als neue Nachricht. Warte nicht darauf.",
-                  "Video wird fortgesetzt: HyperFlow H3 Flash macht auf der MI50 in einigen Minuten den neuen Teil ab dem letzten Bild. Das ganze Video erscheint als neue Nachricht.");
+      return told("Bestellt: Das Ergebnis erscheint von selbst im Chat. Warte nicht darauf; sag Chris in einem Satz, dass es läuft, und beende deine Antwort.", "Das Video wird in einigen Minuten fortgesetzt; das ganze Video erscheint als neue Nachricht.");
     }
     const std::string id = ctx.film(trim(jstr(args, "image")), jstr(args, "prompt"), jstr(ctx.bot, "id"), error,
                                     jnum(args, "seconds", 5) < 10 ? 5 : 10, jstr(args, "as") == "reference" ? "ref" : "first");
     if (id.empty()) return fail(error.empty() ? "Das Video wurde nicht in Auftrag gegeben." : error);
-    return told("Das Video mit Ton wird gemacht (HyperFlow H3 Flash auf der MI50, einige Minuten, hinter anderen Aufträgen der "
-                "Grafikkarte); es ist als KI-generiert gekennzeichnet. Es erscheint im Chat als eigene Nachricht; warte nicht darauf und "
-                "beschreibe es nicht, bevor es da ist.",
-                "Video mit Ton in Auftrag gegeben: HyperFlow H3 Flash macht es auf der MI50 in einigen Minuten. Es erscheint als eigene Nachricht, gekennzeichnet als KI-generiert.");
+    return told("Bestellt: Das Ergebnis erscheint von selbst im Chat. Warte nicht darauf; sag Chris in einem Satz, dass es läuft, und beende deine Antwort.", "Das Video mit Ton entsteht in einigen Minuten und erscheint als eigene Nachricht, gekennzeichnet als KI-generiert.");
   }
   return fail("Unbekanntes Werkzeug: " + name);
 }

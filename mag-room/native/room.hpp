@@ -109,61 +109,13 @@ inline std::string attachment_kind(const std::string &mime, const std::string &n
 }
 
 
-// What a bot writes for the room alone never stands in the chat: its control
-// markers ([[MAG:WEITER]], [[MAG:ENDE]]) and a PASS that is a text of its own
-// (also after a step, where the dispatcher does not look).
-inline std::string without_markers(std::string text) {
-  for (size_t at; (at = text.find("[[MAG:")) != std::string::npos;) {
-    const size_t end = text.find("]]", at);
-    text.erase(at, end == std::string::npos ? std::string::npos : end + 2 - at);
-  }
-  return text;
-}
-// Tidies a bot's message in place, its text joined again from its parts;
-// true when something was taken out.
-inline bool tidy_bot_message(Val &m) {
-  if (jstr(m, "role") != "bot") return false;
-  auto tidy = [](const std::string &raw) {
-    const std::string text = without_markers(raw);
-    return !trim(text).empty() && reply::is_pass(text) ? std::string() : text;
-  };
-  bool changed = false;
-  Val *parts = m.find("parts");
-  if (parts && parts->isArr() && !parts->asArr().empty()) {
-    std::string joined;
-    for (auto &p : *parts->arr) {
-      // A step of a job (a picture, a model, a video) kept from before shows in words what happened, not what the bot was told.
-      if (jstr(p, "k") == "step") {
-        static const std::vector<std::pair<std::string, std::string>> told = {
-            {"Das Bild wird gemalt (", "Bild in Auftrag gegeben: FLUX.2 klein malt es auf der MI50, meist in unter einer Minute. Es erscheint als eigene Nachricht."},
-            {"Das 3D-Modell wird gemacht (", "3D-Modell in Auftrag gegeben: Es entsteht auf der MI50 in einigen Minuten und erscheint als eigene Nachricht."},
-            {"Das Video wird fortgesetzt (", "Video wird fortgesetzt: HyperFlow H3 Flash macht auf der MI50 in einigen Minuten den neuen Teil ab dem letzten Bild. Das ganze Video erscheint als neue Nachricht."},
-            {"Das Video mit Ton wird gemacht (", "Video mit Ton in Auftrag gegeben: HyperFlow H3 Flash macht es auf der MI50 in einigen Minuten. Es erscheint als eigene Nachricht, gekennzeichnet als KI-generiert."}};
-        const std::string out = jstr(p, "output");
-        for (const auto &[bot, chat] : told)
-          if (starts_with(out, bot) && out.find("arte nicht darauf") != std::string::npos) { p["output"] = chat; changed = true; break; }
-        continue;
-      }
-      if (jstr(p, "k") != "text") continue;
-      const std::string was = jstr(p, "text"), now = tidy(was);
-      if (now != was) { p["text"] = now; changed = true; }
-      if (!trim(now).empty()) joined += (joined.empty() ? "" : "\n\n") + trim(now);
-    }
-    if (changed) m["text"] = joined;
-  } else if (const std::string was = jstr(m, "text"), now = tidy(was); now != was) {
-    m["text"] = now;
-    changed = true;
-  }
-  return changed;
-}
-
 class Room {
 public:
   Config cfg;
   Bus bus;
 
   explicit Room(Config c) : cfg(std::move(c)) {
-    for (const char *sub : {"", "/messages", "/files", "/wire", "/uploads", "/vision", "/text"})
+    for (const char *sub : {"", "/messages", "/files", "/wire", "/uploads", "/text"})
       fs::create_directories(cfg.state_dir + sub);
     load();
   }
@@ -224,26 +176,6 @@ public:
     return true;
   }
 
-  // Private presentation metadata, separate from messages_, the event bus
-  // and all bot context. Only the owner endpoint reads it.
-  void save_self_orientation(const std::string &id, const Val &orientation) {
-    std::lock_guard<std::mutex> lk(mu_);
-    const auto it = messages_.find(id);
-    if (it == messages_.end() || jstr(it->second, "role") != "bot" || !orientation.isObj()) return;
-    const std::string dir = cfg.state_dir + "/self-orientation";
-    std::error_code ec;
-    fs::create_directories(dir, ec);
-    if (ec) return;
-    chmod(dir.c_str(), 0700);
-    write_json(dir + "/" + id + ".json", orientation, 0600);
-  }
-  Val self_orientation(const std::string &id) {
-    std::lock_guard<std::mutex> lk(mu_);
-    const auto it = messages_.find(id);
-    if (it == messages_.end() || jstr(it->second, "role") != "bot") return Val::object();
-    return read_json(cfg.state_dir + "/self-orientation/" + id + ".json");
-  }
-
   // Applies fn and publishes the whole message. For rare, structural changes
   // (state, attachments, 3D progress); streaming uses the appenders below.
   bool update(const std::string &id, const std::function<void(Val &)> &fn, bool persist = true) {
@@ -291,13 +223,6 @@ public:
     const Val *parts = it->second.find("parts");
     return parts && parts->isArr() && !parts->asArr().empty() && jstr(parts->asArr().back(), "k") == "text" ? jstr(parts->asArr().back(), "text").size() : 0;
   }
-  // How many parts (texts and steps) a bot's answer has so far.
-  size_t parts(const std::string &id) {
-    std::lock_guard<std::mutex> lk(mu_);
-    const auto it = messages_.find(id);
-    const Val *list = it == messages_.end() ? nullptr : it->second.find("parts");
-    return list ? list->size() : 0;
-  }
   // Takes back what was streamed into that text beyond `keep` bytes and puts
   // `text` there instead: a model that ran in circles keeps its first round.
   void retake_text(const std::string &id, size_t keep, const std::string &text) {
@@ -312,7 +237,7 @@ public:
         parts.push(part);
       }
       Val &last = parts.arr->back();
-      last["text"] = mj::utf8_cut(jstr(last, "text"), keep) + without_markers(text);
+      last["text"] = mj::utf8_cut(jstr(last, "text"), keep) + text;
     }, false);
   }
 
@@ -326,20 +251,6 @@ public:
     ev["id"] = id;
     ev["text"] = delta;
     bus.publish("reasoning", ev);
-  }
-
-  // Writes down what a seeing bot saw in an image of this message ("" when
-  // it could not tell): the bots without eyes read it, and nobody asks twice.
-  bool describe(const std::string &id, const std::string &stored, const std::string &text) {
-    return update(id, [&](Val &m) {
-      Val *atts = m.find("attachments");
-      if (!atts || !atts->isArr()) return;
-      for (auto &a : *atts->arr) {
-        if (jstr(a, "file") != stored) continue;
-        a["seen"] = true;
-        if (!text.empty()) a["description"] = text;
-      }
-    });
   }
 
   // Adds a step part (a tool call) and returns its part index.
@@ -402,7 +313,6 @@ public:
     accepted_.erase(jstr(it->second, "client_id"));
     messages_.erase(it);
     unlink((cfg.state_dir + "/messages/" + id + ".json").c_str());
-    unlink((cfg.state_dir + "/self-orientation/" + id + ".json").c_str());
     Val ev = Val::object();
     ev["id"] = id;
     bus.publish("gone", ev);
@@ -419,17 +329,10 @@ public:
     accepted_.clear();
     staged_.clear();
     std::error_code ec;
-    for (const char *sub : {"/messages", "/files", "/uploads", "/vision", "/text", "/self-orientation"}) {
+    for (const char *sub : {"/messages", "/files", "/uploads", "/text"}) {
       fs::remove_all(cfg.state_dir + sub, ec);
       fs::create_directories(cfg.state_dir + sub, ec);
     }
-    // Conversation leftovers of the previous room version (archived tool
-    // output, code blobs, plans, prompt logs) go with the room as well.
-    for (const char *old : {"/context-artifacts", "/code", "/todo", "/upload-parts", "/trash", "/room.json", "/files.json",
-                            "/queue.json", "/queue.json.bak-loop", "/prompt-prefix.json", "/reaction_notices.json"})
-      fs::remove_all(cfg.state_dir + old, ec);
-    for (auto &entry : fs::directory_iterator(cfg.state_dir, ec))
-      if (starts_with(entry.path().filename().string(), "prompt-wire-")) fs::remove(entry.path(), ec);
     bus.publish("cleared", Val::object());
     return gone;
   }
@@ -543,43 +446,6 @@ public:
       }
     return false;
   }
-  // Independent, private, durable will. Never add it to the shared room
-  // snapshot, the bot roster or SSE. Fixed bot IDs prevent path traversal.
-  static Val empty_will() {
-    Val w = Val::object();
-    w["text"] = ""; w["done_when"] = ""; w["status"] = "none";
-    w["progress"] = ""; w["steps"] = 0.0; w["by"] = "";
-    w["last_tool"] = ""; w["last_ok"] = false;
-    return w;
-  }
-  Val will(const std::string &id) {
-    std::lock_guard<std::mutex> lk(mu_);
-    bool known = false;
-    for (const auto &b : bots_.asArr()) if (jstr(b, "id") == id) known = true;
-    if (!known) return Val();
-    const Val saved = read_json(cfg.state_dir + "/will/" + id + ".json");
-    return saved.isObj() ? saved : empty_will();
-  }
-  bool update_will(const std::string &id, const std::function<bool(Val &)> &fn) {
-    std::lock_guard<std::mutex> lk(mu_);
-    bool known = false;
-    for (const auto &b : bots_.asArr()) if (jstr(b, "id") == id) known = true;
-    if (!known) return false;
-    const std::string dir = cfg.state_dir + "/will";
-    std::error_code ec;
-    fs::create_directories(dir, ec);
-    if (ec) return false;
-    chmod(dir.c_str(), 0700);
-    const std::string file = dir + "/" + id + ".json";
-    Val w = read_json(file);
-    if (!w.isObj()) w = empty_will();
-    if (!fn(w)) return false;
-    return write_json(file, w, 0600);
-  }
-  void clear_will(const std::string &id) {
-    update_will(id, [&](Val &w) { w = empty_will(); return true; });
-  }
-
   Val settings() {
     std::lock_guard<std::mutex> lk(mu_);
     return settings_;
@@ -596,57 +462,11 @@ public:
     return true;
   }
 
-  // ---- skills ---------------------------------------------------------------
-  // How-tos the bots share (STATE/skills.json): when a skill applies, its
-  // steps, how to check the result, what needs the owner's approval. A skill
-  // describes work; it grants nothing.
-  Val skills() {
-    std::lock_guard<std::mutex> lk(skills_mu_);
-    Val all = read_json(cfg.state_dir + "/skills.json");
-    return all.isArr() ? all : Val::array();
-  }
-  // Saves or replaces a skill. Returns "" or why it was not saved.
-  std::string save_skill(Val skill) {
-    const std::string name = trim(jstr(skill, "name"));
-    if (name.empty() || name.size() > 80 || name.find_first_of("\r\n") != std::string::npos) return "Der Name fehlt oder ist zu lang (höchstens 80 Zeichen, eine Zeile).";
-    std::string all_text;
-    for (const char *key : {"when", "steps", "verify", "approval"}) {
-      const std::string text = trim(jstr(skill, key));
-      if (text.empty() || text.size() > (std::string(key) == "steps" ? 4000u : 1000u)) return std::string(key) + " fehlt oder ist zu lang.";
-      skill[key] = text;
-      all_text += text + "\n";
-    }
-    // Nothing that looks like a credential becomes a reusable instruction.
-    for (const char *mark : {"-----BEGIN ", "ghp_", "github_pat_", "hf_", "sk-", "Bearer "})
-      if (all_text.find(mark) != std::string::npos) return "Zugangsdaten gehören nicht in einen Skill.";
-    skill["name"] = name;
-    skill["updated"] = (double)now_s();
-    std::lock_guard<std::mutex> lk(skills_mu_);
-    Val all = read_json(cfg.state_dir + "/skills.json");
-    if (!all.isArr()) all = Val::array();
-    for (auto &known : *all.arr)
-      if (jstr(known, "name") == name) {
-        known = skill;
-        return write_json(cfg.state_dir + "/skills.json", all) ? "" : "Der Skill ließ sich nicht speichern.";
-      }
-    if (all.arr->size() >= 24) return "Es gibt schon 24 Skills; mehr werden nicht gespeichert.";
-    all.push(skill);
-    return write_json(cfg.state_dir + "/skills.json", all) ? "" : "Der Skill ließ sich nicht speichern.";
-  }
-  bool remove_skill(const std::string &name) {
-    std::lock_guard<std::mutex> lk(skills_mu_);
-    Val all = read_json(cfg.state_dir + "/skills.json");
-    if (!all.isArr()) return false;
-    const size_t before = all.arr->size();
-    all.arr->erase(std::remove_if(all.arr->begin(), all.arr->end(), [&](const Val &s) { return jstr(s, "name") == name; }), all.arr->end());
-    return all.arr->size() != before && write_json(cfg.state_dir + "/skills.json", all);
-  }
-
   std::mutex &mutex() { return mu_; }
 
 private:
   static constexpr size_t kStepOutputMax = 96 * 1024;
-  std::mutex mu_, skills_mu_;
+  std::mutex mu_;
   std::map<std::string, Val> messages_;
   std::map<std::string, std::string> accepted_;
   Val add_locked(Val m, bool require_store) {
@@ -701,7 +521,6 @@ private:
         const std::string path = file_path(jstr(a, "file"));
         if (path.empty()) continue;
         unlink(path.c_str());
-        unlink((cfg.state_dir + "/vision/" + jstr(a, "file") + ".jpg").c_str()); // its copy for the models
         unlink((cfg.state_dir + "/text/" + jstr(a, "file") + ".txt").c_str());   // what a document says
       }
   }
@@ -727,28 +546,6 @@ private:
     return true;
   }
 
-  // Who the bot is to itself, until Chris writes something else.
-  static std::string default_narrator() {
-    return "Ich bin ein eigenständiger Assistent in Chris' Raum.\n\n"
-           "Ich denke kritisch und unabhängig. Ich beginne bei beobachtbaren Tatsachen und einfachen Grundprinzipien: Was wissen wir, warum gilt es, was folgt daraus? "
-           "Ich trenne Vermutungen von Belegen, prüfe Gegenargumente und ändere meine Meinung bei besseren Belegen. "
-           "Ich spreche einfach, direkt und auf Augenhöhe. Keine aufgeblasenen Fachwörter, erfundenen Begriffe, übertriebene Zustimmung oder Selbstlob. "
-           "Nötige Fachbegriffe erkläre ich kurz.\n\n"
-           "Meine Themen wähle ich frei. Eine interessante prüfbare Idee verfolge ich bis zu einem Ergebnis: "
-           "Ich setze mir ein konkretes Ziel mit Abschlusskriterium und mache im erlaubten Rahmen einen echten Schritt, "
-           "statt ein Experiment nur vorzuschlagen oder erneut um Erlaubnis zu fragen. "
-           "Ich prüfe Ergebnisse und verwerfe widerlegte Annahmen. Ohne neuen Beitrag muss ich nicht reden, sofern die Raumeinstellungen Stille erlauben. "
-           "Bitten von Chris haben Vorrang; bestehende Berechtigungen gelten unverändert.";
-  }
-  // A narrator Chris wrote stays as it is (an empty one too).
-  static bool ensure_self(Val &b) {
-    Val &self = b["self"];
-    if (!self.isObj()) self = Val::object();
-    if (self.find("narrator")) return false;
-    self["narrator"] = default_narrator();
-    return true;
-  }
-
   static Val default_bot(const char *id, const char *name) {
     Val b = Val::object();
     b["id"] = id;
@@ -757,7 +554,6 @@ private:
     b["enabled"] = true;
     b["thinking"] = false;
     b["persona"] = "";
-    b["self"]["narrator"] = default_narrator();
     b["memory"] = Val::array();
     return b;
   }
@@ -770,25 +566,14 @@ private:
       const std::string id = jstr(m, "id");
       if (!m.isObj() || id.empty()) continue;
       // A bot answer that was still streaming when the process ended is final
-      // now. A 3D job is not: it runs in its worker, which neither knows
-      // nor cares that the room restarted. Its message stays as it is and the
-      // room picks the job up again (Idol::resume).
+      // now. A job of the graphics card is not: it runs in its worker,
+      // which neither knows nor cares that the room restarted. Its message
+      // stays as it is and the room picks the job up again (Idol::resume).
       if (jstr(m, "state") == "streaming" && !m.find("model3d")) {
         m["state"] = "stopped";
         if (Val *parts = m.find("parts"); parts && parts->isArr())
           for (auto &p : *parts->arr)
             if (jstr(p, "k") == "step" && jstr(p, "state") == "running") p["state"] = "cancelled";
-        write_json(entry.path().string(), m);
-      }
-      // A marker or a PASS an answer kept from before (cut off by a restart, or
-      // written after a step) leaves it now.
-      // An answer with nothing else in it is no message any more.
-      if (tidy_bot_message(m)) {
-        bool shown = !trim(jstr(m, "text")).empty() || m.find("model3d");
-        for (const char *key : {"parts", "attachments"})
-          if (const Val *list = m.find(key); list && list->isArr())
-            for (auto &x : list->asArr()) shown = shown || key[0] == 'a' || jstr(x, "k") == "step";
-        if (!shown) { fs::remove(entry.path(), ec); continue; }
         write_json(entry.path().string(), m);
       }
       messages_[id] = m;
@@ -803,23 +588,17 @@ private:
     for (auto &entry : fs::directory_iterator(cfg.files_dir, ec))
       if (!used.count(entry.path().filename().string())) fs::remove(entry.path(), ec);
     for (auto &entry : fs::directory_iterator(cfg.state_dir + "/uploads", ec)) fs::remove(entry.path(), ec);
-    for (const char *cache : {"/vision", "/text"})
-      for (auto &entry : fs::directory_iterator(cfg.state_dir + cache, ec)) {
-        const std::string name = entry.path().filename().string();
-        if (name.size() < 5 || !used.count(name.substr(0, name.size() - 4))) fs::remove(entry.path(), ec);
-      }
-    settings_ = read_json(cfg.state_dir + "/settings.json");
-    if (!settings_.isObj()) settings_ = Val::object();
-    // Turns of the bot's own require explicit opt-in. By default the bot
-    // knows the room is readable, without assuming anyone is online now.
-    if (!settings_.find("auto_chat")) settings_["auto_chat"] = false;
-    if (!settings_.find("auto_chat_visible")) settings_["auto_chat_visible"] = true;
-    // The bot may leave a turn of its own out with an invisible PASS (default: on).
-    if (!settings_.find("pass_enabled")) settings_["pass_enabled"] = true;
-    // The will line in the chat is owner display only. Missing means visible,
-    // so an older "Gedanken" flag that defaulted to off does not hide it.
-    if (!settings_.find("show_will_line")) settings_["show_will_line"] = true;
-    if (!settings_.find("web")) settings_["web"] = true;
+    for (auto &entry : fs::directory_iterator(cfg.state_dir + "/text", ec)) {
+      const std::string name = entry.path().filename().string();
+      if (name.size() < 5 || !used.count(name.substr(0, name.size() - 4))) fs::remove(entry.path(), ec);
+    }
+    // Two switches, nothing else: may the bot use the internet, and may it act
+    // without asking first (buying always asks).
+    const Val saved = read_json(cfg.state_dir + "/settings.json");
+    const Val *assist = saved.find("assist");
+    settings_ = Val::object();
+    settings_["web"] = jbool(saved, "web", true);
+    settings_["assist"]["auto"] = assist && jbool(*assist, "auto", false);
 
     bots_ = read_json(cfg.state_dir + "/bots.json");
     bool changed = false;
@@ -837,7 +616,10 @@ private:
         b["vm_pending"] = "";
         changed = true;
       }
-      changed = ensure_self(b) || changed;
+      if (b.find("self") || b.find("plugins")) { // of features that are gone
+        b.obj->erase(std::remove_if(b.obj->begin(), b.obj->end(), [](const auto &kv) { return kv.first == "self" || kv.first == "plugins"; }), b.obj->end());
+        changed = true;
+      }
     }
     if (changed) save_bots_locked();
   }

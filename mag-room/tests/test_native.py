@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Room contract of the one bot with a scripted model (fake_llama.py):
-answers to Chris, turns of its own and PASS, cancellation, live steps,
-tool continuation, browser goals, the trash button and message deletion.
+answers to Chris, cancellation, live steps, tool continuation, guards against
+waiting and circling, jobs, the trash button and message deletion.
 The fixture proves the room's logic; it does not prove that a real model, a
 real VM or the deployed browser work."""
 import base64
@@ -207,7 +207,6 @@ class Room:
         # no firewall helper, no model supervisor, no Idol worker.
         self.env = dict(os.environ, MAG_ROOM_STATE=str(self.tmp / "state"), MAG_ROOM_WEB=str(ROOT / "mag-room/web"),
                         MAG_ROOM_PORT=str(self.port), MAG_ROOM_BRIDGE_PORT="0", MAG_ROOM_GATEWAY="direct",
-                        MAG_ROOM_GOAL_RETRY_BASE_S="1200",  # isolate tests; explicit recovery test overrides
                         MAG_LLM_PORT_LENA=str(self.lena.port),
                         MAG_MODELS_STATUS=str(self.tmp / "no-status.json"), MAG_MODELS_CONTROL=str(self.tmp / "control"),
                         MAG_IDOL_URL="http://127.0.0.1:%d" % self.idol.port,
@@ -444,8 +443,8 @@ class RoomContract(unittest.TestCase):
         self.assertIn("demo.html", (guests / "agent1" / "published.txt").read_text())
         request = r.lena.chats()[-1]
         self.assertTrue({"write_file", "shell"} <= {t["function"]["name"] for t in request["tools"]})
-        self.assertIn("/home/bot/www/", text_of(request["messages"][0]["content"]))
-        self.assertIn("Chat-Vorschau", text_of(request["messages"][0]["content"]))
+        self.assertIn("/home/bot/www", text_of(request["messages"][0]["content"]))
+        self.assertIn("```html-Codeblock", text_of(request["messages"][0]["content"]))
 
     def test_html_preview_prompt_without_vm(self):
         r = Room(vm="")
@@ -454,38 +453,10 @@ class RoomContract(unittest.TestCase):
         r.idle()
         request = r.lena.chats()[-1]
         prompt = text_of(request["messages"][0]["content"])
-        self.assertIn("vollständige, eigenständige Demo", prompt)
-        self.assertIn("mit ```html eröffneten und mit ``` geschlossenen Codeblock", prompt)
-        self.assertIn("Chat-Vorschau", prompt)
-        self.assertIn("Fordere Chris nie auf, den Code als Datei zu speichern.", prompt)
-        self.assertNotIn("/home/bot/www/", prompt)
+        self.assertIn("vollständige HTML-Seite", prompt)
+        self.assertIn("```html-Codeblock", prompt)
+        self.assertNotIn("/home/bot/www", prompt)
         self.assertFalse({"write_file", "shell"} & {t["function"]["name"] for t in request["tools"]})
-
-    def test_auto_chat_off_does_not_cancel_direct_human_answers(self):
-        """Switching "Eigenständig reden" on and off ends only a turn of the
-        bot's own: an answer to Chris that is still streaming is finished."""
-        r = Room(connect_events=False, MAG_ROOM_AUTO_CHAT_INTERVAL_S="1200")
-        self.addCleanup(r.close)
-        human_started, release = threading.Event(), threading.Event()
-
-        def respond(body):
-            human_started.set()
-            if not release.wait(15):
-                raise AssertionError("release blocked human reply")
-            return "Geschuetzte Antwort."
-
-        r.lena.reply = respond
-        try:
-            r.say("Hallo")
-            self.assertTrue(human_started.wait(25), "human response is in flight")
-            self.assertEqual(r.api("PUT", "/api/settings", {"auto_chat": True})[0], 200)
-            self.assertEqual(r.api("PUT", "/api/settings", {"auto_chat": False})[0], 200)
-        finally:
-            release.set()
-        r.idle(25)
-        time.sleep(0.5)
-        self.assertEqual(r.texts("lena"), ["Geschuetzte Antwort."])
-        self.assertEqual(len(r.lena.chats()), 1)
 
     def test_idle_room_calls_no_model(self):
         r = self.room
@@ -505,319 +476,13 @@ class RoomContract(unittest.TestCase):
         time.sleep(1.0)
         self.assertEqual(len(r.lena.chats()), 1)
 
-    def test_pass_toggle_off_retries_own_turn_and_keeps_controls_hidden(self):
-        r = Room(connect_events=False, MAG_ROOM_AUTO_CHAT_INTERVAL_S="1200")
-        self.addCleanup(r.close)
-        attempts = [0]
-
-        def reply(body):
-            attempts[0] += 1
-            return "PASS" if attempts[0] == 1 else "Ein eigenständiger Gedanke."
-
-        r.lena.reply = reply
-        code, settings = r.api("PUT", "/api/settings", {"pass_enabled": False})
-        self.assertEqual(code, 200)
-        self.assertFalse(settings["pass_enabled"])
-        self.assertFalse(r.state()["settings"]["pass_enabled"])
-        self.assertEqual(r.api("PUT", "/api/settings", {"auto_chat": True, "web": False})[0], 200)
-        r.wait(lambda: any(m["from"] == "lena" and m["state"] == "done" for m in r.messages()),
-               "a real contribution after the refused PASS", 30)
-        r.idle()
-        self.assertEqual(r.texts("lena"), ["Ein eigenständiger Gedanke."])
-        self.assertEqual(len(r.lena.chats()), 2, "PASS off must ask for a real contribution once")
-        self.assertTrue(any("eigene Beendigungsentscheidungen" in str(msg.get("content", ""))
-                            for msg in r.lena.chats()[-1]["messages"]))
-        self.assertNotIn("PASS", " ".join(r.texts()))
-        # The setting is durable and can change independently of auto-chat.
-        self.assertFalse(json.loads((pathlib.Path(r.env["MAG_ROOM_STATE"]) /
-                                    "settings.json").read_text())["pass_enabled"])
-        self.assertEqual(r.api("PUT", "/api/settings", {"auto_chat": False})[0], 200)
-        self.assertTrue(r.api("PUT", "/api/settings", {"pass_enabled": True})[1]["pass_enabled"])
-
-    def test_pass_toggle_off_rejects_end_marker_in_unattended_no_browser_chat(self):
-        r = Room(connect_events=False, MAG_ROOM_AUTO_CHAT_INTERVAL_S="1200")
-        self.addCleanup(r.close)
-        self.assertIsNone(r.stream)
-        attempts = [0]
-
-        def reply(body):
-            attempts[0] += 1
-            return "[[MAG:ENDE]]" if attempts[0] == 1 else "Neuer Gedanke."
-
-        r.lena.reply = reply
-        self.assertEqual(r.api("PUT", "/api/settings", {
-            "auto_chat": True, "pass_enabled": False, "web": False})[0], 200)
-        r.wait(lambda: any(m["from"] == "lena" and m["state"] == "done" for m in r.messages()),
-               "the bot goes on after an invalid end marker", 35)
-        r.idle()
-        self.assertEqual(attempts[0], 2)
-        self.assertEqual([(m["from"], m["reason"], m["text"]) for m in r.messages()],
-                         [("lena", "autonomous", "Neuer Gedanke.")])
-        self.assertNotIn("[[MAG:", " ".join(r.texts()))
-        self.assertEqual(r.api("PUT", "/api/settings", {"auto_chat": False})[0], 200)
-
-    def test_a_turn_of_its_own_gets_the_rules_of_the_room_each_time(self):
-        """No browser or SSE connection is needed, and switching it off and
-        on again starts a fresh turn with the same rules."""
-        r = Room(connect_events=False, MAG_ROOM_AUTO_CHAT_INTERVAL_S="1200")
-        self.addCleanup(r.close)
-        self.assertIsNone(r.stream)
-        replies = [0]
-
-        def reply(body):
-            last = str(body["messages"][-1].get("content", ""))
-            self.assertIn("Interner Impuls, nicht von Chris", last)
-            self.assertIn("eigene Beendigungsentscheidung", last)
-            self.assertIn("Chris kann deine Nachrichten im Raum-Chat lesen", last)
-            self.assertIn("Projekte", last, "a turn of its own must not revive completed projects")
-            self.assertNotIn("Bot", last)
-            replies[0] += 1
-            return "Ein neuer Gedanke, Runde %d." % replies[0]
-
-        r.lena.reply = reply
-        settings = {"auto_chat": True, "pass_enabled": False, "auto_chat_visible": True, "web": False}
-        self.assertEqual(r.api("PUT", "/api/settings", settings)[0], 200)
-        r.wait(lambda: len([m for m in r.messages() if m["state"] == "done"]) >= 1, "first turn of its own", 35)
-        r.idle()
-        time.sleep(1.0)
-        self.assertEqual(len(r.lena.chats()), 1, "the bot rests between two turns of its own")
-        self.assertEqual(r.api("PUT", "/api/settings", {"auto_chat": False})[0], 200)
-        self.assertEqual(r.api("PUT", "/api/settings", {"auto_chat": True})[0], 200)
-        r.wait(lambda: len([m for m in r.messages() if m["state"] == "done"]) >= 2, "a fresh turn after switching it on again", 35)
-        r.idle()
-        self.assertEqual([(m["from"], m["reason"], m["text"]) for m in r.messages()],
-                         [("lena", "autonomous", "Ein neuer Gedanke, Runde 1."), ("lena", "autonomous", "Ein neuer Gedanke, Runde 2.")])
-        self.assertEqual(r.api("PUT", "/api/settings", {"auto_chat": False})[0], 200)
-
-    def test_pass_toggle_off_fails_safely_after_repeated_passes(self):
-        r = Room(connect_events=False, MAG_ROOM_AUTO_CHAT_INTERVAL_S="1200")
-        self.addCleanup(r.close)
-        r.lena.reply = lambda body: "PASS"
-        self.assertEqual(r.api("PUT", "/api/settings", {
-            "auto_chat": True, "pass_enabled": False, "web": False})[0], 200)
-        r.wait(lambda: len(r.lena.chats()) >= 8, "eight unusable decisions", 40)
-        r.idle()
-        time.sleep(1.0)
-        self.assertEqual(len(r.lena.chats()), 8,
-                         "tolerate eight completed unusable decisions before yielding")
-        self.assertFalse(any(m["state"] == "error" for m in r.messages()))
-        self.assertEqual(r.texts("lena"), [], "no fabricated assistant speech")
-        self.assertNotIn("PASS", " ".join(r.texts()))
-        self.assertEqual(r.api("PUT", "/api/settings", {"auto_chat": False})[0], 200)
-
-    def test_autonomous_tolerates_multiple_unusable_decisions_and_short_reply(self):
-        r = Room(connect_events=False, MAG_ROOM_AUTO_CHAT_INTERVAL_S="1200")
-        self.addCleanup(r.close)
-        attempts = [0]
-
-        def respond(body):
-            attempts[0] += 1
-            return "PASS" if attempts[0] <= 4 else "Ja."
-        r.lena.reply = respond
-        self.assertEqual(r.api("PUT", "/api/settings", {
-            "auto_chat": True, "pass_enabled": False, "web": False})[0], 200)
-        r.wait(lambda: any(m["from"] == "lena" and m["state"] == "done" for m in r.messages()),
-               "a short reply after four invalid decisions", 40)
-        r.idle()
-        self.assertEqual(attempts[0], 5)
-        self.assertEqual(r.texts("lena"), ["Ja."])
-        self.assertTrue(r.state()["settings"]["auto_chat"])
-        self.assertEqual(r.api("PUT", "/api/settings", {"auto_chat": False})[0], 200)
-
-    def test_autonomous_tool_call_outside_the_vm_is_refused_before_anything_shows(self):
-        """Prefatory text and a native tool call that acts outside the bot's
-        own VM are rejected before a chat bubble or a step is persisted."""
-        r = Room(connect_events=False, MAG_ROOM_AUTO_CHAT_INTERVAL_S="1200")
-        self.addCleanup(r.close)
-        attempts = [0]
-
-        def lena(body):
-            attempts[0] += 1
-            if attempts[0] == 1:
-                return {"content": "Ich starte jetzt ein Werkzeug.",
-                        "tool_calls": [{"name": "browser_open",
-                                        "arguments": {"url": "https://example.com"}}]}
-            return "Ein eigener Gedanke ohne Werkzeuge."
-
-        r.lena.reply = lena
-        self.assertEqual(r.api("PUT", "/api/settings", {
-            "auto_chat": True, "pass_enabled": False, "web": False})[0], 200)
-        r.wait(lambda: any(m["from"] == "lena" and m["state"] == "done" for m in r.messages()),
-               "the bot goes on after the denied tool", 35)
-        r.idle()
-        self.assertEqual(attempts[0], 2, "forbidden native call triggers one correction")
-        self.assertEqual(r.texts("lena"), ["Ein eigener Gedanke ohne Werkzeuge."])
-        self.assertFalse(any(p.get("k") == "step"
-                             for m in r.messages()
-                             for p in m.get("parts", [])),
-                         "no unauthorized external action can reach room history")
-        self.assertTrue(any("Dieser Werkzeugaufruf ist in einem eigenen Zug ohne Auftrag" in
-                            str(msg.get("content", "")) for req in r.lena.chats()
-                            for msg in req["messages"]),
-                        "one corrected request must have a grounded no-tool instruction; last requests=" +
-                        repr([[m.get("content") for m in req.get("messages", [])[-4:]]
-                              for req in r.lena.chats()[-3:]]))
-        self.assertEqual(r.api("PUT", "/api/settings", {"auto_chat": False})[0], 200)
-
-    def test_autonomous_chat_restarts_after_cooldown_without_browser(self):
-        r = Room(connect_events=False, MAG_ROOM_AUTO_CHAT_INTERVAL_S="5")
-        self.addCleanup(r.close)
-        self.assertTrue(r.state()["settings"]["pass_enabled"])
-        r.lena.reply = lambda body: "PASS"
-        self.assertEqual(r.api("PUT", "/api/settings", {
-            "auto_chat": True, "pass_enabled": True, "web": False})[0], 200)
-        r.wait(lambda: len(r.lena.chats()) >= 1, "first quiet turn of its own", 20)
-        r.idle()
-        time.sleep(1.5)
-        self.assertEqual(len(r.lena.chats()), 1, "PASS on must not retry, and the bot rests")
-        r.wait(lambda: len(r.lena.chats()) >= 2, "second quiet turn after the rest", 20)
-        self.assertEqual(r.messages(), [], "PASS must stay invisible")
-        self.assertEqual(r.api("PUT", "/api/settings", {"auto_chat": False})[0], 200)
-
-    def test_autonomous_chat_can_start_without_human_or_browser(self):
-        # No SSE socket and no frontend: only the room and its worker.
-        r = Room(connect_events=False, MAG_ROOM_AUTO_CHAT_INTERVAL_S="1200")
-        self.addCleanup(r.close)
-        self.assertIsNone(r.stream)
-        self.assertEqual(r.messages(), [])
-        r.lena.reply = lambda body: "Ein interessanter Gedanke: Ich kann auch ohne Auftrag etwas herausfinden."
-        self.assertEqual(r.api("PUT", "/api/settings", {"web": False, "auto_chat": True})[0], 200)
-        r.wait(lambda: any(m.get("from") == "lena" and m["state"] == "done" for m in r.messages()),
-               "a turn of its own without a browser", 25)
-        r.idle()
-        self.assertEqual([m for m in r.messages() if m.get("from") == "chris"], [])
-        prompts = json.dumps(r.lena.chats(), ensure_ascii=False)
-        self.assertIn("Warte nicht auf einen Auftrag", prompts)
-        self.assertIn("Jetzt ist Zeit für eigene Interessen", prompts)
-        self.assertNotIn("Dein eigenes Ziel wartet", prompts)
-        self.assertNotIn("In diesem Zug gilt die Bitte von Chris", prompts)
-        self.assertIn("Sprich klar, einfach und auf Augenhöhe", prompts)
-        self.assertIn("Was ist bekannt, warum gilt es, was folgt daraus?", prompts)
-        self.assertIn("Du bist Gemma. Du bist nicht Chris.", prompts)
-        for gone in ("anderen Bot", "andere Bot", "Gesprächspartner", "Bot-Gespräch", "@Gemma"):
-            self.assertNotIn(gone, prompts)
-        self.assertEqual(len(r.lena.chats()), 1)
-        self.assertEqual(r.api("PUT", "/api/settings", {"auto_chat": False})[0], 200)
-
-    def test_turns_of_its_own_go_on_until_the_owner_stops_them(self):
-        """With PASS off there is no hidden fuse: after each rest the bot
-        starts the next turn of its own, and it knows the room is readable
-        even without a browser."""
-        r = Room(connect_events=False, MAG_ROOM_AUTO_CHAT_INTERVAL_S="5")
-        self.addCleanup(r.close)
-        self.assertIsNone(r.stream)
-        turns = [0]
-
-        def converse(body):
-            turns[0] += 1
-            return "Ein weiterer Gedanke %d." % turns[0]
-
-        r.lena.reply = converse
-        self.assertEqual(r.api("PUT", "/api/settings", {
-            "web": False, "auto_chat": True, "pass_enabled": False})[0], 200)
-        started = time.time()
-        r.wait(lambda: len([m for m in r.messages() if m["from"] == "lena" and m["state"] == "done"]) >= 3,
-               "three turns of its own, each after its rest", 40)
-        self.assertGreaterEqual(time.time() - started, 9.0, "the bot rests between two turns of its own")
-        self.assertEqual(r.api("PUT", "/api/settings", {"auto_chat": False})[0], 200)
-        r.idle(25)
-        count = len(r.lena.chats())
-        time.sleep(6.0)
-        self.assertEqual(len(r.lena.chats()), count, "switched off: nothing starts any more")
-        self.assertEqual([m for m in r.messages() if m["from"] == "chris"], [])
-        self.assertTrue(all(m["reason"] == "autonomous" for m in r.messages()))
-        self.assertTrue(any("Chris kann deine Nachrichten im Raum-Chat lesen" in str(m.get("content", ""))
-                            for req in r.lena.chats() for m in req["messages"]))
-
-    def test_live_switches_reach_the_next_turn_of_its_own(self):
-        """Flip observer and PASS while a turn of the bot's own is IN FLIGHT.
-        The warm wire stays; each new request carries the policy of its moment.
-        """
-        r = Room(connect_events=False, MAG_ROOM_AUTO_CHAT_INTERVAL_S="5")
-        self.addCleanup(r.close)
-        started = [threading.Event() for _ in range(3)]
-        gates = [threading.Event() for _ in range(2)]
-        seen = []
-
-        def reply(body):
-            notes = [text_of(m.get("content", "")) for m in body["messages"]
-                     if m.get("role") == "user"]
-            seen.append(notes[-1] if notes else "")
-            n = len(seen)
-            if n <= 3:
-                started[n - 1].set()
-            if n <= 2 and not gates[n - 1].wait(25):
-                raise AssertionError("turn %d release timeout" % n)
-            return "Neuer Gedanke, Antwort %d." % n
-
-        r.lena.reply = reply
-        observed = "Chris kann deine Nachrichten im Raum-Chat lesen"
-        unobserved = "für diesen Zug deaktiviert"
-        may_pass = "antworte exakt PASS; die Antwort bleibt unsichtbar"
-        no_pass = "PASS und eine eigene Beendigungsentscheidung sind deaktiviert"
-        self.assertEqual(r.api("PUT", "/api/settings", {
-            "web": False, "auto_chat": True,
-            "pass_enabled": True, "auto_chat_visible": False})[0], 200)
-        try:
-            self.assertTrue(started[0].wait(25), "the first turn of its own must start")
-            self.assertIn(unobserved, seen[0])
-            self.assertIn(may_pass, seen[0])
-            # While the bot writes: enable readership, disable voluntary PASS.
-            self.assertEqual(r.api("PUT", "/api/settings", {
-                "auto_chat_visible": True, "pass_enabled": False})[0], 200)
-            gates[0].set()
-            self.assertTrue(started[1].wait(25), "the next turn must follow")
-            self.assertIn(observed, seen[1])
-            self.assertIn(no_pass, seen[1])
-            self.assertNotIn(may_pass, seen[1])
-            # Now revoke both while that turn is IN FLIGHT.
-            self.assertEqual(r.api("PUT", "/api/settings", {
-                "auto_chat_visible": False, "pass_enabled": True})[0], 200)
-            gates[1].set()
-            self.assertTrue(started[2].wait(35), "the third turn must read the new policy")
-            latest = seen[2]
-            self.assertIn(unobserved, latest)
-            self.assertIn(may_pass, latest)
-            self.assertNotIn(no_pass, latest)
-            self.assertFalse(observed in latest,
-                             "an old observer notice may remain in history, NOT in the latest directive")
-        finally:
-            for gate in gates:
-                gate.set()
-            r.api("PUT", "/api/settings", {"auto_chat": False})
-
-    def test_autonomous_observer_cue_can_be_disabled_independently(self):
-        r = Room(MAG_ROOM_AUTO_CHAT_INTERVAL_S="1200")
-        self.addCleanup(r.close)
-        r.lena.reply = lambda body: "Eine eigene Überlegung."
-        self.assertEqual(r.api("PUT", "/api/settings", {
-            "web": False, "auto_chat": True, "auto_chat_visible": False})[0], 200)
-        self.assertFalse(r.state()["settings"]["auto_chat_visible"])
-        r.wait(lambda: bool(r.texts("lena")), "a turn of its own without observer cue", 35)
-        prompt = json.dumps(r.lena.chats(), ensure_ascii=False)
-        self.assertNotIn("Chris kann deine Nachrichten im Raum-Chat lesen", prompt)
-        self.assertIn("Nimm keine anwesenden oder späteren Leser an", prompt)
-        self.assertEqual(r.api("PUT", "/api/settings", {"auto_chat": False})[0], 200)
-
-    def test_autonomous_chat_respects_paused_bot(self):
-        r = Room(MAG_ROOM_AUTO_CHAT_INTERVAL_S="5")
-        self.addCleanup(r.close)
-        self.assertEqual(r.api("PUT", "/api/bot/lena", {"enabled": False})[0], 200)
-        r.lena.reply = lambda body: "Ich arbeite wieder für mich."
-        self.assertEqual(r.api("PUT", "/api/settings", {"auto_chat": True})[0], 200)
-        time.sleep(3.0)
-        self.assertEqual(r.lena.chats(), [], "a paused bot takes no turn of its own")
-        self.assertEqual(r.api("PUT", "/api/bot/lena", {"enabled": True})[0], 200)
-        r.wait(lambda: bool(r.texts("lena")), "the resumed bot speaks on its own", 25)
-        self.assertEqual(r.api("PUT", "/api/settings", {"auto_chat": False})[0], 200)
-
     def test_a_due_routine_waits_for_the_running_human_task(self):
         r = Room(connect_events=False, MAG_ROOM_ROUTINE_TICK_S="1")
         self.addCleanup(r.close)
         started, release = threading.Event(), threading.Event()
 
         def reply(body):
-            if "Aktuell fällige Routine" in text_of(body["messages"][-1].get("content", "")):
+            if "Job »Erklärung«" in text_of(body["messages"][-1].get("content", "")):
                 return "Routine erledigt."
             started.set()
             release.wait(25)
@@ -926,7 +591,7 @@ class RoomContract(unittest.TestCase):
         self.assertEqual([m["from"] for m in r.messages()], ["chris"])
         self.assertEqual(len(r.lena.chats()), 0)
         notices = [e.get("text", "") for e in r.events if e.get("t") == "notice"]
-        self.assertIn("Gemma ist pausiert und antwortet nicht.", notices)
+        self.assertIn("Gemma ist ausgeschaltet und antwortet nicht.", notices)
         # The pause outlives a restart of the room (a deploy).
         r.stop()
         r.start()
@@ -983,46 +648,12 @@ class RoomContract(unittest.TestCase):
         after = json.loads(wire.read_text())
         self.assertNotIn("at_work", after)
         self.assertFalse(after.get("fresh", False))
-        self.assertIn("discarded interrupted turn while paused", (r.tmp / "magroom.log").read_text())
         self.assertEqual(r.api("PUT", "/api/bot/lena", {"enabled": True})[0], 200)
         r.idle()
         self.assertEqual(len(r.lena.chats()), 0, "unpausing alone may not replay old work")
         r.say("neue Frage")
         r.idle()
         self.assertEqual(len(r.lena.chats()), 1, "only a new request should resume the bot")
-
-    def test_speaker_labels_are_plain_and_copied_tags_are_cleaned(self):
-        r = self.room
-        r.lena.reply = lambda body: "Hallo [Chris], [Gemma · Di 10.11. 01:51] meinte das auch. Siehe [Doku](https://example.org)."
-        said = r.say("@Gemma hallo")
-        r.idle()
-        # A message has no addressee: "@Gemma" is plain text of the one conversation.
-        self.assertNotIn("mentions", said)
-        # A bracketed speaker tag the model copies never reaches the chat; links stay links.
-        self.assertEqual(r.texts("lena"), ["Hallo Chris, Gemma meinte das auch. Siehe [Doku](https://example.org)."])
-        sent = r.lena.chats()[0]["messages"]
-        self.assertRegex(sent[-1]["content"], r"^\(\w\w \d\d\.\d\d\. \d\d:\d\d\)\n\[Sprecher Chris\] @Gemma hallo$")
-        self.assertNotIn("[Chris", json.dumps(sent, ensure_ascii=False))
-
-    def test_a_message_of_chris_preempts_a_turn_of_its_own(self):
-        r = Room(MAG_ROOM_AUTO_CHAT_INTERVAL_S="1200")
-        self.addCleanup(r.close)
-        r.lena.delay = 0.05
-        r.lena.reply = lambda body: "Lange Antwort " * 40
-        self.assertEqual(r.api("PUT", "/api/settings", {
-            "web": False, "auto_chat": True, "pass_enabled": False})[0], 200)
-        # Bot text is withheld until validated. Wait for the actual model
-        # request of the turn, not a visible chat bubble.
-        r.wait(lambda: len(r.lena.chats()) >= 1, "a running turn of its own", 25)
-        r.lena.reply = None
-        r.lena.delay = 0
-        second = r.say("kurze Zwischenfrage")
-        r.idle()
-        after = [m for m in r.messages() if m["id"] > second["id"] and m["state"] == "done"]
-        self.assertEqual([(m["from"], m["reason"]) for m in after], [("lena", "human")])
-        self.assertEqual([m for m in r.messages() if m.get("reason") == "autonomous" and
-                          m["state"] == "done"], [], "the turn of its own was cut off")
-        self.assertEqual(r.api("PUT", "/api/settings", {"auto_chat": False})[0], 200)
 
     def test_stop_cancels_a_running_answer(self):
         r = self.room
@@ -1061,345 +692,6 @@ class RoomContract(unittest.TestCase):
         self.assertEqual("".join(e["text"] for e in deltas if e["part"] == 0), "Ich merke mir das.")
         self.assertEqual([e["seq"] for e in r.events], sorted(e["seq"] for e in r.events))
 
-    def test_private_self_profile_is_partial_persistent_and_request_local(self):
-        r = self.room
-        base = "/api/bot/lena"
-        initial = r.api("GET", base + "/self")[1]["narrator"]
-        self.assertIn("Ich bin ein eigenständiger Assistent", initial)
-        custom = "Ich spreche für mich selbst.\n\nIch prüfe Fortschritt."
-        self.assertEqual(r.api("PUT", base, {"self": {"narrator": custom}})[0], 200)
-        self.assertEqual(r.api("GET", base + "/self"), (200, {"narrator": custom}))
-        self.assertEqual(r.api("PUT", base, {"self": {"narrator": 123}})[0], 400)
-        self.assertTrue(all("self" not in bot for bot in r.state()["bots"]))
-        r.lena.reply = lambda body: "Eine Antwort."
-        r.say("kurze Antwort bitte")
-        r.idle()
-        messages = r.lena.chats()[-1]["messages"]
-        cue = [m for m in messages if isinstance(m.get("content"), str)
-               and "PRIVATE SELBSTORIENTIERUNG" in m["content"]]
-        self.assertEqual(len(cue), 1)
-        self.assertIn("Ich spreche für mich selbst.", cue[0]["content"])
-        self.assertIn("Du bist Gemma.", cue[0]["content"])
-        self.assertIn("Dein eigenes Ziel wartet", cue[0]["content"])
-        self.assertNotIn("Jetzt ist Zeit für eigene Interessen", cue[0]["content"])
-        # The request-only narrator precedes the append-only conversation.
-        # The last actual instruction/tool result must remain the last prompt item.
-        self.assertLess(messages.index(cue[0]), len(messages) - 1)
-        self.assertNotIn(custom, json.dumps([m for m in messages if m is not cue[0]], ensure_ascii=False))
-        self.assertNotIn("PRIVATE SELBSTORIENTIERUNG", json.dumps(messages[-1], ensure_ascii=False))
-        visible = [m for m in r.messages() if m["from"] == "lena"][-1]
-        sidecar = r.api("GET", "/api/self-orientation?message=" + visible["id"])[1]
-        self.assertIn("Ich spreche für mich selbst.", sidecar["narrator"])
-        self.assertNotIn("Ich spreche für mich selbst.", (r.tmp / "state" / "wire" / "lena.json").read_text())
-        self.assertEqual(r.api("PUT", base, {"self": {"narrator": ""}})[0], 200)
-        self.assertEqual(r.api("GET", base + "/self"), (200, {"narrator": ""}))
-        r.stop()
-        r.start()
-        self.assertEqual(r.api("GET", base + "/self"), (200, {"narrator": ""}))
-
-    def test_the_stock_narrator_is_for_one_bot_and_a_custom_one_stays(self):
-        r = self.room
-        default = r.api("GET", "/api/bot/lena/self")[1]["narrator"]
-        self.assertTrue(default.startswith("Ich bin ein eigenständiger Assistent in Chris' Raum.\n\n"), default)
-        self.assertIn("Ich denke kritisch und unabhängig", default)
-        self.assertIn("Abschlusskriterium", default)
-        self.assertIn("einfach, direkt und auf Augenhöhe", default)
-        self.assertIn("einfachen Grundprinzipien", default)
-        self.assertNotIn("Bot", default)
-        # A narrator Chris wrote stays as it is.
-        self.assertEqual(r.api("PUT", "/api/bot/lena", {"self": {"narrator": "Eigener Text"}})[0], 200)
-        r.stop()
-        r.start()
-        self.assertEqual(r.api("GET", "/api/bot/lena/self")[1]["narrator"], "Eigener Text")
-
-    def test_owner_will_is_private_persistent_and_cleared_by_stop(self):
-        r = self.room
-        base = "/api/bot/lena/will"
-        self.assertEqual(r.api("GET", base)[1]["status"], "none")
-        self.assertEqual(r.api("PUT", base, {"text": "Ein Diagramm bauen",
-                         "done_when": "Datei vorhanden"})[0], 200)
-        saved = r.api("GET", base)[1]
-        self.assertEqual((saved["by"], saved["status"], saved["steps"]), ("owner", "open", 0))
-        self.assertNotIn("will", json.dumps(r.state()["bots"]))
-        self.assertEqual((r.tmp / "state" / "will" / "lena.json").stat().st_mode & 0o777, 0o600)
-        self.assertEqual(r.api("PUT", base, {"action": "hold"})[1]["status"], "held")
-        r.stop()
-        r.start()
-        self.assertEqual(r.api("GET", base)[1]["status"], "held")
-        self.assertEqual(r.api("POST", "/api/stop", {"bot": "lena"})[0], 200)
-        self.assertEqual(r.api("GET", base)[1]["status"], "none")
-
-    def test_narrator_and_will_reach_the_prompt_but_never_the_room_or_the_wire(self):
-        """The narrator and the will are request-local: the model reads them,
-        the shared timeline and the stored prompt log never hold them."""
-        r = self.room
-        narrator, goal = "ERZAEHLER-NUR-FUER-DEN-BOT", "ZIEL-NUR-FUER-DEN-BOT"
-        self.assertEqual(r.api("PUT", "/api/bot/lena", {"self": {"narrator": narrator}})[0], 200)
-        self.assertEqual(r.api("PUT", "/api/bot/lena/will", {"text": goal, "done_when": "fertig"})[0], 200)
-        r.lena.reply = lambda body: "Nur ein Satz."
-        r.say("bitte kurz")
-        r.idle()
-        prompt = json.dumps(r.lena.chats(), ensure_ascii=False)
-        self.assertIn(narrator, prompt)
-        self.assertIn(goal, prompt)
-        shared = json.dumps(r.messages(), ensure_ascii=False)
-        for secret in (narrator, goal, "PRIVATE SELBSTORIENTIERUNG"):
-            self.assertNotIn(secret, shared)
-        wire = (r.tmp / "state" / "wire" / "lena.json").read_text()
-        self.assertNotIn(narrator, wire)
-        self.assertNotIn("PRIVATE SELBSTORIENTIERUNG", wire)
-        will = json.loads((r.tmp / "state" / "will" / "lena.json").read_text())
-        self.assertEqual(will["text"], goal)
-
-    def test_a_turn_of_its_own_runs_will_tools_and_vm_steps_in_private(self):
-        """A turn of the bot's own may run will_* and steps in its VM. The
-        narrator, the goal, the progress note and the owner will line reach
-        its prompt, never the text of the shared timeline."""
-        r = Room(connect_events=False, MAG_ROOM_AUTO_CHAT_INTERVAL_S="1200")
-        self.addCleanup(r.close)
-        narrator, goal = "ERZAEHLER-NUR-FUER-DEN-BOT", "ZIEL-NUR-FUER-DEN-BOT"
-        note, content = "FORTSCHRITT-NUR-FUER-DEN-BOT", "DATEI-NUR-FUER-DEN-BOT"
-        self.assertEqual(r.api("PUT", "/api/bot/lena", {"self": {"narrator": narrator}})[0], 200)
-        self.assertEqual(r.api("PUT", "/api/bot/lena/will", {"text": goal, "done_when": "fertig"})[0], 200)
-
-        def call(name, arguments):
-            return {"content": "", "tool_calls": [{"name": name, "arguments": arguments}]}
-
-        planned = iter([
-            call("will_progress", {"progress": note}),
-            call("write_file", {"path": "own.txt", "content": content}),
-            "Nur ein Satz.",
-        ])
-
-        def reply(body):
-            try:
-                return next(planned)
-            except StopIteration:
-                return "PASS"
-
-        r.lena.reply = reply
-        self.assertEqual(r.api("PUT", "/api/settings", {
-            "auto_chat": True, "pass_enabled": True, "web": False})[0], 200)
-        r.wait(lambda: r.api("GET", "/api/bot/lena/will")[1]["steps"] >= 1, "its own VM step", 35)
-        r.idle()
-        self.assertEqual(r.api("PUT", "/api/settings", {"auto_chat": False})[0], 200)
-
-        prompt = json.dumps(r.lena.chats(), ensure_ascii=False)
-        for marker in (narrator, goal, note, content):
-            self.assertIn(marker, prompt)
-        self.assertNotIn("Wille ·", prompt)
-        shared_text = "\n".join(m.get("text", "") for m in r.messages())
-        for secret in (narrator, goal, note, content, "PRIVATE SELBSTORIENTIERUNG", "Wille ·"):
-            self.assertNotIn(secret, shared_text)
-        will = json.loads((r.tmp / "state" / "will" / "lena.json").read_text())
-        self.assertEqual(will["text"], goal)
-        self.assertEqual(will["last_tool"], "write_file")
-        self.assertEqual((r.tmp / "guests" / "agent1" / "own.txt").read_text(), content)
-        spoken = [m for m in r.messages() if m.get("role") == "bot"]
-        self.assertTrue(spoken)
-        sidecar = r.api("GET", "/api/self-orientation?message=" + spoken[-1]["id"])[1]
-        self.assertIn(narrator, sidecar.get("narrator", ""))
-
-    def test_will_line_switch_only_hides_the_display(self):
-        """The settings switch is on by default, survives a restart, and leaves
-        narrator and will untouched. A non-owner cannot change it."""
-        r = self.room
-        self.assertIs(r.state()["settings"]["show_will_line"], True)
-        self.assertEqual(r.api("PUT", "/api/bot/lena", {"self": {"narrator": "LENA-BLEIBT"}})[0], 200)
-        self.assertEqual(r.api("PUT", "/api/bot/lena/will",
-                               {"text": "ZIEL-BLEIBT", "done_when": "fertig"})[0], 200)
-        code, settings = r.api("PUT", "/api/settings", {"show_will_line": False})
-        self.assertEqual(code, 200)
-        self.assertIs(settings["show_will_line"], False)
-        self.assertEqual(r.api("GET", "/api/bot/lena/self")[1]["narrator"], "LENA-BLEIBT")
-        self.assertEqual(r.api("GET", "/api/bot/lena/will")[1]["text"], "ZIEL-BLEIBT")
-        saved = json.loads((r.tmp / "state" / "settings.json").read_text())
-        self.assertIs(saved["show_will_line"], False)
-        r.stop()
-        r.start()
-        self.assertIs(r.state()["settings"]["show_will_line"], False)
-        self.assertEqual(r.api("GET", "/api/bot/lena/self")[1]["narrator"], "LENA-BLEIBT")
-        will = r.api("GET", "/api/bot/lena/will")[1]
-        self.assertEqual((will["text"], will["status"]), ("ZIEL-BLEIBT", "open"))
-        local = Room(MAG_TEST_ALLOW_LOCAL_OWNER="0")
-        self.addCleanup(local.close)
-        self.assertEqual(local.api("PUT", "/api/settings", {"show_will_line": False})[0], 403)
-        self.assertIs(local.state()["settings"]["show_will_line"], True)
-
-    def test_private_self_profile_rejects_local_non_owner(self):
-        r = Room(MAG_TEST_ALLOW_LOCAL_OWNER="0")
-        self.addCleanup(r.close)
-        self.assertEqual(r.state()["you"]["role"], "local")
-        self.assertEqual(r.api("GET", "/api/bot/lena/self")[0], 403)
-        self.assertEqual(r.api("PUT", "/api/bot/lena", {"self": {"narrator": "not allowed"}})[0], 403)
-        self.assertTrue(all("self" not in bot for bot in r.state()["bots"]))
-
-    def test_autonomous_will_uses_one_real_vm_step_and_finishes(self):
-        r = Room(connect_events=False, MAG_ROOM_AUTO_CHAT_INTERVAL_S="1200")
-        self.addCleanup(r.close)
-        calls = iter([
-            {"content": "", "tool_calls": [{"name": "will_set", "arguments": {
-                "text": "Eine lokale Datei prüfen", "done_when": "Der echo-Befehl läuft erfolgreich"}}]},
-            {"content": "", "tool_calls": [{"name": "shell", "arguments": {
-                "command": "echo autonomer-test"}}]},
-            {"content": "", "tool_calls": [{"name": "will_finish", "arguments": {
-                "progress": "Befehl erfolgreich ausgeführt"}}]},
-            "Fertig; die Datei ist nicht behauptet worden.",
-        ])
-        r.lena.reply = lambda body: next(calls, "Fertig.")
-        self.assertEqual(r.api("PUT", "/api/settings", {
-            "auto_chat": True, "pass_enabled": True, "web": False})[0], 200)
-        r.wait(lambda: r.api("GET", "/api/bot/lena/will")[1]["status"] == "done",
-               "eigener Wille abgeschlossen", 35)
-        r.idle()
-        saved = r.api("GET", "/api/bot/lena/will")[1]
-        self.assertEqual((saved["by"], saved["steps"], saved["last_tool"], saved["last_ok"]),
-                         ("self", 1, "shell", True))
-        self.assertNotIn("will", json.dumps(r.state()["bots"]))
-        self.assertEqual(r.api("PUT", "/api/settings", {"auto_chat": False})[0], 200)
-
-    def test_autonomous_pseudo_vm_calls_require_real_native_action(self):
-        r = Room(connect_events=False, MAG_ROOM_AUTO_CHAT_INTERVAL_S="1200")
-        self.addCleanup(r.close)
-        calls = iter([
-            'Ich habe eine Messung erfunden.\nwill_set(text="Test", done_when="Datei")\nshell(command="touch phantom.txt")',
-            {"content": "", "tool_calls": [{"name": "will_set", "arguments": {
-                "text": "Eine echte Datei anlegen", "done_when": "Datei geschrieben"}}]},
-            {"content": "", "tool_calls": [{"name": "write_file", "arguments": {
-                "path": "real.txt", "content": "real"}}]},
-            "Die Datei ist tatsächlich gespeichert.",
-        ])
-        r.lena.reply = lambda body: next(calls, "PASS")
-        self.assertEqual(r.api("PUT", "/api/settings", {
-            "auto_chat": True, "pass_enabled": True, "web": False})[0], 200)
-        r.wait(lambda: r.api("GET", "/api/bot/lena/will")[1]["steps"] == 1,
-               "real VM step after rejected pseudo calls", 35)
-        r.idle()
-        self.assertEqual(r.api("PUT", "/api/settings", {"auto_chat": False})[0], 200)
-        home = r.tmp / "guests" / "agent1"
-        self.assertFalse((home / "phantom.txt").exists())
-        self.assertEqual((home / "real.txt").read_text(), "real")
-        requests = r.lena.chats()
-        self.assertTrue(any(x.get("tool_choice") == "required" and
-                            "Er wurde NICHT ausgeführt" in json.dumps(x["messages"], ensure_ascii=False)
-                            for x in requests))
-        spoken = "\n".join(m.get("text", "") for m in r.messages())
-        self.assertNotIn("phantom.txt", spoken)
-        self.assertNotIn("Messung erfunden", spoken)
-        self.assertNotIn("phantom.txt", (r.tmp / "state" / "wire" / "lena.json").read_text())
-
-    def test_autonomous_repeated_pseudo_calls_do_not_become_observations(self):
-        r = Room(connect_events=False, MAG_ROOM_AUTO_CHAT_INTERVAL_S="1200")
-        self.addCleanup(r.close)
-        r.lena.reply = lambda body: 'Ich habe 100 Prozent gemessen.\nshell(command="touch phantom.txt")'
-        self.assertEqual(r.api("PUT", "/api/settings", {
-            "auto_chat": True, "pass_enabled": True, "web": False})[0], 200)
-        r.wait(lambda: any("kein neues Messergebnis" in m.get("text", "")
-                           for m in r.messages()), "honest fallback", 35)
-        r.idle()
-        self.assertEqual(r.api("PUT", "/api/settings", {"auto_chat": False})[0], 200)
-        self.assertFalse((r.tmp / "guests" / "agent1" / "phantom.txt").exists())
-        self.assertEqual(r.api("GET", "/api/bot/lena/will")[1]["steps"], 0)
-        spoken = "\n".join(m.get("text", "") for m in r.messages())
-        self.assertNotIn("100 Prozent", spoken)
-        self.assertNotIn("shell(command", spoken)
-
-    def test_autonomous_work_can_repair_verify_and_finish_in_same_turn(self):
-        r = Room(connect_events=False, MAG_ROOM_AUTO_CHAT_INTERVAL_S="1200")
-        self.addCleanup(r.close)
-
-        def call(name, args):
-            return {"content": "", "tool_calls": [{"name": name, "arguments": args}]}
-
-        calls = iter([
-            call("will_set", {"text": "Ein lokales Vorhaben", "done_when": "Datei geprueft"}),
-            call("shell", {"command": "exit 7"}),
-            call("write_file", {"path": "repair.txt", "content": "repaired"}),
-            call("read_file", {"path": "repair.txt"}),
-            call("shell", {"command": "test $(cat repair.txt) = repaired"}),
-            call("will_finish", {"progress": "Datei geprueft"}),
-            "Ich habe die Datei geschrieben, gelesen und erfolgreich geprüft.",
-        ])
-        r.lena.reply = lambda body: next(calls, "Ein neuer Gedanke.")
-        self.assertEqual(r.api("PUT", "/api/settings", {
-            "auto_chat": True, "pass_enabled": False, "web": False})[0], 200)
-        r.wait(lambda: r.api("GET", "/api/bot/lena/will")[1]["status"] == "done",
-               "multi-step work finished", 40)
-        r.idle()
-        self.assertEqual(r.api("PUT", "/api/settings", {"auto_chat": False})[0], 200)
-        w = r.api("GET", "/api/bot/lena/will")[1]
-        self.assertEqual((w["status"], w["steps"], w["last_ok"]), ("done", 4, True))
-        self.assertEqual((r.tmp / "guests" / "agent1" / "repair.txt").read_text(), "repaired")
-        steps = [p for m in r.messages() if m["from"] == "lena"
-                 for p in m.get("parts", []) if p.get("k") == "step"]
-        self.assertEqual([p["state"] for p in steps if p["tool"] in ("shell", "write_file", "read_file")],
-                         ["error", "ok", "ok", "ok"])
-
-    def test_autonomous_repeated_failure_ends_the_turn_and_keeps_the_goal_open(self):
-        r = Room(connect_events=False, MAG_ROOM_AUTO_CHAT_INTERVAL_S="1200")
-        self.addCleanup(r.close)
-
-        def call(name, args):
-            return {"content": "", "tool_calls": [{"name": name, "arguments": args}]}
-
-        failing = call("shell", {"command": "exit 7"})
-        calls = iter([
-            call("will_set", {"text": "Lokale Untersuchung", "done_when": "Befehl erfolgreich"}),
-            failing, failing, failing, failing,
-        ])
-        r.lena.reply = lambda body: next(calls, failing)
-        self.assertEqual(r.api("PUT", "/api/settings", {
-            "auto_chat": True, "pass_enabled": False, "web": False})[0], 200)
-        r.wait(lambda: r.api("GET", "/api/bot/lena/will")[1]["steps"] >= 9,
-               "the unchanged failure ends the turn", 40)
-        r.idle()
-        self.assertEqual(r.api("PUT", "/api/settings", {"auto_chat": False})[0], 200)
-        w = r.api("GET", "/api/bot/lena/will")[1]
-        self.assertEqual((w["status"], w["steps"], w["last_ok"]), ("open", 9, False))
-        steps = [p for m in r.messages() if m["from"] == "lena"
-                 for p in m.get("parts", []) if p.get("k") == "step" and p.get("tool") == "shell"]
-        self.assertEqual(len(steps), 9, "initial observation plus eight unchanged outcomes")
-        self.assertFalse(any("MAG-Arbeitsstand" in m.get("text", "") for m in r.messages()))
-        self.assertTrue(r.state()["settings"]["auto_chat"] is False)
-
-    def test_autonomous_work_without_goal_has_no_special_step_cap(self):
-        r = Room(connect_events=False, MAG_ROOM_AUTO_CHAT_INTERVAL_S="1200")
-        self.addCleanup(r.close)
-
-        def call(name, args):
-            return {"content": "", "tool_calls": [{"name": name, "arguments": args}]}
-
-        calls = iter([call("shell", {"command": "touch slice%d.txt" % i}) for i in range(1, 7)] +
-                     [call("write_file", {"path": "no-goal.txt", "content": "real"}),
-                      call("read_file", {"path": "no-goal.txt"})])
-        r.lena.reply = lambda body: next(calls, "Das war meine Arbeit für jetzt.")
-        self.assertEqual(r.api("PUT", "/api/settings", {
-            "auto_chat": True, "pass_enabled": False, "web": False})[0], 200)
-        r.wait(lambda: "Das war meine Arbeit für jetzt." in r.texts("lena"), "work slice finished", 40)
-        r.idle()
-        self.assertEqual(r.api("PUT", "/api/settings", {"auto_chat": False})[0], 200)
-        w = r.api("GET", "/api/bot/lena/will")[1]
-        self.assertEqual((w["status"], w["steps"]), ("none", 0))
-        home = r.tmp / "guests" / "agent1"
-        self.assertTrue(all((home / ("slice%d.txt" % i)).exists() for i in range(1, 7)))
-        self.assertEqual((home / "no-goal.txt").read_text(), "real")
-        steps = [p for m in r.messages() if m["from"] == "lena"
-                 for p in m.get("parts", []) if p.get("k") == "step" and p.get("tool") == "shell"]
-        self.assertEqual([p["state"] for p in steps], ["ok"] * 6)
-        wire_path = r.tmp / "state" / "wire" / "lena.json"
-        driver = json.loads(wire_path.read_text())["state_driver"]
-        self.assertEqual(driver["direction_key"], "exploration")
-        self.assertEqual(driver["revision"], 8)
-        # A read after a verified write of the same path/hash is not a
-        # different file state. A new command name is not evidence either.
-        self.assertFalse(driver["new_observation"])
-        self.assertEqual(driver["last_evidence"]["kind"], "read_verified")
-        self.assertEqual(len(driver["history"]), 8)
-        self.assertEqual(len(driver["facts"]), 7)  # six experiments and one observed file
-        r.stop()
-        r.start()
-        self.assertEqual(json.loads(wire_path.read_text())["state_driver"], driver)
-
     def test_owner_manages_persistent_memories_of_the_bot(self):
         r = self.room
         lena = "/api/bot/lena/memory"
@@ -1432,7 +724,7 @@ class RoomContract(unittest.TestCase):
         self.assertEqual(len(chats), 3)
         note = chats[1]["messages"][-1]
         self.assertEqual(note["role"], "user")
-        self.assertIn("statt es anzukündigen", note["content"])
+        self.assertIn("Kündige es nicht nur an", note["content"])
         lena = [m for m in r.messages() if m["from"] == "lena"][-1]
         self.assertIn("step", [p["k"] for p in lena["parts"]])
         # A plain answer without an announcement is not sent on.
@@ -1441,15 +733,80 @@ class RoomContract(unittest.TestCase):
         r.idle()
         self.assertEqual(len(r.lena.chats()), 4)
 
-    def test_a_login_asked_for_in_words_is_taken_back_for_the_card(self):
+    def test_a_media_order_is_never_waited_for_or_ordered_twice(self):
+        """Live 2026-12-24: after ordering a 3D model the bot slept in the shell
+        for hours to wait for it, ordered it again, and blocked the chat."""
         r = self.room
-        script = iter(["Bitte schick mir deine E-Mail für die Anmeldung bei Amazon.", "Ich warte auf die Karte."])
-        r.lena.reply = lambda body: next(script, "")
-        r.say("melde mich bei Amazon an")
+        r.idol.hold = True
+        photo = r.api("POST", "/api/upload?name=tasse.png", raw=PNG)[1]
+        order = {"content": "", "tool_calls": [{"name": "photo_to_3d", "arguments": {"image": "tasse.png"}}]}
+        wait = {"content": "", "tool_calls": [{"name": "shell", "arguments": {"command": "sleep 300"}}]}
+        script = iter([order, wait, order, "nie erreicht"])
+        r.lena.reply = lambda body: next(script)
+        started = time.time()
+        r.say("mach daraus ein 3D-Modell", attachments=[photo["file"]])
         r.idle()
-        self.assertIn("browser_login", r.lena.chats()[1]["messages"][-1]["content"])
-        said = " ".join(m.get("text", "") for m in r.messages() if m["from"] == "lena")
-        self.assertNotIn("schick mir", said)
+        self.assertLess(time.time() - started, 15)
+        answer = [m for m in r.messages() if m["from"] == "lena"][-1]
+        steps = [p for p in answer["parts"] if p["k"] == "step"]
+        self.assertEqual([(p["tool"], p["state"]) for p in steps], [("photo_to_3d", "ok"), ("shell", "error"), ("photo_to_3d", "error")])
+        self.assertEqual(len([m for m in r.messages() if m.get("model3d")]), 1)
+        self.assertIn("Der Auftrag läuft.", answer["text"])
+        self.assertEqual(answer["state"], "done")
+        # The chat is free while the graphics card works.
+        r.lena.reply = lambda body: "Ja, ich bin da."
+        r.say("bist du da?")
+        r.idle()
+        self.assertEqual(r.texts("lena")[-1], "Ja, ich bin da.")
+
+    def test_the_same_step_over_and_over_ends_the_turn(self):
+        r = self.room
+        r.lena.reply = lambda body: {"content": "", "tool_calls": [{"name": "shell", "arguments": {"command": "echo nichts"}}]}
+        r.say("prüf das")
+        r.idle()
+        self.assertEqual(len(r.lena.chats()), 5)
+        self.assertIn("schon 3-mal genau dieses Ergebnis", r.lena.chats()[3]["messages"][-1]["content"])
+        self.assertIn("Ich komme hier nicht weiter", r.texts("lena")[-1])
+
+    def test_an_empty_answer_is_asked_for_once_and_then_an_error(self):
+        r = self.room
+        r.lena.reply = lambda body: ""
+        r.say("hallo")
+        r.idle()
+        self.assertEqual(len(r.lena.chats()), 2)
+        self.assertEqual([m["state"] for m in r.messages() if m["from"] == "lena"], ["error"])
+
+    def test_buying_always_asks_even_without_questions(self):
+        r = self.room
+        self.assertEqual(r.api("PUT", "/api/settings", {"assist": {"auto": True}})[0], 200)
+
+        def ask(action, **args):
+            script = iter([{"content": "", "tool_calls": [{"name": "consent", "arguments": dict(action=action, what="Tee", **args)}]}, "Gut."])
+            r.lena.reply = lambda body: next(script, "Gut.")
+            r.say("bitte")
+
+        def step():
+            return [p for m in r.messages() if m["from"] == "lena" for p in m["parts"] if p["k"] == "step"][-1]
+        ask("send", to="Anna")
+        r.idle()
+        self.assertEqual((step()["state"], step().get("approval")), ("ok", None))
+        ask("buy", amount_eur=12.5)
+        r.wait(lambda: step().get("approval"), "a card for the purchase")
+        self.assertEqual(r.api("POST", "/api/approval/" + step()["approval"]["id"], {"decision": "allow"})[0], 200)
+        r.idle()
+        self.assertEqual(step()["state"], "ok")
+
+    def test_settings_are_two_switches_and_old_ones_are_gone(self):
+        r = self.room
+        self.assertEqual(r.state()["settings"], {"web": True, "assist": {"auto": r.state()["settings"]["assist"]["auto"]}})
+        self.assertEqual(r.api("PUT", "/api/settings", {"auto_chat": True})[0], 400)
+        self.assertEqual(r.api("PUT", "/api/settings", {"web": False})[0], 200)
+        r.stop()
+        old = json.loads((r.tmp / "state" / "settings.json").read_text())
+        (r.tmp / "state" / "settings.json").write_text(json.dumps(dict(old, auto_chat=True, pass_enabled=True, show_will_line=True)))
+        r.start()
+        self.assertEqual(sorted(r.state()["settings"]), ["assist", "web"])
+        self.assertFalse(r.state()["settings"]["web"])
 
     def test_shell_step_shows_real_command_live_output_and_can_be_cancelled(self):
         r = self.room
@@ -1481,51 +838,7 @@ class RoomContract(unittest.TestCase):
         self.assertEqual((last["parts"][0]["state"], last["parts"][0]["exit"]), ("error", 3))
         result = [x["content"] for x in r.lena.chats()[-1]["messages"] if x["role"] == "tool"][-1]
         self.assertTrue(result.startswith("exit=3\nhallo\n"))
-        self.assertIn('"kind":"command_exited"', result)
-        self.assertIn("keine automatische Funktionsprüfung", result)
 
-    def test_filesystem_grounding_requires_actual_readback(self):
-        import hashlib
-        r = Room(FAKE_GUEST_DROP_WRITE="phantom.py")
-        self.addCleanup(r.close)
-        payload = "print('real')\n"
-        def call(name, **args):
-            return {"content": "", "tool_calls": [{"name": name, "arguments": args}]}
-        script = iter([
-            call("write_file", path="real.py", content=payload),
-            call("read_file", path="real.py"),
-            call("write_file", path="phantom.py", content="not saved"),
-            "Die erste Datei wurde geschrieben und gelesen. Die zweite ist ungeprüft."
-        ])
-        r.lena.reply = lambda body: next(script, "Die zweite Datei wurde nicht bestätigt.")
-        r.say("erstelle und prüfe zwei Dateien")
-        r.idle()
-        last = [m for m in r.messages() if m["from"] == "lena"][-1]
-        receipts = [p["fs_evidence"] for p in last["parts"] if "fs_evidence" in p]
-        self.assertEqual([e["kind"] for e in receipts],
-                         ["write_verified", "read_verified", "unverified"])
-        digest = hashlib.sha256(payload.encode()).hexdigest()
-        self.assertEqual([e["sha256"] for e in receipts[:2]], [digest, digest])
-        self.assertTrue(all(e["vm"] == "agent1" for e in receipts))
-        self.assertFalse((r.tmp / "guests" / "agent1" / "phantom.py").exists())
-        self.assertEqual((r.tmp / "guests" / "agent1" / "real.py").read_text(), payload)
-        messages = r.lena.chats()[-1]["messages"]
-        results = [m["content"] for m in messages if m["role"] == "tool"]
-        self.assertIn("Rücklesen/Hash-Abgleich nicht bestätigt", results[-1])
-        self.assertIn("Dieser Zugriff ist NICHT bestätigt", results[-1])
-        self.assertIn("kein automatischer Funktionstest", results[0])
-
-    def test_generic_prompt_does_not_resurrect_earlier_projects(self):
-        r = self.room
-        r.lena.reply = lambda body: "Bereit."
-        r.say("hallo")
-        r.idle()
-        sys = r.lena.chats()[-1]["messages"][0]["content"]
-        self.assertNotIn("three.js", sys, "specific project/domain examples must not steer every reply")
-        self.assertNotIn("bei Amazon:", sys)
-        names = {t["function"]["name"] for t in r.lena.chats()[-1]["tools"]}
-        self.assertIn("photo_to_3d", names)
-        self.assertIn("browser_open", names)
 
     def test_finished_html_becomes_a_live_page_on_the_bots_site(self):
         r = self.room
@@ -1733,67 +1046,6 @@ class RoomContract(unittest.TestCase):
         self.assertEqual(step[-1]["state"], "error")
         self.assertIn("Löschen fehlgeschlagen", step[-1]["output"])
 
-    def test_tool_work_continues_only_with_marker_success_and_progress(self):
-        r = self.room
-        calls = iter([{"content": "Schritt eins.", "tool_calls": [{"name": "remember", "arguments": {"fact": "eins"}}]},
-                      "Teil fertig. [[MAG:WEITER]]",
-                      {"content": "", "tool_calls": [{"name": "remember", "arguments": {"fact": "eins"}}]},
-                      "Immer noch. [[MAG:WEITER]]",
-                      "Unerwartet."])
-        r.lena.reply = lambda body: next(calls)
-        r.say("arbeite")
-        r.idle()
-        lena = [m for m in r.messages() if m["from"] == "lena"]
-        # First turn continues by itself; the second repeated the same call
-        # (no distinct progress), so the bot stays idle afterwards.
-        self.assertEqual([m["reason"] for m in lena], ["human", "continue"])
-        self.assertNotIn("MAG:WEITER", " ".join(m["text"] for m in lena))
-        self.assertEqual(len(r.lena.chats()), 4)
-        # A marker without any tool result never continues.
-        r.lena.reply = lambda body: "Nur Text. [[MAG:WEITER]]"
-        r.say("noch einmal")
-        r.idle()
-        self.assertEqual(len(r.lena.chats()), 5)
-
-    def test_the_bot_keeps_a_notebook_of_skills(self):
-        r = self.room
-        skill = {"action": "save", "name": "Release bauen", "when": "Wenn Chris ein Release möchte", "steps": "1. Tests laufen lassen\n2. Tag setzen",
-                 "verify": "CI ist grün", "approval": "Vor dem Veröffentlichen fragen"}
-        script = iter([{"content": "", "tool_calls": [{"name": "skill", "arguments": {"action": "list"}}]},
-                       {"content": "", "tool_calls": [{"name": "skill", "arguments": skill}]},
-                       # Nothing that looks like a credential becomes a reusable instruction.
-                       {"content": "", "tool_calls": [{"name": "skill", "arguments": dict(skill, name="Geheim", steps="Mit dem Token ghp_abc123 anmelden")}]},
-                       {"content": "", "tool_calls": [{"name": "skill", "arguments": dict(skill, name="Halb", verify="")}]},
-                       "Gespeichert."])
-        r.lena.reply = lambda body: next(script)
-        r.say("merk dir, wie wir ein Release bauen")
-        r.idle()
-        steps = [p for m in r.messages() if m["from"] == "lena" for p in m["parts"] if p["k"] == "step"]
-        self.assertEqual([(s["tool"], s["state"], s["title"]) for s in steps],
-                         [("skill", "ok", "Sieht die Skills durch"), ("skill", "ok", "Speichert den Skill Release bauen"),
-                          ("skill", "error", "Speichert den Skill Geheim"), ("skill", "error", "Speichert den Skill Halb")])
-        self.assertIn("Noch kein Skill gespeichert.", steps[0]["output"])
-        self.assertIn("Er beschreibt Arbeit und erlaubt nichts", steps[1]["output"])
-        self.assertIn("Zugangsdaten gehören nicht in einen Skill.", steps[2]["output"])
-        self.assertIn("verify fehlt", steps[3]["output"])
-        # In a later turn it finds and reads the skill, however it writes the name.
-        script = iter([{"content": "", "tool_calls": [{"name": "skill", "arguments": {"action": "list"}}]},
-                       {"content": "", "tool_calls": [{"name": "skill", "arguments": {"action": "read", "name": "release bauen"}}]},
-                       "So bauen wir ein Release."])
-        r.lena.reply = lambda body: next(script)
-        r.say("wie bauen wir ein Release?")
-        r.idle()
-        steps = [p for p in r.messages()[-1]["parts"] if p["k"] == "step"]
-        self.assertIn("- Release bauen: Wenn Chris ein Release möchte", steps[0]["output"])
-        self.assertIn("Schritte: 1. Tests laufen lassen\n2. Tag setzen\nPrüfen: CI ist grün\nFreigabe: Vor dem Veröffentlichen fragen", steps[1]["output"])
-        # Chris sees what they wrote down; it survives a restart and he can remove it.
-        r.stop()
-        r.start()
-        listed = r.api("GET", "/api/skills")[1]["skills"]
-        self.assertEqual([(s["name"], s["by"]) for s in listed], [("Release bauen", "lena")])
-        self.assertEqual(r.api("DELETE", "/api/skills/Release%20bauen")[0], 200)
-        self.assertEqual((r.api("GET", "/api/skills")[1]["skills"], r.api("DELETE", "/api/skills/Release%20bauen")[0]), ([], 404))
-
     def test_trash_empties_room_and_bot_context_without_reload(self):
         r = self.room
         code, att = r.api("POST", "/api/upload?name=notiz.txt", raw=b"geheim")
@@ -1819,11 +1071,7 @@ class RoomContract(unittest.TestCase):
         r.say("was war das Geheimnis?")
         r.idle()
         sent = r.lena.chats()[before]["messages"]
-        self.assertEqual([m["role"] for m in sent
-                          if "PRIVATE SELBSTORIENTIERUNG" not in text_of(m.get("content"))],
-                         ["system", "user"])
-        self.assertEqual(sum("PRIVATE SELBSTORIENTIERUNG" in text_of(m.get("content"))
-                             for m in sent), 1, "one request-local self orientation, not persisted wire")
+        self.assertEqual([m["role"] for m in sent], ["system", "user"])
         self.assertNotIn("Banane", json.dumps(sent, ensure_ascii=False))
         # Nothing of the old conversation survives a restart either.
         wires = pathlib.Path(r.env["MAG_ROOM_STATE"]) / "wire"
@@ -1961,25 +1209,25 @@ class RoomContract(unittest.TestCase):
 
         def reply(body):
             last = text_of(body["messages"][-1]["content"])
-            if "als JSON in deinen Text geschrieben" in last:
-                return "PASS"
+            if "als Text geschrieben" in last:
+                return "Womit denn?"
             if "unbekannt" in last:
                 return '{\n  "action": "not_a_tool",\n  "prompt": "bleibt"\n}'
             if "im Satz" in last:
                 return 'Die Zahl ist {"ok": true} und das bleibt so.'
             if "male" in last:
                 return exact
-            return "PASS"
+            return "Ok."
         r.lena.reply = reply
 
         r.say("male einen Fuchs")
         r.idle()
         stored = [m for m in r.messages() if m["from"] == "lena"]
         self.assertTrue(stored, r.messages())
-        self.assertEqual((stored[-1].get("text") or "").strip(), "")
+        self.assertEqual((stored[-1].get("text") or "").strip(), "Womit denn?")
         self.assertNotIn("image_generate", json.dumps(stored[-1], ensure_ascii=False))
         notes = [text_of(m.get("content")) for c in r.lena.chats() for m in c["messages"]]
-        self.assertTrue(any("image_generate" in n and "als JSON in deinen Text geschrieben" in n for n in notes), notes[-1][:500])
+        self.assertTrue(any("image_generate" in n and "als Text geschrieben" in n for n in notes), notes[-1][:500])
         self.assertEqual(r.idol.images, [])  # the written JSON was not executed
 
         r.say("steht das im Satz?")
@@ -1998,7 +1246,7 @@ class RoomContract(unittest.TestCase):
         # and the order itself never wakes the bots or starts a second image.
         def eager(body):
             last = text_of(body["messages"][-1]["content"])
-            if "als JSON in deinen Text geschrieben" in last:
+            if "als Text geschrieben" in last:
                 return {"tool_calls": [{"name": "image_generate", "arguments": {"prompt": "a third picture"}}]}
             return exact
         r.lena.reply = eager
@@ -2017,48 +1265,25 @@ class RoomContract(unittest.TestCase):
         r.say("male noch einen")
         r.idle()
         notes = [text_of(m.get("content")) for c in r.lena.chats() for m in c["messages"]]
-        self.assertTrue(any("als JSON in deinen Text geschrieben" in n for n in notes))
+        self.assertTrue(any("als Text geschrieben" in n for n in notes))
         self.assertEqual(len(r.idol.images), 1)  # the order's picture, not a third job from the written call
 
-    def test_standalone_python_image_call_runs_once_without_visible_text(self):
+    def test_a_tool_call_written_as_code_is_never_run_and_never_shown(self):
         r = self.room
-        # A local model can emit the exact call as ordinary streamed content
-        # instead of delta.tool_calls. Only the tool event should survive.
-        replies = iter(['image_generate(prompt="a fry", shape="square")', "PASS"])
-        r.lena.reply = lambda body: next(replies, "PASS")
+        call = {"content": "", "tool_calls": [{"name": "image_generate", "arguments": {"prompt": "a fry"}}]}
+        script = iter(['image_generate(prompt="a fry", shape="square")', call, "Das Bild kommt gleich."])
+        r.lena.reply = lambda body: next(script, "Ok.")
         r.say("male eine Pommes")
-        r.wait(lambda: len(r.idol.images) == 1, "recovered Python image job")
         r.idle()
-        self.assertEqual(len(r.idol.images), 1)
-        self.assertEqual(r.idol.images[0]["prompt"], "a fry")
-        self.assertEqual(r.idol.images[0]["width"], r.idol.images[0]["height"])
-        stored = [m for m in r.messages() if m["from"] == "lena"]
-        self.assertTrue(stored)
-        self.assertTrue(any(p.get("tool") == "image_generate"
-                            for m in stored for p in m.get("parts", [])))
-        for m in stored:
-            self.assertEqual((m.get("text") or "").strip(), "")
-            self.assertNotIn('image_generate(', "".join(p.get("text", "")
-                             for p in m.get("parts", []) if p.get("k") == "text"))
-
-    def test_python_text_recovery_rejects_prose_multiple_calls_and_unsafe_tools(self):
-        r = self.room
-        for written in [
-            'Beispiel: image_generate(prompt="a fry")',
-            'image_generate(prompt="a fry") + image_generate(prompt="another")',
-            'image_generate(prompt="a fry", prompt="another")',
-            'image_generate(prompt=make_prompt())',
-            'image_generate(prompt="a fry", shape="invalid")',
-            'shell(command="echo unsafe")',
-            'browser_click(n=1)',
-        ]:
+        self.assertEqual([i["prompt"] for i in r.idol.images], ["a fry"])  # the real call, once
+        self.assertNotIn("image_generate(", " ".join(r.texts("lena")))
+        for written in ['Beispiel: image_generate(prompt="a fry")', 'shell(command="echo unsafe")']:
             r.lena.reply = lambda body, written=written: written
+            before = len(r.messages())
             r.say("erkläre diesen Ausdruck")
             r.idle()
-            self.assertEqual(r.idol.images, [], written)
-            self.assertFalse(any(p.get("k") == "step"
-                                 for m in r.messages() if m["from"] == "lena"
-                                 for p in m.get("parts", [])), written)
+            self.assertEqual(len(r.idol.images), 1, written)
+            self.assertFalse(any(p.get("k") == "step" for m in r.messages()[before:] for p in m.get("parts", [])), written)
 
     def test_a_failed_3d_job_is_taken_up_again_where_it_stopped(self):
         r = self.room
@@ -2113,7 +1338,7 @@ class RoomContract(unittest.TestCase):
         photo = [m for m in r.messages() if m["from"] == "chris"][0]             # the message with the photo is no job
         self.assertEqual(r.api("POST", "/api/3d/%s/retry" % photo["id"]), (409, {"error": "Das ist kein 3D-Auftrag."}))
 
-    def test_plugins_are_remote_tools_the_owner_binds_and_approves(self):
+    def test_plugins_are_remote_tools_the_owner_connects_and_approves(self):
         r = self.room
         mcp = FakeMcp(token="s3cr3t-token-1")
         self.addCleanup(mcp.close)
@@ -2146,22 +1371,13 @@ class RoomContract(unittest.TestCase):
         # The owner connects a server: the room reads its tools. The token is kept apart and never handed out.
         code, out = r.api("POST", "/api/plugins", {"name": "Notizen", "url": mcp.url, "auth": "bearer", "secret": "s3cr3t-token-1", "guide": "Für Chris' Notizen."})
         self.assertEqual((code, out["plugin"]["id"], out["plugin"]["status"]), (200, "notizen", "ok"))
-        self.assertEqual([(t["name"], t["read_only"]) for t in out["plugin"]["tools"]], [("lookup", True), ("write_note", False), ("boom", True)])
+        self.assertEqual([t["name"] for t in out["plugin"]["tools"]], ["lookup", "write_note", "boom"])
         listed = r.api("GET", "/api/plugins")[1]["plugins"]
         self.assertEqual([(p["id"], p["name"], p["auth"], p["guide"], len(p["tools"])) for p in listed], [("notizen", "Notizen", "bearer", "Für Chris' Notizen.", 3)])
         self.assertNotIn("s3cr3t", json.dumps(listed) + (state / "mcp" / "servers.json").read_text())
         secret = state / "mcp" / "notizen.secret"
         self.assertEqual((secret.read_text(), secret.stat().st_mode & 0o777), ("s3cr3t-token-1", 0o600))
-        # Nobody has it until the owner gives it to a bot.
-        r.say("hallo")
-        r.idle()
-        self.assertFalse([t for t in r.lena.chats()[-1]["tools"] if t["function"]["name"].startswith("mcp__")])
-        self.assertEqual(r.api("PUT", "/api/bot/lena", {"plugins": {"gibtsnicht": {}}})[0], 400)
-        room = lena()["ctx_budget"]
-        self.assertEqual(r.api("PUT", "/api/bot/lena", {"plugins": {"notizen": {"approval": "ask"}}})[0], 200)
-        self.assertEqual(lena()["plugins"], {"notizen": {"approval": "ask", "off": [], "always": []}})
-        # What the plugin takes at the head of the prompt is not taken from the conversation; the owner is told roughly how much it is.
-        self.assertTrue(100 < lena()["ctx_budget"] - room < 1000 and all(t["tokens"] > 30 for t in listed[0]["tools"]), lena()["ctx_budget"])
+        # Connected is all it takes: the bot has its tools from the next answer on.
         # Reading needs no approval. The bot has the tools under the plugin's name, and is told what the plugin is.
         ask(call("lookup", key="farbe"), "Blau.")
         r.idle()
@@ -2202,10 +1418,10 @@ class RoomContract(unittest.TestCase):
         ask(call("write_note", key="farbe", text="gelb"), "Notiert.")
         self.assertEqual(r.api("POST", "/api/approval/" + pending()["id"], {"decision": "always"})[0], 200)
         r.idle()
-        self.assertEqual((mcp.notes["farbe"], lena()["plugins"]["notizen"]["always"]), ("gelb", ["write_note"]))
+        self.assertEqual(mcp.notes["farbe"], "gelb")
         r.stop()
         r.start()
-        self.assertEqual((lena()["plugins"]["notizen"]["always"], [p["id"] for p in r.api("GET", "/api/plugins")[1]["plugins"]]), (["write_note"], ["notizen"]))
+        self.assertEqual([p["id"] for p in r.api("GET", "/api/plugins")[1]["plugins"]], ["notizen"])
         mcp.stream = True          # this server answers as an event stream from now on
         ask(call("write_note", key="farbe", text="lila"), "Notiert.")
         r.idle()
@@ -2217,12 +1433,6 @@ class RoomContract(unittest.TestCase):
         r.idle()
         self.assertEqual([(s["state"], s["output"]) for s in steps()[-2:]], [("ok", "lila"), ("error", "Fehler: das ging schief")])
         self.assertEqual(mcp.inits, inits + 1)
-        # A tool the owner switched off is not there, and cannot be called.
-        self.assertEqual(r.api("PUT", "/api/bot/lena", {"plugins": {"notizen": {"approval": "ask", "off": ["boom"], "always": ["write_note"]}}})[0], 200)
-        ask(call("boom"), "Gibt es nicht.")
-        r.idle()
-        self.assertNotIn("mcp__notizen__boom", [t["function"]["name"] for t in r.lena.chats()[-1]["tools"]])
-        self.assertIn("nicht eingeschaltet", steps()[-1]["output"])
         # The server got a new tool: the owner reads its tools again.
         mcp.tools.append({"name": "count", "description": "Counts notes.", "annotations": {"readOnlyHint": True}, "inputSchema": {"type": "object", "properties": {}}})
         code, out = r.api("POST", "/api/plugins/notizen/refresh")
@@ -2233,7 +1443,7 @@ class RoomContract(unittest.TestCase):
         self.assertEqual((out["status"], out["error"], len(out["tools"])), ("error", "Anmeldung abgelehnt (HTTP 401). Token oder Rechte prüfen.", 4))
         # Removed: gone from the bot, and its token with it.
         self.assertEqual(r.api("DELETE", "/api/plugins/notizen")[0], 200)
-        self.assertEqual((lena()["plugins"], secret.exists(), r.api("GET", "/api/plugins")[1]["plugins"]), ({}, False, []))
+        self.assertEqual((secret.exists(), r.api("GET", "/api/plugins")[1]["plugins"]), (False, []))
         r.lena.reply = None
         r.say("noch da?")
         r.idle()
@@ -2249,12 +1459,8 @@ class RoomContract(unittest.TestCase):
         self.addCleanup(r.close)
         state = pathlib.Path(r.env["MAG_ROOM_STATE"])
 
-        def bots():
-            return {b["id"]: b for b in r.state()["bots"]}
-        # Connected by the room itself and given to every bot, without the owner's settings.
-        r.wait(lambda: all((b.get("plugins") or {}).get("forma") for b in bots().values()), "forma for every bot")
-        self.assertEqual({k: b["plugins"]["forma"] for k, b in bots().items()},
-                         {"lena": {"approval": "auto", "off": [], "always": []}})
+        # Connected by the room itself, without a word from the owner.
+        r.wait(lambda: r.api("GET", "/api/plugins")[1]["plugins"], "forma")
         [listed] = r.api("GET", "/api/plugins")[1]["plugins"]
         self.assertEqual((listed["id"], listed["url"], listed["auth"], listed["status"]), ("forma", mcp.url, "none", "ok"))
         # The bot is told to build parts with it, and reads its language in full.
@@ -2275,26 +1481,7 @@ class RoomContract(unittest.TestCase):
         self.assertEqual((att["name"], att["kind"], att["mime"], att["by"], att["size"]), ("halter.stl", "model", "model/stl", "lena", len("solid halter.stl")))
         self.assertEqual(r.api("GET", "/api/file/" + att["file"])[1], b"solid halter.stl")
         self.assertIn("liegt jetzt als Datei im Chat", asked["messages"][-1]["content"])
-        # A call written into the prose instead of made (local models do that) still runs, once, and leaves the prose.
-        calls = len(mcp.calls)
-        script = iter(["Ich baue sie.\n\n```python\nmcp__forma__eval(code='units(\"mm\")\\nh = pipe(6, 2.5, 15)', out=['huelse.stl'])\n```",
-                       "Die Hülse liegt im Chat."])
-        r.say("und eine Hülse")
-        r.idle()
-        self.assertEqual((len(mcp.calls), mcp.calls[-1]["args"]), (calls + 1, {"code": 'units("mm")\nh = pipe(6, 2.5, 15)', "out": ["huelse.stl"]}))
-        answer = [m for m in r.messages() if m["from"] == "lena"][-1]
-        self.assertEqual([a["name"] for a in answer["attachments"]], ["huelse.stl"])
-        # The written call is gone from the text, the prose around it stays.
-        said = " ".join(p["text"] for p in answer["parts"] if p["k"] == "text")
-        self.assertNotIn("mcp__forma__eval", said)
-        self.assertIn("Ich baue sie.", said)
-        # What the owner changes stays: taken from the bot, removed altogether.
-        self.assertEqual(r.api("PUT", "/api/bot/lena", {"plugins": {}})[0], 200)
-        r.stop()
-        r.start()
-        time.sleep(1.5)  # the room has connected forma again by now
-        self.assertEqual(r.api("GET", "/api/plugins")[1]["plugins"][0]["status"], "ok")
-        self.assertEqual(({k: bool((b.get("plugins") or {}).get("forma")) for k, b in bots().items()}), {"lena": False})
+        # Removed by the owner it stays removed.
         self.assertEqual(r.api("DELETE", "/api/plugins/forma")[0], 200)
         r.stop()
         r.start()
@@ -2307,8 +1494,8 @@ class RoomContract(unittest.TestCase):
         mcp = FakeMcp()
         self.addCleanup(mcp.close)
         self.assertEqual(r.api("POST", "/api/plugins", {"name": "Notizen", "url": mcp.url})[0], 200)
-        # "auto": the owner lets this bot use everything of the plugin without asking.
-        self.assertEqual(r.api("PUT", "/api/bot/lena", {"plugins": {"notizen": {"approval": "auto"}}})[0], 200)
+        # "Ohne Rückfrage arbeiten" is on: a write runs at once.
+        self.assertEqual(r.api("PUT", "/api/settings", {"assist": {"auto": True}})[0], 200)
         write = {"content": "", "tool_calls": [{"name": "mcp__notizen__write_note", "arguments": {"key": "a", "text": "b"}}]}
 
         def scripted():
@@ -2319,8 +1506,8 @@ class RoomContract(unittest.TestCase):
         r.say("bitte")
         r.idle()
         self.assertEqual((mcp.notes.get("a"), len(mcp.calls)), ("b", 1))
-        # Without "auto" a write waits for the owner.
-        self.assertEqual(r.api("PUT", "/api/bot/lena", {"plugins": {"notizen": {}}})[0], 200)
+        # Without it a write waits for the owner.
+        self.assertEqual(r.api("PUT", "/api/settings", {"assist": {"auto": False}})[0], 200)
         scripted()
         r.say("bitte noch einmal")
         r.idle(30)
@@ -2525,51 +1712,6 @@ class RoomContract(unittest.TestCase):
         self.assertEqual((bot()["vm"], bot()["enabled"]), ("agent2", True))
         self.assertEqual(((ctl / "resets").read_text().split(), (guests / "agent2").is_dir()), (["agent2"], True))
 
-    def test_vm_reset_forgets_old_browser_goal_and_error(self):
-        ctl = pathlib.Path(tempfile.mkdtemp(prefix="magctl-"))
-        self.addCleanup(shutil.rmtree, ctl, True)
-        r = Room(MAG_ROOM_AGENT_CTL=str(HERE / "fake_agent_ctl"), FAKE_CTL=str(ctl))
-        self.addCleanup(r.close)
-        state = pathlib.Path(r.env["MAG_ROOM_STATE"])
-        goal = state / "goals" / "lena.json"
-        r.stop()
-        goal.parent.mkdir(exist_ok=True)
-        old = {"state": "blocked", "id": "old-browser-goal", "owner": "lena",
-               "text": "OLD-BROWSER-TASK", "error": "OLD-BROWSER-500", "progress": "blocked"}
-        goal.write_text(json.dumps(old))
-        r.start()
-        bot = lambda: next(b for b in r.state()["bots"] if b["id"] == "lena")
-        r.wait(lambda: bot().get("goal", {}).get("error") == "OLD-BROWSER-500",
-               "old goal loaded")
-        self.assertEqual(r.api("POST", "/api/vm/lena/reset")[0], 200)
-        r.wait(lambda: "reset" not in bot(), "VM reset completed")
-        self.assertFalse(bot().get("goal", {}).get("state"))
-        self.assertEqual(json.loads(goal.read_text()), {})
-        r.stop()
-        r.start()
-        r.idle()
-        self.assertFalse(bot().get("goal", {}).get("state"))
-
-    def test_upgrade_discards_stale_ended_goal_in_fresh_context(self):
-        r = Room()
-        self.addCleanup(r.close)
-        r.idle()
-        r.stop()
-        state = pathlib.Path(r.env["MAG_ROOM_STATE"])
-        goal = state / "goals" / "lena.json"
-        goal.parent.mkdir(exist_ok=True)
-        goal.write_text(json.dumps({"state": "ended", "id": "old", "text": "OLD",
-                                    "error": "OLD-500"}))
-        wire = state / "wire" / "lena.json"
-        saved = json.loads(wire.read_text())
-        saved["messages"] = saved["messages"][:1]
-        saved.pop("goal_prompt_stamp", None)
-        wire.write_text(json.dumps(saved))
-        r.start()
-        r.wait(lambda: json.loads(goal.read_text()) == {}, "stale goal migrated")
-        self.assertFalse(next(b for b in r.state()["bots"] if b["id"] == "lena")
-                         .get("goal", {}).get("state"))
-
     def test_disk_reserve_rejects_reset_without_erasing_bot_memory(self):
         ctl = pathlib.Path(tempfile.mkdtemp(prefix="mag-reset-reserve-"))
         self.addCleanup(shutil.rmtree, ctl, True)
@@ -2707,35 +1849,20 @@ class RoomContract(unittest.TestCase):
         self.assertEqual(use(("s23_tap", {"x": 1, "y": 2})), [("S23: tippt auf 1, 2", "error", "Fehler: Die S23-Steuerung ist nicht erreichbar. Chris startet sie selbst.")])
 
     def test_the_bot_reads_the_whole_chat_images_files_and_3d_jobs(self):
-        r = Room(MAG_ROOM_VISION="lena")
-        self.addCleanup(r.close)
+        r = self.room
 
-        def lena(body):
-            text = text_of(body["messages"][-1]["content"])
-            if "Beschreibe das Bild" in text:
-                return "Eine rote Tasse auf einem Holztisch."
-            return "Ich sehe die Tasse."
-        r.lena.reply = lena
+        r.lena.reply = lambda body: "Verstanden."
         png = PNG
         photo = r.api("POST", "/api/upload?name=tasse.png", raw=png)[1]
         note = r.api("POST", "/api/upload?name=notiz.txt", raw="Einkauf: Milch und Brot".encode())[1]
-        asked = r.say("Was ist auf dem Bild?", attachments=[photo["file"], note["file"]])
+        r.say("Was ist auf dem Bild?", attachments=[photo["file"], note["file"]])
         r.idle()
-        # Gemma gets the image itself, right where the message names it. It answers first and
-        # writes down afterwards, once, what the picture shows ...
-        seen = [c["messages"][-1]["content"] for c in r.lena.chats() if isinstance(c["messages"][-1]["content"], list)]
-        self.assertEqual(["describe" if "Beschreibe das Bild tasse.png" in text_of(parts) else "answer" for parts in seen], ["answer", "describe"])
-        answered, described = [seen[0]], [seen[1]]
-        self.assertTrue((placed(answered[0], "tasse.png") or "").startswith("data:image/"), answered)
-        self.assertTrue(answered[0][0]["type"] == "text" and answered[0][0]["text"].endswith("[Sprecher Chris] Was ist auf dem Bild?\n"), answered)
-        # ... asked with the picture itself right in front of the question, not by its name alone.
-        self.assertEqual((described[0][-2]["type"], described[0][-2]["image_url"]["url"]), ("image_url", placed(answered[0], "tasse.png")))
-        self.assertIn("Beschreibe das Bild tasse.png, das direkt vor dieser Notiz steht, und nur dieses", described[0][-1]["text"])
-        # The small text file is simply part of the chat.
-        self.assertIn("Einkauf: Milch und Brot", text_of(answered[0]))
-        stored = [m for m in r.messages() if m["id"] == asked["id"]][0]["attachments"][0]
-        self.assertEqual(stored["description"], "Eine rote Tasse auf einem Holztisch.")
-        self.assertEqual(r.texts("lena"), ["Ich sehe die Tasse."])   # the description is not an answer in the chat
+        # The model reads text only: a picture is its name, a small text file is part of the chat.
+        self.assertEqual(len(r.lena.chats()), 1)
+        told = text_of(r.lena.chats()[0]["messages"][-1]["content"])
+        self.assertIn("[Bild tasse.png (image/png, 1 KB)", told)
+        self.assertIn("Einkauf: Milch und Brot", told)
+        self.assertEqual(r.texts("lena"), ["Verstanden."])
         # A 3D job is context as well: the order with its photo and how it ended. It asks the bot nothing.
         before = len(r.lena.chats())
         photo = r.api("POST", "/api/upload?name=figur.png", raw=png)[1]
@@ -2746,9 +1873,9 @@ class RoomContract(unittest.TestCase):
         r.say("was ist seitdem passiert?")
         r.idle()
         told = [text_of(c["messages"][-1]["content"]) for c in r.lena.chats() if "seitdem passiert" in text_of(c["messages"][-1]["content"])][0]
-        self.assertIn("Auftrag an Foto zu 3D, kein Auftrag an dich", told)
+        self.assertIn("(Auftrag an die Grafikkarte, nichts für dich zu tun.)", told)
         self.assertIn("[Bild figur.png (image/png, 1 KB)", told)
-        self.assertIn("[Sprecher Foto zu 3D] 3D-Modell aus dem Foto figur.png (Qualität schnell) ist fertig", told)
+        self.assertIn("[Sprecher Grafikkarte] 3D-Modell aus figur.png ist fertig", told)
         # A picture painted from words is an ordinary image of the chat, with the words it was painted from.
         # It asks the bot nothing, the same as the 3D order above.
         before = len(r.lena.chats())
@@ -2762,83 +1889,14 @@ class RoomContract(unittest.TestCase):
         r.idle()
         chat = [c["messages"] for c in r.lena.chats() if "und jetzt?" in text_of(c["messages"][-1]["content"])][0]
         told = "\n".join(text_of(m["content"]) for m in chat)
-        self.assertIn("Auftrag an Bild erzeugen, kein Auftrag an dich", told)
-        self.assertIn('Bild erzeugen: Bild, gemalt aus den Worten "ein Fuchs im Schnee" (FLUX.2 klein):\n[Bild bild-', told)
+        self.assertIn("(Auftrag an die Grafikkarte, nichts für dich zu tun.) ein Fuchs im Schnee", told)
+        self.assertIn('[Sprecher Grafikkarte] Bild ("ein Fuchs im Schnee") ist fertig und steht im Chat. Dateien: bild-', told)
         self.assertNotIn("3D-Modell aus dem Foto  ", told)
         # A video ordered from words asks the bot nothing either.
         before = len(r.lena.chats())
         r.api("POST", "/api/message", {"text": "der Fuchs läuft weiter", "mode": "video"})
         time.sleep(0.5)
         self.assertEqual(len(r.lena.chats()), before)
-
-    def test_a_picture_is_seen_where_it_is_said_and_never_mixed_up(self):
-        # What went wrong live: a new picture came in a bundle with other
-        # messages, stood at the head of that bundle, far from the question
-        # about it, and was then asked about by its name alone. The bot
-        # described an older picture.
-        r = Room(MAG_ROOM_VISION="lena")
-        self.addCleanup(r.close)
-        asked_about = []
-
-        def lena(body):
-            parts = body["messages"][-1]["content"]
-            if isinstance(parts, list) and "Beschreibe das Bild" in parts[-1].get("text", ""):
-                name = parts[-1]["text"].split("Beschreibe das Bild ")[1].split(",")[0]
-                asked_about.append(name)
-                # Where the conversation shows the picture of that name, and what stands in front of the question.
-                shown = [placed(m["content"], name) for m in body["messages"] if isinstance(m["content"], list)]
-                given = parts[-2]["image_url"]["url"] if parts[-2]["type"] == "image_url" else None
-                return "Bild mit dem Inhalt %08x." % zlib.crc32(given.encode()) if given and given in shown else "FALSCHES BILD"
-            return "Gesehen."
-        r.lena.reply = lena
-
-        def image(message_id, index=0):
-            return [m for m in r.messages() if m["id"] == message_id][0]["attachments"][index]
-        robot = r.api("POST", "/api/upload?name=roboter.png", raw=picture(250, 120, 0))[1]
-        first = r.say("schau mal", attachments=[robot["file"]])
-        r.idle()
-        r.wait(lambda: image(first["id"]).get("description"), "first picture described")
-        # What Chris wrote while the bot was paused is only context; the picture arrives in one bundle with it.
-        self.assertEqual(r.api("PUT", "/api/bot/lena", {"enabled": False})[0], 200)
-        r.say("wann kommt die Lieferung?")
-        r.idle()
-        self.assertEqual(r.api("PUT", "/api/bot/lena", {"enabled": True})[0], 200)
-        gnome = r.api("POST", "/api/upload?name=Screenshot.png", raw=picture(20, 40, 160))[1]
-        second = r.say("Was siehst du da", attachments=[gnome["file"]])
-        r.idle()
-        r.wait(lambda: image(second["id"]).get("description"), "second picture described")
-        bundle = [c["messages"][-1]["content"] for c in r.lena.chats() if isinstance(c["messages"][-1]["content"], list)
-                  and "Was siehst du da" in text_of(c["messages"][-1]["content"])][0]
-        self.assertIn("[Sprecher Chris] wann kommt die Lieferung?", bundle[0]["text"])                    # earlier words first ...
-        self.assertTrue(bundle[0]["text"].endswith("[Sprecher Chris] Was siehst du da\n"))                # ... then the question, the picture,
-        self.assertEqual(bundle[1]["type"], "image_url")                                        # and its own line
-        self.assertTrue(bundle[2]["text"].startswith("[Bild Screenshot.png ("))
-        self.assertNotIn("FALSCH", image(first["id"])["description"] + image(second["id"])["description"])
-        self.assertNotEqual(image(first["id"])["description"], image(second["id"])["description"])
-        # Two pictures in one message: each stands in front of its own line.
-        a = r.api("POST", "/api/upload?name=a.png", raw=picture(200, 0, 0))[1]
-        b = r.api("POST", "/api/upload?name=b.png", raw=picture(0, 200, 0))[1]
-        pair = r.say("und diese zwei?", attachments=[a["file"], b["file"]])
-        r.idle()
-        r.wait(lambda: image(pair["id"], 0).get("description") and image(pair["id"], 1).get("description"), "both pictures described")
-        both = [c["messages"][-1]["content"] for c in r.lena.chats() if isinstance(c["messages"][-1]["content"], list)
-                and "und diese zwei?" in text_of(c["messages"][-1]["content"])][0]
-        self.assertTrue(placed(both, "a.png") and placed(both, "b.png") and placed(both, "a.png") != placed(both, "b.png"))
-        self.assertNotEqual(image(pair["id"], 0)["description"], image(pair["id"], 1)["description"])
-        # The same picture posted again under another name is the same picture: nobody is asked twice.
-        calls = len(asked_about)
-        copy = r.api("POST", "/api/upload?name=nochmal.png", raw=picture(20, 40, 160))[1]
-        third = r.say("und das?", attachments=[copy["file"]])
-        r.idle()
-        r.wait(lambda: image(third["id"]).get("description"), "copy described")
-        self.assertEqual((image(third["id"])["description"], len(asked_about)), (image(second["id"])["description"], calls))
-        # A description that is wrong can be made anew: for every copy of the picture, by looking at it again ...
-        r.lena.reply = lambda body: "Ein Wichtel mit Laterne im Schnee." if "Beschreibe das Bild" in text_of(body["messages"][-1]["content"]) else "PASS"
-        self.assertEqual(r.api("POST", "/api/file/" + gnome["file"] + "/describe")[0], 200)
-        r.wait(lambda: image(second["id"]).get("description") == "Ein Wichtel mit Laterne im Schnee."
-               and image(third["id"]).get("description") == "Ein Wichtel mit Laterne im Schnee.", "described anew")
-        self.assertNotEqual(image(first["id"])["description"], "Ein Wichtel mit Laterne im Schnee.")   # other pictures stay as they were
-        self.assertEqual(r.api("POST", "/api/file/gibt-es-nicht.png/describe")[0], 404)
 
     def test_a_picture_that_ends_in_its_middle_is_not_taken_as_it_is(self):
         r = self.room
@@ -2972,12 +2030,12 @@ class RoomContract(unittest.TestCase):
             if path.exists():
                 path.rename(state / (name + ".bak"))
             path.mkdir()
-        self.assertEqual(r.api("PUT", "/api/settings", {"show_will_line": False})[0], 503)
+        self.assertEqual(r.api("PUT", "/api/settings", {"web": False})[0], 503)
         self.assertEqual(r.api("PUT", "/api/bot/lena", {"name": "Testbot"})[0], 503)
         self.assertEqual(r.state()["settings"], before["settings"])
         self.assertEqual(r.state()["bots"][0]["name"], before["bots"][0]["name"])
 
-    def test_failed_publication_keeps_write_receipt_and_stops_continuation(self):
+    def test_a_failed_publication_is_an_error_of_its_step(self):
         r = self.room
         home = r.tmp / "guests" / "agent1"
         home.mkdir(parents=True, exist_ok=True)
@@ -2985,17 +2043,16 @@ class RoomContract(unittest.TestCase):
         script = iter([{"content": "", "tool_calls": [{"name": "remember", "arguments": {"fact": "demo"}}]},
                        {"content": "", "tool_calls": [{"name": "write_file", "arguments": {
                            "path": "www/demo.html", "content": "<p>Demo</p>"}}]},
-                       "Die Veröffentlichung ist fehlgeschlagen. [[MAG:WEITER]]"])
+                       "Die Veröffentlichung ist fehlgeschlagen."])
         r.lena.reply = lambda body: next(script, "Unerwartete Fortsetzung.")
         r.say("schreibe die Demo")
         r.idle()
         msg = next(m for m in r.messages() if m["from"] == "lena")
         step = next(p for p in msg["parts"] if p.get("tool") == "write_file")
         self.assertEqual(step["state"], "error")
-        self.assertEqual(step["fs_evidence"]["kind"], "write_verified")
         self.assertIn("Nicht veröffentlicht", step["output"])
         self.assertFalse(msg.get("pages"))
-        self.assertFalse(any(m.get("reason") == "continue" for m in r.messages()))
+        self.assertEqual(r.texts("lena")[-1].strip(), "Die Veröffentlichung ist fehlgeschlagen.")
 
     def test_state_survives_a_restart(self):
         r = self.room
@@ -3049,311 +2106,6 @@ class RoomContract(unittest.TestCase):
         self.assertEqual(r.api("POST", "/api/stt/live?sid=%s&seq=7" % sid, raw=b"\0\0")[0], 410)
         self.assertEqual(r.api("POST", "/api/stt/live?sid=x&seq=0", raw=b"\0\0")[0], 400)
 
-    def test_pending_browser_goal_and_correction_survive_room_restart(self):
-        r = Room()
-        self.addCleanup(r.close)
-        r.lena.reply = lambda body: "Ich scrolle nach unten."
-        r.stop()
-        pending_path = pathlib.Path(r.env["MAG_ROOM_STATE"]) / "goals" / "lena.json.pending"
-        pending_path.parent.mkdir(parents=True, exist_ok=True)
-        pending_path.write_text(json.dumps({
-            "kind": "begin", "id": "queued-from-before-restart",
-            "text": "Suche 2 Schrumpfschläuche auf Amazon.de für 18650",
-            "corrections": ["transparent, 2S nebeneinander"]}))
-        r.start()
-        queued = next(b for b in r.state()["bots"] if b["id"] == "lena")
-        self.assertEqual(queued["goal"]["state"], "pending")
-        before = len(r.lena.chats())
-        r.say("Und?")
-        r.idle()
-        calls = r.lena.chats()[before:]
-        self.assertTrue(calls)
-        self.assertTrue(all(c.get("tool_choice") == "required" for c in calls))
-        goal = json.loads((pending_path.parent / "lena.json").read_text())
-        self.assertEqual(goal["state"], "active")
-        self.assertIn("transparent, 2S", goal["text"])
-        self.assertEqual(len(goal["corrections"]), 1)
-        self.assertFalse(pending_path.exists())
-        # The next room restart must not reapply the same correction.
-        r.stop()
-        r.start()
-        goal = json.loads((pending_path.parent / "lena.json").read_text())
-        self.assertEqual(len(goal["corrections"]), 1)
-
-    def test_ended_goal_never_replays_a_queued_begin(self):
-        r = Room()
-        self.addCleanup(r.close)
-        r.stop()
-        goals = pathlib.Path(r.env["MAG_ROOM_STATE"]) / "goals"
-        goals.mkdir(parents=True, exist_ok=True)
-        (goals / "lena.json.pending").write_text(json.dumps({
-            "kind": "begin", "id": "stopped-start", "text": "Suche Amazon.de",
-            "corrections": []}))
-        (goals / "lena.json.end").write_text("end\n")
-        (goals / "lena.json").write_text(json.dumps({
-            "id": "previous-goal", "owner": "lena", "state": "active",
-            "text": "Suche Amazon.de", "corrections": []}))
-        r.start()
-        r.lena.reply = lambda body: "Hallo."
-        r.say("hallo")
-        r.idle()
-        self.assertFalse((goals / "lena.json.pending").exists())
-        self.assertEqual(json.loads((goals / "lena.json").read_text())["state"], "ended")
-        self.assertTrue((goals / "lena.json.end").exists())
-        self.assertNotEqual(next(b for b in r.state()["bots"] if b["id"] == "lena").get("goal", {}).get("state"), "active")
-        self.assertNotIn("required", [x.get("tool_choice") for x in r.lena.chats()])
-
-    def test_browser_goal_cpu_context_compacts_before_general_budget_and_tracks_calls(self):
-        """A long browser trace must not grow to the normal 16k ctx budget
-        before reducing old page dumps. Real output remains in the goal ledger."""
-        browser = FakeBrowser()
-        browser.url = "https://example.org/report"
-        browser.title = "Bericht"
-        browser.text = "Beobachteter Seiteninhalt " + ("Details für die Recherche. " * 240)
-        r = Room(MAG_ROOM_BROWSER_ADDR="127.0.0.1:%d" % browser.port,
-                 MAG_ROOM_CTX_TOKENS="16000",
-                 MAG_ROOM_GOAL_COMPACT_TOKENS="1200",
-                 MAG_ROOM_GOAL_COMPACT_TRIGGER_TOKENS="3200")
-        self.addCleanup(r.close)
-        self.addCleanup(browser.close)
-        requests = []
-
-        def reply(body):
-            requests.append(body)
-            if len(requests) <= 7:
-                return {"tool_calls": [{"name": "browser_look", "arguments": {}}]}
-            return "Die Prüfung ist noch nicht abgeschlossen."
-
-        r.lena.reply = reply
-        r.say("Prüfe auf https://example.org/report die Inhalte dieser Seite")
-        r.idle()
-        self.assertGreaterEqual(len(requests), 8)
-        self.assertTrue(all(body.get("tool_choice") == "required" for body in requests))
-        self.assertEqual(requests[0]["messages"], requests[1]["messages"][:len(requests[0]["messages"])])
-        log = (r.tmp / "magroom.log").read_text()
-        self.assertIn("context compacted for the open goal", log)
-        self.assertIn("elapsed_ms=", log)
-        self.assertIn("gen_ms=", log)
-        goal = json.loads((pathlib.Path(r.env["MAG_ROOM_STATE"]) / "goals" / "lena.json").read_text())
-        self.assertEqual(goal["state"], "active")
-        perf = goal["llm_perf"]
-        self.assertEqual(perf["calls"], len(requests))
-        self.assertGreaterEqual(perf["elapsed_ms"], 0)
-        self.assertEqual(perf["last_prompt_tokens"], 105)
-        self.assertIn("last_cached_tokens", perf)
-        self.assertTrue(goal["evidence_pages"])  # never delete observed provenance
-        self.assertEqual(goal["evidence_pages"][-1]["url"], browser.url)
-
-    def test_a_browser_goal_survives_a_lost_click_and_a_compact(self):
-        """The 15.11 trace: a click written into the thoughts is done once, the
-        goal and the page survive a 21k-token compact, and a plan is not a result.
-        The room counts the prompt itself before every call (the usage a
-        server reports afterwards cuts nothing): the count says 21k here."""
-        browser = FakeBrowser()
-        browser.text = "Gefundene Artikel und ihre Eigenschaften"
-        browser.scroll_texts = ["OLDDUMPzzzz " + ("alt " * 800), "MIDPAGE " + ("mitte " * 200), "LASTPAGEZZ " + ("neu " * 200)]
-        r = Room(MAG_ROOM_BROWSER_ADDR="127.0.0.1:%d" % browser.port, MAG_ROOM_VISION="lena")
-        self.addCleanup(r.close)
-        self.addCleanup(browser.close)
-        r.lena.reply = lambda body: "Hallo Chris."
-        r.say("hallo")
-        r.idle()
-        self.assertNotIn("tool_choice", r.lena.chats()[-1])
-        seen = []
-        fix = {"go": False}
-
-        def reply(body):
-            i = len(seen)
-            if i == 3:
-                end = time.time() + 10
-                while not fix["go"] and time.time() < end:
-                    time.sleep(0.02)
-            seen.append(body)
-            if i == 0:
-                return {"content": "", "tool_calls": [{"name": "browser_open", "arguments": {"url": "https://www.amazon.de/s?k=schrumpfschlauch"}}]}
-            if i == 1:
-                return {"content": "", "reasoning": "<tool_call>\n<function=browser_click>\n<parameter=n>\n28\n</parameter>\n</function>\n</tool_call>"}
-            if i < 5:
-                return {"content": "", "tool_calls": [{"name": "browser_scroll", "arguments": {"dy": 700}}]}
-            if i == 5:
-                return "Ich tippe den Suchbegriff ein."
-            if i == 6:
-                return {"content": "", "tool_calls": [{"name": "browser_type", "arguments": {"text": "schrumpfschlauch 2s", "n": 1}}]}
-            if i == 7:
-                return "Step 1: Scroll down to the results.\nStep 2: Identify the transparent tube."
-            if i == 8:
-                return "Step 1: Scroll down to the results.\nStep 2: Identify the transparent tube."
-            return "Das darf nicht das Ergebnis sein."
-
-        r.lena.reply = reply
-        # With all three pages in it the prompt is over the room's budget (16000).
-        plain = r.lena.tokens
-        r.lena.tokens = lambda text: 21000 if "OLDDUMPzzzz" in text and "LASTPAGEZZ" in text else plain(text)
-        r.say("Nenne fuer mich zwei Schrumpfschlauch transparent auf Amazon.de 18650")
-        r.wait(lambda: len(seen) >= 3, "opened and clicked")
-        r.say("Nicht 2 Stueck sondern 2s")
-        fix["go"] = True
-        r.wait(lambda: len(seen) >= 6, "compacted request")
-        compact = seen[5]
-        blob = json.dumps(compact["messages"], ensure_ascii=False)
-        self.assertEqual(compact.get("tool_choice"), "required")
-        self.assertIs(compact.get("parallel_tool_calls"), False)
-        self.assertAlmostEqual(compact.get("temperature"), 0.3, places=2)
-        self.assertAlmostEqual(compact.get("top_p"), 0.9, places=2)
-        self.assertEqual(compact.get("top_k"), 40)
-        self.assertIn("Schrumpfschlauch", blob)
-        self.assertIn("Nicht 2 Stueck sondern 2s", blob)
-        self.assertIn("amazon.de", blob.lower())
-        self.assertIn("LASTPAGEZZ", blob)
-        self.assertNotIn("OLDDUMPzzzz", blob)
-        self.assertGreater(len(compact["messages"]), 2)
-        self.assertNotIn("image_url", json.dumps(seen[1]))  # dual Xeon CPU: vision off by default
-        self.assertNotIn("image_url", json.dumps(seen[3]))
-        self.assertEqual(seen[0]["messages"], seen[1]["messages"][:len(seen[0]["messages"])])  # KV prefix stable
-        r.idle()
-        self.assertEqual(browser.clicks, [28])
-        self.assertEqual(len(seen), 15)  # seven earlier decisions plus eight unusable decisions; yield, not an unbounded loop
-        said = " ".join(m.get("text", "") for m in r.messages() if m["from"] == "lena")
-        self.assertIn("Abschluss noch nicht verifiziert", said)
-        goal_path = pathlib.Path(r.env["MAG_ROOM_STATE"]) / "goals" / "lena.json"
-        goal = json.loads(goal_path.read_text())
-        self.assertEqual(goal["state"], "active")
-        self.assertIn("Amazon.de", goal["text"])
-        self.assertIn("2s", " ".join(goal["corrections"]))
-        # The goal is not part of the prompt log: a restart of the room keeps it.
-        r.lena.reply = lambda body: "PASS"
-        r.stop()
-        r.start()
-        goal = json.loads(goal_path.read_text())
-        self.assertEqual(goal["state"], "active")
-        self.assertIn("Schrumpfschlauch", goal["text"])
-        # A status question does not replace the goal. An unseen link is refused; a seen one finishes it.
-        fin = {"n": 0}
-        proof = [{"id": "result", "url": "https://www.amazon.de/s?k=schrumpfschlauch", "quote": "Suche Schrumpfschlauch"}]
-
-        def finish(body):
-            fin["n"] += 1
-            fin["last"] = body
-            # Recovery must reconcile the current browser before any goal action.
-            if fin["n"] == 1:
-                return {"tool_calls": [{"name": "browser_look", "arguments": {}}]}
-            if fin["n"] == 2:
-                return {"content": "", "tool_calls": [{"name": "goal_requirements", "arguments": {
-                    "requirements": [{"id": "result", "need": "Zwei verschiedene Artikel belegen"}]}}]}
-            if fin["n"] == 3:
-                return {"content": "", "tool_calls": [{"name": "goal_finish", "arguments": {
-                    "summary": "Zwei Stück.", "proofs": proof,
-                    "items": [{"name": "Schrumpfschlauch", "url": "https://www.amazon.de/dp/B00SEEN"}]}}]}
-            if fin["n"] == 4:
-                return {"content": "", "tool_calls": [{"name": "goal_finish", "arguments": {
-                    "summary": "Zwei transparente Schrumpfschläuche.", "proofs": proof,
-                    "items": [{"name": "Schrumpfschlauch transparent 2s", "url": "https://www.amazon.de/dp/B00SEEN", "price": "4,20 €"},
-                              {"name": "Fake", "url": "https://www.amazon.de/dp/B00FAKE"}]}}]}
-            if fin["n"] == 5:
-                return {"content": "", "tool_calls": [{"name": "goal_finish", "arguments": {
-                    "summary": "Zwei transparente Schrumpfschläuche.", "proofs": proof,
-                    "items": [{"name": "Schrumpfschlauch transparent 2s", "url": "https://www.amazon.de/dp/B00SEEN", "price": "4,20 €"},
-                              {"name": "PVC transparent", "url": "https://www.amazon.de/dp/B00SEEN2", "price": "5,40 €"}]}}]}
-            return "Ich habe zwei transparente Schrumpfschläuche 2s gefunden."
-
-        r.lena.reply = finish
-        r.say("Done?")
-        r.idle()
-        self.assertEqual(fin["n"], 5)  # reconcile, criteria, two rejected finishes, verified finish
-        self.assertEqual(browser.clicks, [28])  # no replay across recovery/restart
-        self.assertEqual(fin["last"].get("tool_choice"), "required")  # no redundant closing LLM call
-        self.assertIn("required", [body.get("tool_choice") for body in r.lena.chats()[-4:-1]])
-        steps = [p for m in r.messages() if m["from"] == "lena" for p in m["parts"] if p["k"] == "step" and p["tool"] == "goal_finish"]
-        self.assertEqual([s["state"] for s in steps], ["error", "error", "ok"])
-        self.assertIn("Mindestens 2", steps[0]["output"])
-        self.assertIn("gesehenen Seite", steps[1]["output"])
-        goal = json.loads((pathlib.Path(r.env["MAG_ROOM_STATE"]) / "goals" / "lena.json").read_text())
-        self.assertEqual(goal["state"], "done")
-        self.assertIn("Amazon.de", goal["text"])
-        final_text = " ".join(m.get("text", "") for m in r.messages() if m["from"] == "lena")
-        self.assertIn("Schrumpfschläuche", final_text)
-        self.assertIn("https://www.amazon.de/dp/B00SEEN", final_text)
-        self.assertIn("https://www.amazon.de/dp/B00SEEN2", final_text)
-        self.assertEqual([x["url"] for x in goal["results"]],
-                         ["https://www.amazon.de/dp/B00SEEN", "https://www.amazon.de/dp/B00SEEN2"])
-        # A plain chat afterwards does not force a tool.
-        r.lena.reply = lambda body: "Gern."
-        r.say("danke")
-        r.idle()
-        self.assertNotIn("tool_choice", r.lena.chats()[-1])
-
-    def test_dom_links_below_viewport_are_visible_and_prove_item_urls(self):
-        browser = FakeBrowser()
-        browser.url = "https://example.org/results"
-        browser.title = "Ergebnisse"
-        browser.text = "Hier sind die Ergebnisse. Einzelheiten stehen im Dokument."
-        browser.elements = [{"n": 1, "kind": "search", "label": "Suche",
-                             "x": 350, "y": 30}]
-        browser.links = [
-            {"name": "Passendes Material, Flachmaß 65 mm", "url": "https://example.org/item/65",
-             "price": "7,89 EUR"},
-            {"name": "Anderes Material, Flachmaß 60 mm", "url": "https://example.org/item/60",
-             "price": "6,99 EUR"}]
-        r = Room(MAG_ROOM_BROWSER_ADDR="127.0.0.1:%d" % browser.port)
-        self.addCleanup(r.close)
-        self.addCleanup(browser.close)
-        captured = []
-
-        def reply(body):
-            captured.append(body)
-            if len(captured) == 1:
-                return {"tool_calls": [{"name": "goal_requirements", "arguments": {
-                    "requirements": [{"id": "item", "need": "Konkretes Material mit Preis und Link belegen"}]}}]}
-            if len(captured) == 2:
-                return {"tool_calls": [{"name": "browser_look", "arguments": {}}]}
-            return {"tool_calls": [{"name": "goal_finish", "arguments": {
-                "summary": "Passendes Material, 65 mm, für 7,89 EUR.",
-                "proofs": [{"id": "item", "url": browser.url, "quote": "Passendes Material, Flachmaß 65 mm"}],
-                "items": [{"name": "Passendes Material, Flachmaß 65 mm",
-                           "url": "https://example.org/item/65", "price": "7,89 EUR"}]}}]}
-
-        r.lena.reply = reply
-        r.say("Suche auf https://example.org/results ein Material mit Preis und Link")
-        r.idle()
-        goal = json.loads((pathlib.Path(r.env["MAG_ROOM_STATE"]) / "goals" / "lena.json").read_text())
-        self.assertEqual(goal["state"], "done")
-        self.assertEqual(goal["results"][0]["url"], "https://example.org/item/65")
-        self.assertIn("https://example.org/item/65", json.dumps(captured[2]["messages"]))
-        self.assertEqual(goal["evidence_pages"][-1]["links"][0]["url"], "https://example.org/item/65")
-        self.assertEqual(len(captured), 3)
-
-    def test_prefix_rewarms_before_first_goal_after_deploy_prompt_change(self):
-        """Room-only deploy with a live llama-server may change tool schemas.
-        Detect that even on a nonempty conversation with unchanged persona."""
-        r = Room()
-        self.addCleanup(r.close)
-        r.lena.reply = lambda body: "Hallo."
-        r.say("hallo")
-        r.idle()
-        r.stop()
-        wire = pathlib.Path(r.env["MAG_ROOM_STATE"]) / "wire" / "lena.json"
-        stored = json.loads(wire.read_text())
-        self.assertGreater(len(stored["messages"]), 1)
-        # Simulate old prefix hash with identical settings signature.
-        stored["prefix"] = "previous-release-tools-changed"
-        wire.write_text(json.dumps(stored))
-        # The real deploy's new prefix filename has no saved slot. The fake
-        # llama does not distinguish filenames when restoring; invalidate its
-        # simulated checkpoint explicitly so restore fails and Save is tested.
-        r.lena.saved.clear()
-        r.lena.slot_actions.clear()
-        start = len(r.lena.requests)
-        r.start()
-        r.wait(lambda: any(a == "save" for a, _ in r.lena.slot_actions), "rebuilt tool prefix")
-        r.idle()
-        warm = r.lena.requests[start:]
-        self.assertTrue(warm and warm[0]["max_tokens"] == 1)
-        actions = [a for a, _ in r.lena.slot_actions]
-        self.assertIn("save", actions)
-        log = (r.tmp / "magroom.log").read_text()
-        self.assertIn("system/tool prefix changed; new checkpoint required", log)
-        self.assertIn("prewarming before queued work (changed prompt/tools)", log)
-
     def test_missing_slot_file_is_not_mislabeled_corrupt_checkpoint(self):
         """A real llama.cpp slot dir exposes absent saves before HTTP 400."""
         r = Room()
@@ -3373,27 +2125,6 @@ class RoomContract(unittest.TestCase):
         r.wait(lambda: any(a == "save" for a, _ in r.lena.slot_actions), "prefix built from absent slot")
         self.assertNotIn("restore", [a for a, _ in r.lena.slot_actions])
         self.assertIn("prefix checkpoint absent:", (r.tmp / "magroom.log").read_text())
-
-    def test_image_caption_preserves_kv_snapshot_and_restores_it(self):
-        """Auxiliary image caption has different prompt/tools and must restore
-        the previous full chat KV, not just its system prefix."""
-        r = Room(MAG_ROOM_VISION="lena")
-        self.addCleanup(r.close)
-        r.lena.slot_actions.clear()
-
-        def reply(body):
-            return ("Rote Tasse: steht auf einem Tisch."
-                    if "Beschreibe das Bild" in text_of(body["messages"][-1].get("content"))
-                    else "Das ist die Aufnahme.")
-        r.lena.reply = reply
-        photo = r.api("POST", "/api/upload?name=aufnahme.png", raw=PNG)[1]
-        r.say("was ist auf dem Bild?", attachments=[photo["file"]])
-        r.idle()
-        auxiliary = [(a, fn) for a, fn in r.lena.slot_actions
-                     if fn == "mag-aux-image-lena.bin"]
-        self.assertEqual([a for a, _ in auxiliary], ["save", "restore"])
-        self.assertEqual(len(r.lena.chats()), 2)
-        self.assertIn("Rote Tasse", json.dumps(r.messages(), ensure_ascii=False))
 
     def test_remember_appends_memory_without_rehashing_cpu_system_prefix(self):
         """Remember must preserve the 11k-token warm prefix. New memories are
@@ -3432,55 +2163,6 @@ class RoomContract(unittest.TestCase):
         self.assertNotIn("save", [a for a, _ in r.lena.slot_actions[slot_calls:]])
         self.assertNotIn("restore", [a for a, _ in r.lena.slot_actions[slot_calls:]])
 
-    def test_length_cut_native_partial_tool_does_not_execute_incomplete_args(self):
-        """Partial native function arguments must NOT be mended into an empty
-        valid call. Retry at higher budget without exposing partial thoughts."""
-        browser = FakeBrowser()
-        browser.url = "https://example.org/initial"
-        browser.text = "Die Statusinformation ist bestätigt."
-        r = Room(MAG_ROOM_BROWSER_ADDR="127.0.0.1:%d" % browser.port)
-        self.addCleanup(r.close)
-        self.addCleanup(browser.close)
-        calls = []
-        first_url = []
-
-        def reply(body):
-            calls.append(body)
-            n = len(calls)
-            if n == 1:
-                return {"tool_calls": [{"name": "goal_requirements", "arguments": {
-                    "requirements": [{"id": "status", "need": "Statusseite prüfen"}]}}]}
-            if n == 2:
-                return {"reasoning": "UNVOLLSTÄNDIGER_GEDANKE",
-                        "raw_tool_calls": [{"name": "browser_open", "arguments":
-                                            '{"url":"https://example.org/trunca'}],
-                        "finish_reason": "length", "completion_tokens": 1536}
-            if n == 3:
-                first_url.append(browser.url)
-                return {"tool_calls": [{"name": "browser_open", "arguments": {
-                    "url": "https://example.org/verified"}}]}
-            return {"tool_calls": [{"name": "goal_finish", "arguments": {
-                "summary": "Status bestätigt.",
-                "proofs": [{"id": "status", "url": browser.url,
-                            "quote": "Statusinformation ist bestätigt"}]}}]}
-
-        r.lena.reply = reply
-        r.say("Öffne https://example.org/verified und prüfe die Statusinformation")
-        r.idle()
-        goal = json.loads((pathlib.Path(r.env["MAG_ROOM_STATE"]) / "goals" / "lena.json").read_text())
-        self.assertEqual(goal["state"], "done")
-        self.assertEqual(len(calls), 4)
-        self.assertEqual(first_url, ["https://example.org/initial"])
-        self.assertEqual([int(x["max_tokens"]) for x in calls], [1536, 1536, 3072, 3072])
-        self.assertTrue(all(x["tools"] == calls[0]["tools"] for x in calls))
-        self.assertNotIn("UNVOLLSTÄNDIGER_GEDANKE",
-                         " ".join(m.get("reasoning", "") for m in r.messages() if m.get("from") == "lena"))
-        self.assertIn("discarded incomplete native tool batch after length cap",
-                      (r.tmp / "magroom.log").read_text())
-        steps = [p["tool"] for m in r.messages() if m.get("from") == "lena"
-                 for p in m.get("parts") or [] if p.get("k") == "step"]
-        self.assertEqual(steps, ["goal_requirements", "browser_open", "goal_finish"])
-
     def test_cpu_prefix_preflight_has_no_300_second_stall_limit(self):
         # A 300+ s silent prefill must not be killed. Fake models are instant,
         # so verify the explicit API budget; normal integration tests cover
@@ -3488,44 +2170,6 @@ class RoomContract(unittest.TestCase):
         source = (ROOT / "mag-room" / "native" / "engine.hpp").read_text()
         prefix = source[source.index("void warm_prefix("):source.index("void set_kv(", source.index("void warm_prefix("))]
         self.assertRegex(prefix, r"llm::chat\(b\.backend, body, cancel \? cancel\.get\(\) : &never, [^,]+, 0\)")
-
-    def test_goal_length_before_tool_call_gets_extra_tokens_without_pausing(self):
-        """A model that spends its 512-token envelope thinking can still act.
-        finish_reason=length is distinct from an unproductive stop."""
-        browser = FakeBrowser()
-        browser.url = "https://example.org/status"
-        browser.text = "Die Seite zeigt den bestätigten Status."
-        r = Room(MAG_ROOM_BROWSER_ADDR="127.0.0.1:%d" % browser.port)
-        self.addCleanup(r.close)
-        self.addCleanup(browser.close)
-        requests = []
-
-        def reply(body):
-            requests.append(body)
-            if len(requests) == 1:
-                return {"reasoning": "Die aktuelle Seite ist noch nicht geprüft; ich brauche einen Browseraufruf.",
-                        "finish_reason": "length", "completion_tokens": 1536}
-            if len(requests) == 2:
-                return {"tool_calls": [{"name": "browser_open", "arguments": {"url": browser.url}}]}
-            if len(requests) == 3:
-                return {"tool_calls": [{"name": "goal_requirements", "arguments": {
-                    "requirements": [{"id": "status", "need": "Seitenstatus belegen"}]}}]}
-            return {"tool_calls": [{"name": "goal_finish", "arguments": {
-                "summary": "Der Seitenstatus ist bestätigt.",
-                "proofs": [{"id": "status", "url": browser.url,
-                            "quote": "Seite zeigt den bestätigten Status"}]}}]}
-
-        r.lena.reply = reply
-        r.say("Öffne https://example.org/status und prüfe den Seitenstatus")
-        r.idle()
-        goal = json.loads((pathlib.Path(r.env["MAG_ROOM_STATE"]) / "goals" / "lena.json").read_text())
-        self.assertEqual(goal["state"], "done")
-        self.assertEqual(len(requests), 4)
-        self.assertEqual([int(x["max_tokens"]) for x in requests], [1536, 3072, 3072, 3072])
-        self.assertTrue(all(x["tools"] == requests[0]["tools"] for x in requests))
-        log = (r.tmp / "magroom.log").read_text()
-        self.assertIn("finish_reason=length; raising max_tokens 1536 -> 3072", log)
-        self.assertNotIn("goal paused after 3 consecutive missing tool calls", log)
 
     def test_failed_prefix_restore_rebuilds_even_with_saved_conversation(self):
         r = Room()
@@ -3557,921 +2201,6 @@ class RoomContract(unittest.TestCase):
         self.assertLess(actions.index("restore"), actions.index("save"))
         self.assertIn("prefix rebuilt and saved", (r.tmp / "magroom.log").read_text())
 
-    def test_goal_slot_does_not_describe_unrelated_image_until_goal_ends(self):
-        browser = FakeBrowser()
-        browser.url = "https://example.org/report"
-        browser.text = "Bisher kein bestätigtes Ergebnis"
-        r = Room(MAG_ROOM_BROWSER_ADDR="127.0.0.1:%d" % browser.port,
-                 MAG_ROOM_VISION="lena")
-        self.addCleanup(r.close)
-        self.addCleanup(browser.close)
-        photo = r.api("POST", "/api/upload?name=test.png", raw=PNG)[1]
-        seen = []
-
-        def reply(body):
-            last = text_of(body["messages"][-1].get("content"))
-            seen.append(last)
-            if len(seen) == 1:
-                return {"tool_calls": [{"name": "browser_look", "arguments": {}}]}
-            if "Beschreibe das Bild" in last:
-                return "Eine unwichtige Bildbeschreibung."
-            return "Ich muss die Seite noch prüfen."
-
-        r.lena.reply = reply
-        r.say("Öffne https://example.org/report und prüfe den Status",
-              attachments=[photo["file"]])
-        r.idle()
-        goal = json.loads((pathlib.Path(r.env["MAG_ROOM_STATE"]) / "goals" / "lena.json").read_text())
-        self.assertEqual(goal["state"], "active")
-        self.assertEqual(goal["progress"], "paused")
-        self.assertFalse(any("Beschreibe das Bild" in msg for msg in seen), seen)
-        self.assertEqual(r.lena.chats()[0]["max_tokens"], 1536)
-        self.assertEqual(len([m for m in r.messages() if m.get("from") == "lena"]), 1)
-
-    def test_browser_goal_uses_short_model_view_but_preserves_full_page_evidence(self):
-        browser = FakeBrowser()
-        browser.url = "https://example.org/large"
-        browser.title = "Lang"
-        browser.text = "Sehr langer Seitentext. " * 500
-        browser.elements = [{"n": i, "kind": "link", "label": "Navigationspunkt %d" % i,
-                             "href": "https://example.org/nav/%d" % i, "x": 100, "y": i * 9}
-                            for i in range(1, 48)]
-        browser.links = [{"name": "Dokument %d" % i, "url": "https://example.org/doc/%d" % i}
-                         for i in range(1, 24)]
-        r = Room(MAG_ROOM_BROWSER_ADDR="127.0.0.1:%d" % browser.port)
-        self.addCleanup(r.close)
-        self.addCleanup(browser.close)
-        requests = []
-
-        def reply(body):
-            requests.append(body)
-            if len(requests) == 1:
-                return {"tool_calls": [{"name": "browser_look", "arguments": {}}]}
-            return "Ich prüfe noch."
-
-        r.lena.reply = reply
-        r.say("Untersuche https://example.org/large und prüfe die Dokumente")
-        # A newly queued browser goal can be momentarily idle before the
-        # worker claims it. Require the actual second inference request that
-        # carries the browser observation, not just a transient idle status.
-        r.wait(lambda: len(requests) >= 2, "browser observation delivered to model", 25)
-        r.idle()
-        observation = next(m["content"] for m in requests[1]["messages"] if m["role"] == "tool")
-        self.assertLess(len(observation), 3900)
-        self.assertIn("Weitere echte Seitenlinks", observation)
-        self.assertIn("browser_read", observation)
-        self.assertNotIn(" (100,", observation)  # index is enough; no redundant pixel coords
-        self.assertLessEqual(observation.count("\n- Dokument"), 2)  # no irrelevant link flood
-        self.assertEqual(browser.screenshot_requests, 0)  # text-only CPU goal
-        goal = json.loads((pathlib.Path(r.env["MAG_ROOM_STATE"]) / "goals" / "lena.json").read_text())
-        page = goal["evidence_pages"][-1]
-        self.assertGreaterEqual(len(page["links"]), 20)
-        self.assertIn("Sehr langer Seitentext", page["text"])
-
-    def test_browser_script_error_keeps_description_before_metadata_limit(self):
-        browser = FakeBrowser()
-        browser.url = "https://example.org/items"
-        browser.title = "Katalog"
-        browser.elements = [{"n": 1, "kind": "link", "label": "Artikel", "x": 110, "y": 40}]
-        browser.click_error = "Browser script: " + json.dumps({
-            "exceptionId": 1, "text": "Uncaught", "lineNumber": 0, "columnNumber": 74,
-            "scriptId": "393", "exception": {"type": "object", "subtype": "error",
-                "className": "Error",
-                "description": "Error: Element 1 is not there any more; look at the page again\n" + "stack " * 100}})
-        browser.click_error_replacement = [{"n": 27, "kind": "link", "label": "Artikel (neu gerendert)", "x": 120, "y": 50}]
-        r = Room(MAG_ROOM_BROWSER_ADDR="127.0.0.1:%d" % browser.port)
-        self.addCleanup(r.close)
-        self.addCleanup(browser.close)
-        calls = iter([
-            {"tool_calls": [{"name": "browser_look", "arguments": {}}]},
-            {"tool_calls": [{"name": "browser_click", "arguments": {"n": 1}}]},
-            {"tool_calls": [{"name": "browser_click", "arguments": {"n": 27}}]},
-        ])
-        r.lena.reply = lambda body: next(calls, "Das Element ist nicht mehr vorhanden.")
-        r.say("Öffne den Artikel im Browser auf https://example.org/items")
-        r.idle()
-        steps = [p for m in r.messages() if m.get("from") == "lena"
-                 for p in m.get("parts", []) if p.get("k") == "step" and p.get("tool") == "browser_click"]
-        self.assertEqual([p["state"] for p in steps], ["error", "ok"])
-        self.assertIn("Error: Element 1 is not there any more", steps[0]["output"])
-        self.assertNotIn("exceptionId", steps[0]["output"])
-        self.assertIn("27", steps[0]["output"])
-        self.assertEqual(browser.clicks, [1, 27], "new DOM index must reach the controller, old index is not replayed")
-
-    def test_browser_type_unverified_input_is_error_then_observed_value_and_enter(self):
-        """HTTP 200 alone must not turn an unfocused CDP keystroke green.
-        DOM-only agents must read actual input value and know Enter was not
-        pressed; this does not use screenshots or an mmproj."""
-        browser = FakeBrowser()
-        browser.url = "https://example.org/items"
-        browser.title = "Katalog"
-        browser.text = "Bestätigter Inhalt ist sichtbar."
-        browser.elements = [{"n": 1, "kind": "search", "label": "Suchen", "x": 110, "y": 40}]
-        browser.type_failures = 1
-        r = Room(MAG_ROOM_BROWSER_ADDR="127.0.0.1:%d" % browser.port)
-        self.addCleanup(r.close)
-        self.addCleanup(browser.close)
-        requests = []
-
-        def reply(body):
-            requests.append(body)
-            i = len(requests)
-            if i == 1: return {"tool_calls": [{"name": "browser_look", "arguments": {}}]}
-            if i in (2, 3):
-                return {"tool_calls": [{"name": "browser_type", "arguments": {
-                    "n": 1, "text": "Beispielbegriff", "enter": False}}]}
-            if i == 4: return {"tool_calls": [{"name": "browser_key", "arguments": {"key": "Enter"}}]}
-            if i == 5: return {"tool_calls": [{"name": "goal_requirements", "arguments": {
-                "requirements": [{"id": "status", "need": "Bestätigung von gesehener Seite"}]}}]}
-            return {"tool_calls": [{"name": "goal_finish", "arguments": {
-                "summary": "Seitenstatus anhand der aktuellen Seite bestätigt.",
-                "proofs": [{"id": "status", "url": browser.url,
-                            "quote": "Bestätigter Inhalt ist sichtbar"}]}}]}
-
-        r.lena.reply = reply
-        r.say("Prüfe auf https://example.org/items den Seitenstatus")
-        r.idle()
-        pages = [p for m in r.messages() if m.get("from") == "lena"
-                 for p in m.get("parts") or [] if p["k"] == "step"]
-        typed = [p for p in pages if p["tool"] == "browser_type"]
-        self.assertEqual([p["state"] for p in typed], ["error", "ok"])
-        self.assertIn("nicht bestätigt", typed[0]["output"])
-        self.assertIn("nicht gedrückt", typed[1]["output"].lower())
-        self.assertEqual([c["enter"] for c in browser.typed], [False, False])
-        self.assertIn('Wert: \\"Beispielbegriff\\"', json.dumps(requests[3]["messages"], ensure_ascii=False))
-        self.assertNotIn("image_url", json.dumps(requests[3]))
-        goal = json.loads((pathlib.Path(r.env["MAG_ROOM_STATE"]) / "goals" / "lena.json").read_text())
-        self.assertEqual(goal["state"], "done")
-
-    def test_duplicate_requirements_read_is_idempotent_and_invalid_finish_is_repaired(self):
-        """A new page does not invalidate criteria. Broken native JSON never
-        finishes a goal; the real model gets the immutable IDs and must retry."""
-        browser = FakeBrowser()
-        browser.url = "https://example.org/verified"
-        browser.title = "Ergebnis"
-        browser.text = "Der Status ist nachweislich bestätigt."
-        r = Room(MAG_ROOM_BROWSER_ADDR="127.0.0.1:%d" % browser.port)
-        self.addCleanup(r.close)
-        self.addCleanup(browser.close)
-        requests = []
-        proof = {"id": "status", "url": browser.url, "quote": "Status ist nachweislich bestätigt"}
-
-        def reply(body):
-            requests.append(body)
-            i = len(requests)
-            if i == 1: return {"tool_calls": [{"name": "goal_requirements", "arguments": {
-                "requirements": [{"id": "status", "need": "Status durch Seitenzitat belegen"}]}}]}
-            if i == 2: return {"tool_calls": [{"name": "browser_look", "arguments": {}}]}
-            if i == 3: return {"tool_calls": [{"name": "goal_requirements", "arguments": {
-                "requirements": [{"id": "overwrite", "need": "Soll nicht ersetzen"}]}}]}
-            if i == 4: return {"raw_tool_calls": [{"name": "goal_finish", "arguments":
-                '{"summary":"unvollständiger Aufruf","proofs":['}]}
-            return {"tool_calls": [{"name": "goal_finish", "arguments": {
-                "summary": "Der beobachtete Status ist belegt.", "proofs": [proof]}}]}
-
-        r.lena.reply = reply
-        r.say("Prüfe auf https://example.org/verified den Status")
-        r.idle()
-        goal = json.loads((pathlib.Path(r.env["MAG_ROOM_STATE"]) / "goals" / "lena.json").read_text())
-        self.assertEqual(goal["state"], "done")
-        self.assertEqual([x["id"] for x in goal["requirements"]], ["status"])
-        steps = [p for m in r.messages() if m.get("from") == "lena"
-                 for p in m.get("parts") or [] if p["k"] == "step"]
-        duplicates = [p for p in steps if p["tool"] == "goal_requirements"]
-        self.assertEqual([p["state"] for p in duplicates], ["ok", "ok"])
-        self.assertIn("unverändert", duplicates[-1]["output"])
-        finish_steps = [p for p in steps if p["tool"] == "goal_finish"]
-        self.assertEqual([p["state"] for p in finish_steps], ["error", "ok"])
-        self.assertIn("kein gültiges JSON", finish_steps[0]["output"])
-        self.assertIn("goal_requirements NICHT wiederholen",
-                      json.dumps(requests[-1]["messages"], ensure_ascii=False))
-
-    def test_goal_search_then_missing_calls_still_opens_browser_without_user_retry(self):
-        """Regression: external search is not a page snapshot. Text-only
-        decisions after it must not strand the task before opening Chrome."""
-        browser = FakeBrowser()
-        browser.title = "Bericht"
-        browser.text = "Der Status ist auf der Seite bestätigt."
-        r = Room(MAG_ROOM_BROWSER_ADDR="127.0.0.1:%d" % browser.port)
-        self.addCleanup(r.close)
-        self.addCleanup(browser.close)
-        requests = []
-
-        def reply(body):
-            requests.append(body)
-            n = len(requests)
-            if n == 1:
-                return {"tool_calls": [{"name": "web_search", "arguments": {"query": "status zu beispielbericht"}}]}
-            if n in (2, 3):
-                return "Ich recherchiere und werde die Seite dann öffnen."
-            if n == 4:
-                return {"tool_calls": [{"name": "browser_open", "arguments": {"url": "https://example.org/report"}}]}
-            if n == 5:
-                return {"tool_calls": [{"name": "goal_requirements", "arguments": {
-                    "requirements": [{"id": "status", "need": "Bestätigung der Seite nachweisen"}]}}]}
-            return {"tool_calls": [{"name": "goal_finish", "arguments": {
-                "summary": "Der Bericht wurde geöffnet und seine Bestätigung geprüft.",
-                "proofs": [{"id": "status", "url": browser.url,
-                            "quote": "Status ist auf der Seite bestätigt"}]}}]}
-
-        r.lena.reply = reply
-        r.say("Öffne https://example.org/report und prüfe die Statusbestätigung")
-        r.idle()
-        goal = json.loads((pathlib.Path(r.env["MAG_ROOM_STATE"]) / "goals" / "lena.json").read_text())
-        self.assertEqual(goal["state"], "done")
-        self.assertEqual(len(requests), 6)
-        self.assertEqual(browser.url, "https://example.org/report")
-        self.assertEqual(goal["evidence_pages"][-1]["url"], browser.url)
-        self.assertTrue(all(x.get("tool_choice") == "required" for x in requests))
-        # No schema switch before and after missing tool calls: warm KV prefix.
-        self.assertTrue(all(x["tools"] == requests[0]["tools"] for x in requests))
-        self.assertIn("keine Browserbeobachtung", json.dumps(requests[1]["messages"], ensure_ascii=False))
-        self.assertIn("browser_open", json.dumps(requests[3]["messages"], ensure_ascii=False))
-        self.assertNotIn("Automatischer Abschluss ohne gültigen Werkzeugaufruf",
-                         " ".join(m.get("text", "") for m in r.messages() if m.get("from") == "lena"))
-
-    def test_goal_recovery_resumes_without_replaying_click(self):
-        browser = FakeBrowser()
-        browser.url = "https://example.org/recovery"
-        browser.text = "Status bestätigt."
-        r = Room(MAG_ROOM_BROWSER_ADDR="127.0.0.1:%d" % browser.port,
-                 MAG_ROOM_GOAL_RETRY_BASE_S="1")
-        self.addCleanup(r.close)
-        self.addCleanup(browser.close)
-        goal_path = pathlib.Path(r.env["MAG_ROOM_STATE"]) / "goals" / "lena.json"
-        requests = []
-        def call(name, args):
-            return {"tool_calls": [{"name": name, "arguments": args}]}
-        def reply(body):
-            requests.append(body)
-            n = len(requests)
-            if n == 1:
-                return call("browser_look", {})
-            if n == 2:
-                return call("browser_click", {"n": 1})
-            if n <= 10:
-                return "Ich prüfe weiter."
-            if n == 11:
-                return call("browser_click", {"n": 1})  # stale action must be rejected
-            if n == 12:
-                return call("browser_look", {})
-            if n == 13:
-                return call("goal_requirements", {"requirements": [{"id": "status", "need": "Status belegen"}]})
-            return call("goal_finish", {"summary": "Status ist belegt.", "proofs": [
-                {"id": "status", "url": browser.url, "quote": "Status bestätigt."}]})
-        browser.elements = [{"n": 1, "kind": "link", "label": "Status", "x": 100, "y": 40}]
-        r.lena.reply = reply
-        r.say("Öffne https://example.org/recovery und prüfe den Status")
-        r.wait(lambda: goal_path.exists() and json.loads(goal_path.read_text()).get("state") == "done",
-               "automatic recovery to verified goal", 60)
-        r.idle()
-        self.assertEqual(browser.clicks, [1], "no automatic replay of the click")
-        self.assertGreaterEqual(len(requests), 14)
-        self.assertIn("zuerst browser_look", json.dumps(requests[10]["messages"], ensure_ascii=False))
-
-    def test_goal_no_browser_evidence_eventually_pauses_without_fabricated_url(self):
-        r = Room()
-        self.addCleanup(r.close)
-        requests = []
-
-        def reply(body):
-            requests.append(body)
-            if len(requests) == 1:
-                return {"tool_calls": [{"name": "web_search", "arguments": {"query": "information im web"}}]}
-            return "Ich werde die Ergebnisse prüfen."
-
-        r.lena.reply = reply
-        r.say("Öffne https://example.org/info und überprüfe den Status")
-        r.idle()
-        goal = json.loads((pathlib.Path(r.env["MAG_ROOM_STATE"]) / "goals" / "lena.json").read_text())
-        self.assertEqual(goal["state"], "active")
-        self.assertEqual(goal["progress"], "paused")
-        self.assertEqual(len(requests), 9)  # tool plus eight completed unusable decisions
-        self.assertFalse(goal.get("evidence_pages"))
-        self.assertIn("Noch kein verwendbarer Werkzeugaufruf", goal["error"])
-        self.assertGreater(goal["retry_at_ms"], time.time() * 1000)
-        self.assertTrue(all(x["tools"] == requests[0]["tools"] for x in requests))
-        self.assertNotIn("results", goal)
-
-    def test_standalone_json_navigation_requires_native_tool_call(self):
-        """Text-JSON must never open URLs or run searches on its own."""
-        browser = FakeBrowser()
-        browser.text = "Der Status wurde bestätigt."
-        r = Room(MAG_ROOM_BROWSER_ADDR="127.0.0.1:%d" % browser.port)
-        self.addCleanup(r.close)
-        self.addCleanup(browser.close)
-        calls = []
-        before = []
-
-        def reply(body):
-            calls.append(body)
-            if len(calls) == 1:
-                return '{"action":"browser_open","url":"https://example.org/result"}'
-            if len(calls) == 2:
-                before.append(browser.url)
-                return {"tool_calls": [{"name": "browser_open", "arguments": {
-                    "url": "https://example.org/result"}}]}
-            if len(calls) == 3:
-                return {"tool_calls": [{"name": "goal_requirements", "arguments": {
-                    "requirements": [{"id": "state", "need": "Status aus Seite belegen"}]}}]}
-            return {"tool_calls": [{"name": "goal_finish", "arguments": {
-                "summary": "Seitenstatus geprüft.",
-                "proofs": [{"id": "state", "url": browser.url,
-                            "quote": "Status wurde bestätigt"}]}}]}
-
-        r.lena.reply = reply
-        r.say("Öffne https://example.org/result und prüfe den Status")
-        r.idle()
-        goal = json.loads((pathlib.Path(r.env["MAG_ROOM_STATE"]) / "goals" / "lena.json").read_text())
-        self.assertEqual(goal["state"], "done")
-        self.assertEqual(len(calls), 4)
-        self.assertEqual(before, ["about:blank"])
-        self.assertEqual(browser.url, "https://example.org/result")
-        steps = [p for m in r.messages() if m.get("from") == "lena"
-                 for p in m.get("parts") or [] if p["k"] == "step"]
-        self.assertEqual([p["tool"] for p in steps], ["browser_open", "goal_requirements", "goal_finish"])
-        self.assertNotIn('{"action":"browser_open"', " ".join(m.get("text", "") for m in r.messages()))
-
-    def test_tool_recovery_keeps_browser_type_after_existing_page_observation(self):
-        browser = FakeBrowser()
-        browser.url = "https://example.org/page"
-        browser.text = "Der Bericht wurde beobachtet und dokumentiert."
-        browser.elements = [{"n": 1, "kind": "text", "label": "Suche", "x": 100, "y": 50}]
-        r = Room(MAG_ROOM_BROWSER_ADDR="127.0.0.1:%d" % browser.port)
-        self.addCleanup(r.close)
-        self.addCleanup(browser.close)
-        calls = []
-
-        def reply(body):
-            calls.append(body)
-            if len(calls) == 1:
-                return {"tool_calls": [{"name": "goal_requirements", "arguments": {
-                    "requirements": [{"id": "result", "need": "Die Berichtsaussage belegen"}]}}]}
-            if len(calls) == 2:
-                return {"tool_calls": [{"name": "browser_look", "arguments": {}}]}
-            if len(calls) == 3:
-                return "Ich werde erst etwas eintippen."
-            if len(calls) == 4:
-                return {"tool_calls": [{"name": "browser_type", "arguments": {"text": "Status", "n": 1}}]}
-            return {"tool_calls": [{"name": "goal_finish", "arguments": {
-                "summary": "Die Aussage des Berichts wurde geprüft.",
-                "proofs": [{"id": "result", "url": browser.url,
-                            "quote": "Bericht wurde beobachtet und dokumentiert"}]}}]}
-
-        r.lena.reply = reply
-        r.say("Öffne https://example.org/page und prüfe den Bericht")
-        r.idle()
-        goal = json.loads((pathlib.Path(r.env["MAG_ROOM_STATE"]) / "goals" / "lena.json").read_text())
-        self.assertEqual(goal["state"], "done")
-        self.assertEqual(len(calls), 5)
-        self.assertTrue(all(x["tools"] == calls[0]["tools"] for x in calls))
-        self.assertIn("browser_type", [x["function"]["name"] for x in calls[3]["tools"]])
-        steps = [p["tool"] for m in r.messages() if m.get("from") == "lena"
-                 for p in m.get("parts") or [] if p["k"] == "step"]
-        self.assertIn("browser_type", steps)
-
-    def test_goal_finishes_after_plain_text_via_grounded_narrow_tool_recovery(self):
-        browser = FakeBrowser()
-        browser.url = "https://example.org/results"
-        browser.title = "Ergebnisübersicht"
-        browser.text = "Kandidat A, Breite 60 mm, Preis 6,99 EUR."
-        browser.elements = [{"n": 3, "kind": "link", "label": "Kandidat A, Breite 60 mm",
-                             "href": "https://example.org/item/3", "price": "6,99 EUR",
-                             "x": 100, "y": 150}]
-        r = Room(MAG_ROOM_BROWSER_ADDR="127.0.0.1:%d" % browser.port)
-        self.addCleanup(r.close)
-        self.addCleanup(browser.close)
-        seen = []
-
-        def reply(body):
-            i = len(seen)
-            seen.append(body)
-            if i == 0:
-                return {"tool_calls": [{"name": "goal_requirements", "arguments": {
-                    "requirements": [{"id": "choice", "need": "Breite und Preis belegen"}]}}]}
-            if i == 1:
-                return {"tool_calls": [{"name": "browser_look", "arguments": {}}]}
-            if i == 2:
-                return "Ich habe einen passenden Artikel mit den verlangten Angaben gesehen."
-            return {"tool_calls": [{"name": "goal_finish", "arguments": {
-                "summary": "Kandidat A hat 60 mm Breite und kostet 6,99 EUR.",
-                "proofs": [{"id": "choice", "url": browser.url,
-                            "quote": "Breite 60 mm, Preis 6,99 EUR"}],
-                "items": [{"name": "Kandidat A, Breite 60 mm", "url": "https://example.org/item/3",
-                           "price": "6,99 EUR"}]}}]}
-
-        r.lena.reply = reply
-        r.say("Suche auf https://example.org/results eine passende Option mit Breite, Preis und Link")
-        r.idle()
-        goal = json.loads((pathlib.Path(r.env["MAG_ROOM_STATE"]) / "goals" / "lena.json").read_text())
-        self.assertEqual(goal["state"], "done")
-        self.assertEqual(len(seen), 4)
-        offered_before = {x["function"]["name"] for x in seen[2]["tools"]}
-        offered_after = {x["function"]["name"] for x in seen[3]["tools"]}
-        self.assertEqual(offered_after, offered_before)  # cacheable identical tool prefix during recovery
-        self.assertIn("goal_finish", offered_after)
-        self.assertIn("browser_type", offered_after)
-        self.assertIn("browser_flow", offered_after)
-        self.assertIn("web_search", offered_after)
-        self.assertIn("https://example.org/item/3", json.dumps(seen[3]["messages"], ensure_ascii=False))
-        self.assertEqual(goal["results"][0]["url"], "https://example.org/item/3")
-
-    def test_goal_non_tool_completion_pauses_with_witnessed_links_not_stalled(self):
-        browser = FakeBrowser()
-        browser.url = "https://example.org/results"
-        browser.title = "Ergebnisübersicht"
-        browser.text = "Der verfügbare Kandidat hat einen sichtbaren Preis."
-        browser.elements = [{"n": 3, "kind": "link", "label": "Kandidat A",
-                             "href": "https://example.org/item/3", "price": "6,99 EUR",
-                             "x": 100, "y": 150}]
-        r = Room(MAG_ROOM_BROWSER_ADDR="127.0.0.1:%d" % browser.port)
-        self.addCleanup(r.close)
-        self.addCleanup(browser.close)
-        i = {"n": 0}
-
-        def reply(body):
-            i["n"] += 1
-            if i["n"] == 1:
-                return {"tool_calls": [{"name": "goal_requirements", "arguments": {
-                    "requirements": [{"id": "result", "need": "Die gefundenen Details prüfen"}]}}]}
-            if i["n"] == 2:
-                return {"tool_calls": [{"name": "browser_look", "arguments": {}}]}
-            return "Ich arbeite an der Auswahl."
-
-        r.lena.reply = reply
-        r.say("Suche auf https://example.org/results eine Option mit Preis und Link")
-        r.idle()
-        goal = json.loads((pathlib.Path(r.env["MAG_ROOM_STATE"]) / "goals" / "lena.json").read_text())
-        self.assertEqual(goal["state"], "active")
-        self.assertEqual(goal["progress"], "paused")
-        self.assertEqual(i["n"], 10)  # two tools plus eight unusable decisions
-        said = " ".join(m.get("text", "") for m in r.messages() if m.get("from") == "lena")
-        self.assertIn("Abschluss noch nicht verifiziert", said)
-        self.assertIn("https://example.org/item/3", said)
-        self.assertNotIn("Ich hänge", said)
-
-    def test_witnessed_recovery_selects_best_grounded_offer_not_ads_or_wrong_size(self):
-        browser = FakeBrowser()
-        browser.url = "https://example.org/results"
-        browser.title = "Suchtreffer"
-        browser.text = "Gefundene Angebote für transparente PVC-Schrumpfschläuche"
-        browser.elements = [{"n": 1, "kind": "search", "label": "Suche", "x": 200, "y": 40}]
-        browser.links = [
-            {"name": "", "url": "https://example.org/sspa/click?x=7", "price": "1,00 EUR"},
-            {"name": "Werbung: PVC Schrumpfschlauch 60 mm Flachmaß",
-             "url": "https://example.org/redirect?to=/item/advert", "price": "1,49 EUR"},
-            {"name": "PVC Schrumpfschlauch transparent 50 mm Flachmaß",
-             "url": "https://example.org/item/wrong", "price": "3,99 EUR"},
-            {"name": "ISOLATECH PVC Schrumpfschlauch transparent 60 mm Flachmaß",
-             "url": "https://example.org/item/best", "price": "7,49 EUR"},
-            {"name": "PVC Schrumpfschlauch transparent 65 mm Flachmaß",
-             "url": "https://example.org/item/other", "price": "9,79 EUR"}]
-        r = Room(MAG_ROOM_BROWSER_ADDR="127.0.0.1:%d" % browser.port)
-        self.addCleanup(r.close)
-        self.addCleanup(browser.close)
-        requests = []
-
-        def reply(body):
-            requests.append(body)
-            if len(requests) == 1:
-                return {"tool_calls": [{"name": "goal_requirements", "arguments": {
-                    "requirements": [{"id": "choice", "need": "Maßbereich und Preis sowie Link belegen"}]}}]}
-            if len(requests) == 2:
-                return {"tool_calls": [{"name": "browser_look", "arguments": {}}]}
-            return "Ich vergleiche die sichtbaren Angebote."
-
-        r.lena.reply = reply
-        r.say("Suche auf https://example.org/results PVC Schrumpfschlauch transparent, 60–65 mm Flachmaß, mit Preis und Link")
-        r.idle()
-        goal = json.loads((pathlib.Path(r.env["MAG_ROOM_STATE"]) / "goals" / "lena.json").read_text())
-        self.assertEqual(goal["state"], "done")
-        self.assertEqual(goal["progress"], "done")
-        self.assertEqual(len(requests), 10)  # requirements, look, eight unusable decisions, grounded completion
-        self.assertEqual(goal["results"][0]["url"], "https://example.org/item/best")
-        self.assertEqual(goal["results"][0]["price"], "7,49 EUR")
-        seen_urls = [link["url"] for page in goal["evidence_pages"] for link in page["links"]]
-        self.assertNotIn("https://example.org/sspa/click?x=7", seen_urls)
-        self.assertNotIn("https://example.org/redirect?to=/item/advert", seen_urls)
-        self.assertEqual(goal["proofs"][0]["url"], browser.url)
-        self.assertIn("60 mm Flachmaß", goal["proofs"][0]["quote"])
-        said = " ".join(m.get("text", "") for m in r.messages() if m["from"] == "lena")
-        self.assertIn("Beste belegte Option", said)
-        self.assertIn("https://example.org/item/best", said)
-        self.assertIn("7,49 EUR", said)
-        self.assertNotIn("redirect?to=", said)
-        self.assertNotIn("sspa/click", said)
-        self.assertNotIn("Abschluss noch nicht verifiziert", said)
-
-    def test_witnessed_recovery_wont_invent_price_or_override_requested_measure(self):
-        for label, price in [
-            ("PVC Schrumpfschlauch transparent 60 mm Flachmaß", ""),
-            ("PVC Schrumpfschlauch transparent 70 mm Flachmaß", "7,49 EUR"),
-            ("PVC Schrumpfschlauch transparent Durchmesser 60 mm", "7,49 EUR"),
-        ]:
-            with self.subTest(label=label, price=price):
-                browser = FakeBrowser()
-                browser.url = "https://example.org/results"
-                browser.text = "Angebotsübersicht"
-                browser.links = [{"name": label, "url": "https://example.org/item/one",
-                                  **({"price": price} if price else {})}]
-                r = Room(MAG_ROOM_BROWSER_ADDR="127.0.0.1:%d" % browser.port)
-                try:
-                    seen = {"n": 0}
-
-                    def reply(body):
-                        seen["n"] += 1
-                        if seen["n"] == 1:
-                            return {"tool_calls": [{"name": "goal_requirements", "arguments": {
-                                "requirements": [{"id": "details", "need": "Breite und Preis belegen"}]}}]}
-                        if seen["n"] == 2:
-                            return {"tool_calls": [{"name": "browser_look", "arguments": {}}]}
-                        return "Die Auswahl ist noch offen."
-
-                    r.lena.reply = reply
-                    r.say("Suche auf https://example.org/results PVC Schrumpfschlauch transparent 60-65 mm Flachmaß mit Preis und Link")
-                    r.idle()
-                    goal = json.loads((pathlib.Path(r.env["MAG_ROOM_STATE"]) / "goals" / "lena.json").read_text())
-                    self.assertEqual(goal["state"], "active")
-                    self.assertEqual(goal["progress"], "paused")
-                    self.assertNotIn("results", goal)
-                finally:
-                    r.close()
-                    browser.close()
-
-    def test_witnessed_recovery_does_not_claim_purchase_from_search_page(self):
-        browser = FakeBrowser()
-        browser.url = "https://example.org/results"
-        browser.text = "Produktangebote"
-        browser.links = [{"name": "Transparenter PVC Schrumpfschlauch 60 mm Flachmaß",
-                          "url": "https://example.org/item/a", "price": "7,49 EUR"}]
-        r = Room(MAG_ROOM_BROWSER_ADDR="127.0.0.1:%d" % browser.port)
-        self.addCleanup(r.close)
-        self.addCleanup(browser.close)
-        turn = {"n": 0}
-
-        def reply(body):
-            turn["n"] += 1
-            if turn["n"] == 1:
-                return {"tool_calls": [{"name": "goal_requirements", "arguments": {
-                    "requirements": [{"id": "buy", "need": "Bestellung tatsächlich abschließen"}]}}]}
-            if turn["n"] == 2:
-                return {"tool_calls": [{"name": "browser_look", "arguments": {}}]}
-            return "Ich habe den Artikel gefunden."
-
-        r.lena.reply = reply
-        r.say("Bestelle auf https://example.org/results transparenten PVC Schrumpfschlauch 60 mm Flachmaß, mit Preis")
-        r.idle()
-        goal = json.loads((pathlib.Path(r.env["MAG_ROOM_STATE"]) / "goals" / "lena.json").read_text())
-        self.assertEqual(goal["state"], "active")
-        self.assertEqual(goal["progress"], "paused")
-        self.assertNotIn("results", goal)
-
-    def test_witnessed_recovery_respects_unproven_non_product_requirement(self):
-        browser = FakeBrowser()
-        browser.url = "https://example.org/results"
-        browser.text = "Ergebnisübersicht"
-        browser.links = [{"name": "Transparenter PVC Schrumpfschlauch 60 mm Flachmaß",
-                          "url": "https://example.org/item/a", "price": "7,49 EUR"}]
-        r = Room(MAG_ROOM_BROWSER_ADDR="127.0.0.1:%d" % browser.port)
-        self.addCleanup(r.close)
-        self.addCleanup(browser.close)
-        n = {"count": 0}
-
-        def reply(body):
-            n["count"] += 1
-            if n["count"] == 1:
-                return {"tool_calls": [{"name": "goal_requirements", "arguments": {
-                    "requirements": [
-                        {"id": "item", "need": "PVC Material mit Preis belegen"},
-                        {"id": "delivery", "need": "Lieferung bis morgen verbindlich bestätigen"}]}}]}
-            if n["count"] == 2:
-                return {"tool_calls": [{"name": "browser_look", "arguments": {}}]}
-            return "Hier ist ein Angebot."
-
-        r.lena.reply = reply
-        r.say("Suche auf https://example.org/results PVC Schrumpfschlauch 60 mm Flachmaß mit Preis und Lieferung morgen")
-        r.idle()
-        goal = json.loads((pathlib.Path(r.env["MAG_ROOM_STATE"]) / "goals" / "lena.json").read_text())
-        self.assertEqual(goal["state"], "active")
-        self.assertEqual(goal["progress"], "paused")
-        self.assertNotIn("results", goal)
-
-    def test_goal_finish_rejects_redirect_as_item_even_if_observed(self):
-        browser = FakeBrowser()
-        browser.url = "https://example.org/results"
-        browser.text = "Material wird angeboten."
-        browser.links = [
-            {"name": "PVC Schrumpfschlauch 60 mm Flachmaß",
-             "url": "https://example.org/sspa/click?target=item", "price": "7,49 EUR"},
-            {"name": "PVC Schrumpfschlauch 60 mm Flachmaß",
-             "url": "https://example.org/item/direct", "price": "7,49 EUR"}]
-        r = Room(MAG_ROOM_BROWSER_ADDR="127.0.0.1:%d" % browser.port)
-        self.addCleanup(r.close)
-        self.addCleanup(browser.close)
-        n = {"count": 0}
-
-        def reply(body):
-            n["count"] += 1
-            if n["count"] == 1:
-                return {"tool_calls": [{"name": "goal_requirements", "arguments": {
-                    "requirements": [{"id": "item", "need": "Einen konkreten Artikel belegen"}]}}]}
-            if n["count"] == 2:
-                return {"tool_calls": [{"name": "browser_look", "arguments": {}}]}
-            url = "https://example.org/sspa/click?target=item" if n["count"] == 3 else "https://example.org/item/direct"
-            return {"tool_calls": [{"name": "goal_finish", "arguments": {
-                "summary": "PVC Schrumpfschlauch mit 60 mm Flachmaß.",
-                "proofs": [{"id": "item", "url": browser.url, "quote": "PVC Schrumpfschlauch 60 mm Flachmaß"}],
-                "items": [{"name": "PVC Schrumpfschlauch 60 mm Flachmaß", "url": url,
-                           "price": "7,49 EUR"}]}}]}
-
-        r.lena.reply = reply
-        r.say("Suche auf https://example.org/results PVC Schrumpfschlauch 60 mm Flachmaß")
-        r.idle()
-        goal = json.loads((pathlib.Path(r.env["MAG_ROOM_STATE"]) / "goals" / "lena.json").read_text())
-        self.assertEqual(goal["state"], "done")
-        self.assertEqual(goal["results"][0]["url"], "https://example.org/item/direct")
-        steps = [p for m in r.messages() if m.get("from") == "lena"
-                 for p in m.get("parts") or [] if p["k"] == "step" and p["tool"] == "goal_finish"]
-        self.assertEqual([p["state"] for p in steps], ["error", "ok"])
-        self.assertIn("Weiterleitungslink", steps[0]["output"])
-
-    def test_standalone_json_goal_finish_executes_once_through_verification(self):
-        browser = FakeBrowser()
-        browser.url = "https://example.org/overview"
-        browser.title = "Übersicht"
-        browser.text = "Das Dokument wurde sichtbar geprüft."
-        r = Room(MAG_ROOM_BROWSER_ADDR="127.0.0.1:%d" % browser.port)
-        self.addCleanup(r.close)
-        self.addCleanup(browser.close)
-        i = {"n": 0}
-
-        def reply(body):
-            i["n"] += 1
-            if i["n"] == 1:
-                return {"tool_calls": [{"name": "goal_requirements", "arguments": {
-                    "requirements": [{"id": "status", "need": "Prüfstatus nachweisen"}]}}]}
-            if i["n"] == 2:
-                return {"tool_calls": [{"name": "browser_look", "arguments": {}}]}
-            return json.dumps({"action": "goal_finish", "summary": "Das Dokument ist geprüft.",
-                               "proofs": [{"id": "status", "url": browser.url,
-                                           "quote": "Dokument wurde sichtbar geprüft"}]})
-
-        r.lena.reply = reply
-        r.say("Prüfe https://example.org/overview")
-        r.idle()
-        goal = json.loads((pathlib.Path(r.env["MAG_ROOM_STATE"]) / "goals" / "lena.json").read_text())
-        self.assertEqual(goal["state"], "done")
-        self.assertEqual(i["n"], 3)
-        said = " ".join(m.get("text", "") for m in r.messages() if m.get("from") == "lena")
-        self.assertIn("Das Dokument ist geprüft.", said)
-        self.assertNotIn('{"action": "goal_finish"', said)
-
-    def test_goal_evidence_must_quote_same_seen_page_for_every_requirement(self):
-        browser = FakeBrowser()
-        browser.url = "https://example.org/report"
-        browser.text = "Alpha wurde im Bericht bestätigt; Beta ist noch offen."
-        r = Room(MAG_ROOM_BROWSER_ADDR="127.0.0.1:%d" % browser.port)
-        self.addCleanup(r.close)
-        self.addCleanup(browser.close)
-        calls = []
-
-        def reply(body):
-            i = len(calls)
-            calls.append(body)
-            if i == 0:
-                return {"tool_calls": [{"name": "goal_requirements", "arguments": {"requirements": [
-                    {"id": "a", "need": "Alpha bestätigen"}, {"id": "b", "need": "Beta prüfen"}]}}]}
-            if i == 1:
-                return {"tool_calls": [{"name": "browser_look", "arguments": {}}]}
-            if i == 2:
-                return {"tool_calls": [{"name": "goal_finish", "arguments": {"summary": "Alles geprüft", "proofs": [
-                    {"id": "a", "url": browser.url, "quote": "Alpha wurde"}]}}]}
-            if i == 3:
-                return {"tool_calls": [{"name": "goal_finish", "arguments": {"summary": "Alles geprüft", "proofs": [
-                    {"id": "a", "url": browser.url, "quote": "Alpha wurde"},
-                    {"id": "b", "url": "https://example.org/other", "quote": "Beta ist noch offen"}]}}]}
-            return {"tool_calls": [{"name": "goal_finish", "arguments": {"summary": "Beide Aussagen geprüft", "proofs": [
-                {"id": "a", "url": browser.url, "quote": "Alpha wurde"},
-                {"id": "b", "url": browser.url, "quote": "Beta ist noch offen"}]}}]}
-
-        r.lena.reply = reply
-        r.say("Prüfe die Aussagen auf https://example.org/report")
-        r.idle()
-        path = pathlib.Path(r.env["MAG_ROOM_STATE"]) / "goals" / "lena.json"
-        goal = json.loads(path.read_text())
-        self.assertEqual(goal["state"], "done")
-        self.assertEqual(len(goal["requirements"]), 2)
-        self.assertEqual(len(goal["proofs"]), 2)
-        steps = [p for m in r.messages() if m["from"] == "lena" for p in m.get("parts") or []
-                 if p["k"] == "step" and p["tool"] == "goal_finish"]
-        self.assertEqual([p["state"] for p in steps], ["error", "error", "ok"])
-
-    def test_correction_after_completed_goal_creates_new_generic_goal(self):
-        browser = FakeBrowser()
-        r = Room(MAG_ROOM_BROWSER_ADDR="127.0.0.1:%d" % browser.port,
-                 MAG_ROOM_GOAL_MAX_TOKENS="512", MAG_ROOM_GOAL_CALL_BUDGET_S="180")
-        self.addCleanup(r.close)
-        self.addCleanup(browser.close)
-        r.stop()
-        goals = pathlib.Path(r.env["MAG_ROOM_STATE"]) / "goals"
-        goals.mkdir(parents=True, exist_ok=True)
-        (goals / "lena.json").write_text(json.dumps({
-            "id": "earlier-completed", "owner": "lena", "state": "done", "progress": "done",
-            "text": "Öffne https://example.org und fasse die Seite zusammen",
-            "version": 3, "corrections": [], "summary": "Erster Bericht"}))
-        browser.url = "https://example.org/info"
-        browser.title = "Info-Seite"
-        browser.text = "Überblick und Kontaktinformationen"
-        r.start()
-        calls = []
-
-        def reply(body):
-            calls.append(body)
-            if len(calls) == 1:
-                return {"content": "", "tool_calls": [{"name": "goal_requirements", "arguments": {
-                    "requirements": [{"id": "contact", "need": "Kontaktangaben auf der Seite belegen"}]}}]}
-            if len(calls) == 2:
-                return {"content": "", "tool_calls": [{"name": "browser_look", "arguments": {}}]}
-            return {"content": "", "tool_calls": [{"name": "goal_finish", "arguments": {
-                "summary": "Die Seite enthält Überblick und Kontaktinformationen.",
-                "proofs": [{"id": "contact", "url": "https://example.org/info", "quote": "Kontaktinformationen"}]}}]}
-
-        r.lena.reply = reply
-        r.say("Korrektur: Bitte zusätzlich die Kontaktinformationen prüfen.")
-        r.idle()
-        goal = json.loads((goals / "lena.json").read_text())
-        self.assertEqual(goal["state"], "done")
-        self.assertNotEqual(goal["id"], "earlier-completed")
-        self.assertEqual(goal["supersedes"], "earlier-completed")
-        self.assertEqual(goal["corrections"], ["Korrektur: Bitte zusätzlich die Kontaktinformationen prüfen."])
-        self.assertEqual(len(calls), 3)
-        self.assertTrue(all(c.get("tool_choice") == "required" for c in calls))
-        self.assertTrue(all(c.get("max_tokens") == 512 for c in calls))
-
-    def test_failed_goal_request_stalls_instead_of_finishing_with_empty_reply(self):
-        r = Room(MAG_ROOM_GOAL_MAX_TOKENS="512")
-        self.addCleanup(r.close)
-        r.lena.reply = lambda body: {"http_error": "simulated inference failure"}
-        r.say("Öffne https://example.org und prüfe die Seite")
-        r.idle()
-        goal_file = pathlib.Path(r.env["MAG_ROOM_STATE"]) / "goals" / "lena.json"
-        goal = json.loads(goal_file.read_text())
-        self.assertEqual(goal["state"], "active")
-        self.assertEqual(goal["progress"], "paused")
-        self.assertGreater(goal["retry_at_ms"], time.time() * 1000)
-        self.assertIn("simulated inference failure", goal["error"])
-        self.assertEqual(r.lena.chats()[-1].get("tool_choice"), "required")
-        self.assertEqual(r.lena.chats()[-1].get("max_tokens"), 512)
-        out = " ".join(m.get("text", "") for m in r.messages() if m.get("from") == "lena")
-        self.assertNotIn("erfolgreich abgeschlossen", out)
-
-    def test_generic_browser_flow_is_one_roundtrip_and_rejects_buttons(self):
-        browser = FakeBrowser()
-        browser.url = "https://example.org/start"
-        browser.title = "Dokument"
-        browser.text = "Status des Dokuments ist geprüft."
-        browser.elements = [{"n": 7, "kind": "button", "label": "Anmeldung absenden",
-                             "href": "https://example.org/submit", "x": 100, "y": 100}]
-        r = Room(MAG_ROOM_BROWSER_ADDR="127.0.0.1:%d" % browser.port)
-        self.addCleanup(r.close)
-        self.addCleanup(browser.close)
-        calls = []
-        url_before_valid_flow = []
-
-        def reply(body):
-            i = len(calls)
-            calls.append(body)
-            if i == 0:
-                return {"tool_calls": [{"name": "browser_look", "arguments": {}}]}
-            if i == 1:
-                return {"tool_calls": [{"name": "browser_flow", "arguments": {"steps": [
-                    {"op": "link_click", "n": 7}, {"op": "scroll", "dy": 300}]}}]}
-            if i == 2:
-                # The first operation must NOT happen: a later operation is invalid.
-                return {"tool_calls": [{"name": "browser_flow", "arguments": {"steps": [
-                    {"op": "open", "url": "https://example.org/unintended-navigation"},
-                    {"op": "type", "text": "unsafe"}]}}]}
-            if i == 3:
-                url_before_valid_flow.append(browser.url)
-                return {"tool_calls": [{"name": "browser_flow", "arguments": {"steps": [
-                    {"op": "open", "url": "https://example.org/start"},
-                    {"op": "scroll", "dy": 300}, {"op": "wait", "seconds": 0.1}]}}]}
-            if i == 4:
-                return {"tool_calls": [{"name": "goal_requirements", "arguments": {"requirements": [
-                    {"id": "status", "need": "Den angezeigten Dokumentstatus belegen"}]}}]}
-            return {"tool_calls": [{"name": "goal_finish", "arguments": {"summary": "Status nachgewiesen.",
-                "proofs": [{"id": "status", "url": "https://example.org/start", "quote": "Dokuments ist geprüft"}]}}]}
-
-        r.lena.reply = reply
-        r.say("Prüfe https://example.org/start")
-        r.idle()
-        steps = [p for m in r.messages() if m.get("from") == "lena" for p in m.get("parts") or []
-                 if p.get("k") == "step" and p.get("tool") == "browser_flow"]
-        self.assertEqual([p["state"] for p in steps], ["error", "error", "ok"])
-        self.assertEqual(url_before_valid_flow, ["https://example.org/start"])
-        self.assertEqual(browser.clicks, [])
-        self.assertEqual(browser.scroll, 300)
-        self.assertEqual(json.loads((pathlib.Path(r.env["MAG_ROOM_STATE"]) / "goals" / "lena.json").read_text())["state"], "done")
-        self.assertEqual(len(calls), 6)  # open, scroll and wait were ONE model decision
-    def test_generic_plan_progress_is_durable_and_requires_seen_evidence(self):
-        browser = FakeBrowser()
-        browser.url = "https://example.org/page"
-        browser.text = "Die Überschrift ist sichtbar, mit weiteren Details."
-        r = Room(MAG_ROOM_BROWSER_ADDR="127.0.0.1:%d" % browser.port)
-        self.addCleanup(r.close)
-        self.addCleanup(browser.close)
-        i = {"n": 0}
-
-        def reply(body):
-            i["n"] += 1
-            if i["n"] == 1:
-                return {"tool_calls": [{"name": "goal_plan", "arguments": {"steps": [
-                    {"id": "s1", "action": "Seite lesen", "done_when": "Titel sichtbar"}]}}]}
-            if i["n"] == 2:
-                return {"tool_calls": [{"name": "goal_step", "arguments": {"id": "s1", "state": "done",
-                    "url": browser.url, "quote": "Die Überschrift"}}]}
-            if i["n"] == 3:
-                return {"tool_calls": [{"name": "browser_look", "arguments": {}}]}
-            if i["n"] == 4:
-                return {"tool_calls": [{"name": "goal_step", "arguments": {"id": "s1", "state": "done",
-                    "url": browser.url, "quote": "Die Überschrift"}}]}
-            return "Nächster Schritt folgt."
-
-        r.lena.reply = reply
-        r.say("Prüfe https://example.org/page")
-        r.idle()
-        path = pathlib.Path(r.env["MAG_ROOM_STATE"]) / "goals" / "lena.json"
-        before = json.loads(path.read_text())
-        self.assertEqual(before["plan"][0]["state"], "done")
-        steps = [p for m in r.messages() if m["from"] == "lena" for p in m.get("parts") or []
-                 if p["k"] == "step" and p["tool"] == "goal_step"]
-        self.assertEqual([p["state"] for p in steps], ["error", "ok"])
-        r.stop()
-        r.start()
-        self.assertEqual(json.loads(path.read_text())["plan"][0]["state"], "done")
-    def test_a_browser_goal_stays_open_and_blocks_for_a_login(self):
-        browser = FakeBrowser()
-        r = Room(MAG_ROOM_BROWSER_ADDR="127.0.0.1:%d" % browser.port, MAG_ROOM_VISION="lena")
-        self.addCleanup(r.close)
-        self.addCleanup(browser.close)
-        n = {"i": 0}
-
-        def work(body):
-            i = n["i"]
-            n["i"] += 1
-            if i == 0:
-                return {"content": "", "tool_calls": [{"name": "browser_open", "arguments": {"url": "https://www.amazon.de"}}]}
-            return "Ich tippe weiter, Satz %d." % i
-
-        r.lena.reply = work
-        r.say("Nenne fuer mich zwei Schrumpfschlauch transparent auf Amazon.de")
-        r.idle()
-        goal = json.loads((pathlib.Path(r.env["MAG_ROOM_STATE"]) / "goals" / "lena.json").read_text())
-        self.assertEqual(goal["state"], "active")
-        self.assertIn("Abschluss noch nicht verifiziert", " ".join(m.get("text", "") for m in r.messages() if m["from"] == "lena"))
-        # A question in between is answered; the goal stays open.
-        r.say("Und?")
-        r.idle()
-        self.assertEqual(json.loads((pathlib.Path(r.env["MAG_ROOM_STATE"]) / "goals" / "lena.json").read_text())["state"], "active")
-        # A login wall ends only through goal_blocked and the card, not a made-up result.
-        browser.password = True
-
-        checks = {"n": 0}
-
-        def blocked(body):
-            checks["n"] += 1
-            if checks["n"] == 2:
-                return {"content": "", "tool_calls": [{"name": "browser_look", "arguments": {}}]}
-            return {"content": "", "tool_calls": [{"name": "goal_blocked", "arguments": {"reason": "Die Seite will eine Anmeldung.", "kind": "login"}}]}
-
-        r.lena.reply = blocked
-        r.say("melde mich bei Amazon an")
-
-        def card():
-            for m in r.messages():
-                for p in m.get("parts") or []:
-                    if p.get("approval"):
-                        return p["approval"]
-            return None
-
-        r.wait(lambda: card(), "login card")
-        blocked_steps = [p for m in r.messages() if m["from"] == "lena" for p in m.get("parts") or [] if p["k"] == "step" and p["tool"] == "goal_blocked"]
-        self.assertGreaterEqual(len(blocked_steps), 2)
-        self.assertEqual(blocked_steps[0]["state"], "error")
-        self.assertIn("gesehenen Seite", blocked_steps[0]["output"])
-        self.assertEqual(card()["action"], "login")
-        self.assertEqual(r.api("POST", "/api/approval/" + card()["id"], {"decision": "cancel"})[0], 200)
-        r.idle()
-        goal = json.loads((pathlib.Path(r.env["MAG_ROOM_STATE"]) / "goals" / "lena.json").read_text())
-        self.assertEqual(goal["state"], "blocked")
-        said = " ".join(m.get("text", "") for m in r.messages() if m["from"] == "lena")
-        self.assertNotIn("bestellt", said)
-        # Trash ends it.
-        self.assertEqual(r.api("POST", "/api/room/clear", {})[0], 200)
-        r.idle()
-        goal = json.loads((pathlib.Path(r.env["MAG_ROOM_STATE"]) / "goals" / "lena.json").read_text())
-        self.assertEqual(goal, {}, "room clear removes the complete old goal")
-
     def _context_loop(self, r, order, shells):
         """Chris gives an order; Gemma runs `shells` long shell commands, then answers."""
         def call(command):
@@ -4482,13 +2211,6 @@ class RoomContract(unittest.TestCase):
         r.say("" + order)
         r.idle(60)
         return r.lena.chats()[before:]
-
-    @staticmethod
-    def _fixed_head(r):
-        """A dense tokenizer (one per character) for which the system prompt and
-        the tool list always count the same: a tool more or less in the room
-        does not move the budgets of these tests."""
-        r.lena.tokens = lambda text: 33000 + len(text) - len(text.partition("<|user|>")[0])
 
     def _assert_whole_pairs(self, messages):
         """Every tool call has its result and every result its call."""
@@ -4548,21 +2270,21 @@ class RoomContract(unittest.TestCase):
         (/apply-template + /tokenize) before it is sent; over the budget the old
         history goes first, then long tool results are cut, the order and whole
         tool pairs stay, and what still does not fit is a clear error."""
-        r = Room(connect_events=False, MAG_ROOM_CTX_TOKENS="52000")
+        r = Room(connect_events=False, MAG_ROOM_CTX_TOKENS="30000")
         self.addCleanup(r.close)
-        self._fixed_head(r)
+        r.lena.chars_per_token = 1  # a dense tokenizer: the prompt is large in tokens
         r.lena.reply = lambda body: "Notiert."
         for i in range(3):
             r.say("Alte Notiz %d: " % i + ("Vorgeschichte%d " % i) * 220)
             r.idle()
         order = "Untersuche die Messwerte und fasse sie zusammen"
-        chats = self._context_loop(r, order, 3)
-        self.assertEqual(len(chats), 4)
+        chats = self._context_loop(r, order, 5)
+        self.assertEqual(len(chats), 6)
         # Every prompt was counted by the server before it went out, and none
         # was larger than the budget: the server never had to refuse one.
         self.assertGreaterEqual(len(r.lena.counted), len(r.lena.chats()))
         for body in chats:
-            self.assertLessEqual(r.lena.tokens(r.lena.render(body)), 52000)
+            self.assertLessEqual(r.lena.tokens(r.lena.render(body)), 30000)
             self.assertLessEqual(body["max_tokens"], 8192)
             sent = json.dumps(body["messages"], ensure_ascii=False)
             self.assertIn(order, sent)  # the order stays
@@ -4581,17 +2303,15 @@ class RoomContract(unittest.TestCase):
         # The server's slot holds less than the room believed: it refuses
         # once, names its context, and the room fits the prompt to it. Here
         # even the bare request does not fit: a clear error, no crash.
-        r.lena.n_ctx = 30000
+        r.lena.n_ctx = 9000
         r.lena.reply = lambda body: "Das darf nicht ankommen."
         r.say("Und jetzt?")
         r.idle()
         self.assertEqual(r.lena.overflowed, 1)
         log = (r.tmp / "magroom.log").read_text()
-        self.assertIn("server context is 30000 tokens", log)
         self.assertIn("still over the budget", log)
         said = json.dumps(r.messages()[-1], ensure_ascii=False)
         self.assertIn("zu lang für das Modell", said)
-        self.assertIn("Der Auftrag bleibt offen", said)
         self.assertNotIn("Das darf nicht ankommen", said)
 
     def test_agent_loop_fits_the_prompt_to_the_context_the_server_names(self):
@@ -4600,8 +2320,8 @@ class RoomContract(unittest.TestCase):
         done in the same turn."""
         r = Room(connect_events=False, MAG_ROOM_CTX_TOKENS="200000")
         self.addCleanup(r.close)
-        self._fixed_head(r)
-        r.lena.n_ctx = 64000
+        r.lena.chars_per_token = 1
+        r.lena.n_ctx = 44000
         r.lena.reply = lambda body: "Notiert."
         for i in range(3):
             r.say("Alte Notiz %d: " % i + ("Vorgeschichte%d " % i) * 220)
@@ -4609,9 +2329,9 @@ class RoomContract(unittest.TestCase):
         chats = self._context_loop(r, "Untersuche die Messwerte", 4)
         self.assertEqual(r.lena.overflowed, 1)
         log = (r.tmp / "magroom.log").read_text()
-        self.assertIn("server context is 64000 tokens", log)
-        for body in chats[-2:]:
-            self.assertLessEqual(r.lena.tokens(r.lena.render(body)), 64000 - 16384)
+        self.assertIn("/%d tokens (counted)" % (44000 - 16384), log)
+        for body in chats[-1:]:
+            self.assertLessEqual(r.lena.tokens(r.lena.render(body)), 44000 - 16384)
             self._assert_whole_pairs(body["messages"])
         self.assertEqual(r.messages()[-1]["text"], "Fertig.")
 

@@ -2,10 +2,10 @@
 // stream, and the small bridge the bot VMs may reach.
 #pragma once
 #include "auth.hpp"
+#include "backup.hpp"
 #include "engine.hpp"
 #include "idol.hpp"
 #include "push.hpp"
-#include "vault.hpp"
 
 #include <regex>
 #include <set>
@@ -14,10 +14,8 @@ namespace mag {
 
 class Api {
 public:
-  Api(Room &room, Engine &engine, vm::Guests &guests, Idol &idol, Plugins &plugins, auth::Gate &gate, Push &push, Assist &assist,
-      Vault &vault)
-      : room_(room), engine_(engine), guests_(guests), idol_(idol), plugins_(plugins), gate_(gate), push_(push), assist_(assist),
-        vault_(vault) {
+  Api(Room &room, Engine &engine, vm::Guests &guests, Idol &idol, Plugins &plugins, auth::Gate &gate, Push &push, Assist &assist)
+      : room_(room), engine_(engine), guests_(guests), idol_(idol), plugins_(plugins), gate_(gate), push_(push), assist_(assist) {
     // The version is the cache key of every asset: it must change with each
     // release. A release carries its commit; outside a release (tests,
     // development) the environment or the start time stands in.
@@ -99,11 +97,6 @@ public:
       if (starts_with(p, "/static/") || starts_with(p, "/app/")) return static_file(fd, r);
       if (p == "/api/state") return state(fd, r, who);
       if (p == "/api/messages") return messages(fd, r);
-      // Never put private orientation in the shared state/messages/SSE payload.
-      if (p == "/api/self-orientation") {
-        if (!who.owner()) return http::send_error(fd, 403, "Nur für den Besitzer");
-        return http::send_json(fd, 200, room_.self_orientation(r.param("message")), {{"Cache-Control", "private, no-store"}});
-      }
       if (p == "/api/events") return events(fd);
       if (starts_with(p, "/api/file/") && ends_with(p, "/thumb")) return file_thumb(fd, url_decode(p.substr(10, p.size() - 10 - 6)));
       if (starts_with(p, "/api/file/") && ends_with(p, "/excerpt")) return file_excerpt(fd, url_decode(p.substr(10, p.size() - 10 - 8)));
@@ -113,34 +106,14 @@ public:
       if (starts_with(p, "/api/screen/")) return screen(fd, r);
       if (p == "/api/push/vapid") return http::send_json(fd, 200, push_.vapid());
       if (starts_with(p, "/api/site/")) return site_file(fd, r);
-      if (starts_with(p, "/api/bot/") && ends_with(p, "/self")) {
-        if (!who.owner()) return http::send_error(fd, 403, "Nur für den Besitzer");
-        const Val bot = room_.bot(bot_of(p));
-        if (!bot.isObj()) return http::send_error(fd, 404, "Bot nicht gefunden");
-        Val self = Val::object();
-        const Val *saved = bot.find("self");
-        self["narrator"] = saved ? jstr(*saved, "narrator") : "";
-        return http::send_json(fd, 200, self, {{"Cache-Control", "private, no-store"}});
-      }
-      if (starts_with(p, "/api/bot/") && ends_with(p, "/will")) {
-        if (!who.owner()) return http::send_error(fd, 403, "Nur für den Besitzer");
-        const Val w = room_.will(bot_of(p));
-        if (!w.isObj()) return http::send_error(fd, 404, "Bot nicht gefunden");
-        return http::send_json(fd, 200, w, {{"Cache-Control", "private, no-store"}});
-      }
       if (starts_with(p, "/api/bot/") && ends_with(p, "/memory")) return memory_get(fd, r);
-      if (p == "/api/skills") { Val v = Val::object(); v["skills"] = room_.skills(); return http::send_json(fd, 200, v); }
       if (p == "/api/routines") {
-        // The routines with when they run next, and the rules of approval with what was spent today.
         Val v = Val::object(), list = Val::array();
-        const Val all = assist_.routines();
-        for (auto r : all.asArr()) {
+        for (auto r : assist_.routines().asArr()) {
           r["when_text"] = Assist::describe_when(r["when"]);
           list.push(r);
         }
         v["routines"] = list;
-        v["rules"] = assist_.rules();
-        if (who.owner()) v["journal"] = assist_.journal_tail();
         return http::send_json(fd, 200, v);
       }
       if (p == "/api/plugins") {
@@ -149,15 +122,8 @@ public:
         v["plugins"] = plugins_.list();
         return http::send_json(fd, 200, v);
       }
-      if (p == "/api/pay/cards") {
-        // Chris's saved cards as the page shows them: brand, last four digits, expiry, name.
-        if (!who.owner()) return http::send_error(fd, 403, "Nur für den Besitzer");
-        Val v = Val::object();
-        v["cards"] = vault_.list();
-        return http::send_json(fd, 200, v);
-      }
       if (p == "/api/system") return system_info(fd);
-      if (p == "/api/backup") return http::send_json(fd, 200, backup::status(room_, guests_));
+      if (p == "/api/backup") return http::send_json(fd, 200, backup::status());
       if (starts_with(p, "/api/vm/")) {
         if (!who.owner()) return http::send_error(fd, 403, "Nur für den Besitzer");
         if (ends_with(p, "/files")) return vm_files(fd, r);
@@ -321,14 +287,8 @@ public:
     // Destructive or configuring: the owner only.
     if (!who.owner()) return http::send_error(fd, 403, "Nur für den Besitzer");
     if (r.method == "POST" && p == "/api/room/clear") return clear(fd);
-    if (r.method == "POST" && starts_with(p, "/api/file/") && ends_with(p, "/describe")) {
-      // A fresh look at a picture whose description is wrong.
-      if (!engine_.redescribe(url_decode(p.substr(10, p.size() - 10 - 9)))) return http::send_error(fd, 404, "Bild nicht gefunden");
-      return http::send_ok(fd);
-    }
     if (r.method == "DELETE" && starts_with(p, "/api/message/")) return remove(fd, p.substr(13));
     if (r.method == "PUT" && p == "/api/settings") return put_settings(fd, r);
-    if (r.method == "PUT" && starts_with(p, "/api/bot/") && ends_with(p, "/will")) return put_will(fd, r);
     if (r.method == "PUT" && starts_with(p, "/api/bot/")) return put_bot(fd, r);
     if (r.method == "POST" && starts_with(p, "/api/bot/") && ends_with(p, "/model")) return model_control(fd, r);
     if (r.method == "POST" && starts_with(p, "/api/bot/") && ends_with(p, "/vm")) {
@@ -347,38 +307,8 @@ public:
       if (!plugins_.decide(id, decision) && !assist_.decide(id, decision)) return http::send_error(fd, 409, "Diese Freigabe wartet nicht mehr");
       return http::send_ok(fd);
     }
-    if (starts_with(p, "/api/pay/cards")) {
-      // Chris's saved cards: brand and last four digits out, a whole card in, sealed.
-      if (r.method == "DELETE" && p.size() > 15) return vault_.remove(p.substr(15)) ? http::send_ok(fd) : http::send_error(fd, 404, "Karte nicht gefunden");
-      if (r.method == "POST") {
-        Val in = jparse(r.body);
-        const std::string why = vault_.add(jstr(in, "number"), jstr(in, "exp"), jstr(in, "name"));
-        in = Val();
-        if (!why.empty()) return http::send_error(fd, 422, why);
-        Val v = Val::object();
-        v["cards"] = vault_.list();
-        return http::send_json(fd, 200, v);
-      }
-    }
-    if (r.method == "POST" && starts_with(p, "/api/pay/fill/")) {
-      // At a checkout in a bot's browser: the chosen card, with the security
-      // code Chris gives now, typed into the page by the room.
-      const Val card = assist_.waiting_card(p.substr(14));
-      if (!card.isObj() || jstr(card, "action") != "pay") return http::send_error(fd, 409, "Diese Bezahlung wartet nicht mehr");
-      Val in = jparse(r.body);
-      Val saved = vault_.open(jstr(in, "card"));
-      std::string cvc = jstr(in, "cvc");
-      in = Val();
-      if (!saved.isObj()) return http::send_error(fd, 404, "Karte nicht gefunden");
-      const std::string why = fill_card(jstr(room_.bot(jstr(card, "bot")), "vm"), saved, cvc, card);
-      saved = Val();
-      std::fill(cvc.begin(), cvc.end(), '\0');
-      if (!why.empty()) return http::send_error(fd, 422, why);
-      assist_.decide(jstr(card, "id"), "done");
-      return http::send_ok(fd);
-    }
     if (r.method == "POST" && p == "/api/routines") {
-      // A job Chris sets up himself in a bot's sheet ({name, instruction, when, bot}): no card, he is the one who allows.
+      // A job Chris sets up himself: no card, he is the one who allows.
       const Val in = jparse(r.body);
       Val made;
       const std::string why = assist_.add(in, jstr(in, "bot"), made);
@@ -407,8 +337,6 @@ public:
       const std::string why = assist_.act(url_decode(rest), what);
       return why.empty() ? http::send_ok(fd) : http::send_error(fd, 404, why);
     }
-    if (r.method == "DELETE" && starts_with(p, "/api/skills/"))
-      return room_.remove_skill(url_decode(p.substr(12))) ? http::send_ok(fd) : http::send_error(fd, 404, "Skill nicht gefunden");
     // The owner's own look into a bot's VM: a terminal and its files.
     if (r.method == "POST" && starts_with(p, "/api/vm/") && ends_with(p, "/reset")) {
       // The bot back to its first day: a fresh VM, nothing remembered.
@@ -419,7 +347,7 @@ public:
     }
     if (r.method == "POST" && p == "/api/backup") {
       // Everything now: the room, Gitea and configuration, and every bot VM.
-      const std::string why = backup::start(guests_, jstr(jparse(r.body), "scope") == "system");
+      const std::string why = backup::start(guests_);
       return why.empty() ? http::send_ok(fd) : http::send_error(fd, 409, why);
     }
     if (r.method == "POST" && starts_with(p, "/api/vm/") && ends_with(p, "/save")) {
@@ -455,7 +383,6 @@ private:
   auth::Gate &gate_;
   Push &push_;
   Assist &assist_;
-  Vault &vault_;
   std::string version_, web_;
   // Serializes check/start/record of a retried H3 segment.
   std::mutex video_retry_mu_;
@@ -737,7 +664,7 @@ private:
       // A picture or a video is an order for the worker, like a 3D order above:
       // the bot reads it as context and is not asked, so it does not answer
       // and does not order the same thing again.
-      engine_.on_human(stored);
+      engine_.on_human();
     }
     http::send_json(fd, 201, out);
   }
@@ -765,69 +692,6 @@ private:
     v["removed"] = (double)removed.size();
     v["bots"] = report;
     http::send_json(fd, 200, v);
-  }
-
-  // Types a saved card into the checkout in a bot's browser. Fields the page
-  // itself has are found by their names; a card form in a frame of the
-  // payment provider is reached by the field the bot named (its number or
-  // point): clicked, the number typed, then Tab and each further field in
-  // the order the bot gave. Nothing of it is logged or returned.
-  std::string fill_card(const std::string &vm, const Val &saved, const std::string &cvc, const Val &card) {
-    if (!vm::valid_name(vm)) return "Dieser Bot hat keinen Browser.";
-    const auto type = [&](const Val &target, const std::string &text) {
-      Val body = Val::object();
-      body["text"] = text;
-      if (target.find("n")) body["n"] = jnum(target, "n");
-      return guests_.browser(vm, "POST", "/type", mj::dump(body), 60, nullptr).status == 200;
-    };
-    const std::string number = jstr(saved, "number"), exp = jstr(saved, "exp"), name = jstr(saved, "name");
-    // 1. Fields of the page itself, by their names.
-    const auto r = guests_.browser(vm, "GET", "/elements", "", 30, nullptr);
-    if (r.status != 200) return "Der Browser des Bots antwortet nicht.";
-    const Val v = jparse(r.body);
-    int n_number = 0, n_exp = 0, n_cvc = 0, n_name = 0;
-    static const std::regex is_number("kartennummer|card ?number|cardnumber|cc-?number|nummer der karte", std::regex::icase),
-        is_exp("ablauf|gültig|expir|mm ?/ ?(yy|jj)|cc-?exp", std::regex::icase), is_cvc("cvc|cvv|prüf|sicherheitscode|security code|cc-?csc", std::regex::icase),
-        is_name("inhaber|name on card|cardholder|cc-?name|name auf der karte", std::regex::icase);
-    if (const Val *els = v.find("elements"); els && els->isArr())
-      for (auto &e : els->asArr()) {
-        const std::string kind = jstr(e, "kind"), label = jstr(e, "label");
-        if (kind != "text" && kind != "tel" && kind != "number" && kind != "password") continue;
-        const int n = (int)jnum(e, "n");
-        if (!n_number && std::regex_search(label, is_number)) n_number = n;
-        else if (!n_exp && std::regex_search(label, is_exp)) n_exp = n;
-        else if (!n_cvc && std::regex_search(label, is_cvc)) n_cvc = n;
-        else if (!n_name && std::regex_search(label, is_name)) n_name = n;
-      }
-    const auto at = [](int n) { Val t = Val::object(); t["n"] = (double)n; return t; };
-    if (n_number) {
-      if (!type(at(n_number), number)) return "Die Kartennummer ließ sich nicht eintragen.";
-      if (n_exp && !type(at(n_exp), exp)) return "Das Ablaufdatum ließ sich nicht eintragen.";
-      if (n_cvc && !cvc.empty() && !type(at(n_cvc), cvc)) return "Die Prüfnummer ließ sich nicht eintragen.";
-      if (n_name && !name.empty() && !type(at(n_name), name)) return "Der Name ließ sich nicht eintragen.";
-      return "";
-    }
-    // 2. A form in a frame: by the field the bot named, then Tab from field to field.
-    const Val target = Assist::at(card, "target");
-    if (!target.isObj() || (!target.find("n") && !target.find("x"))) return "Das Kartenfeld ist auf der Seite nicht zu finden. Übernimm den Browser selbst.";
-    Val click = Val::object();
-    for (const char *k : {"n", "x", "y"}) if (target.find(k)) click[k] = jnum(target, k);
-    if (guests_.browser(vm, "POST", "/click", mj::dump(click), 45, nullptr).status != 200) return "Das Kartenfeld ließ sich nicht anklicken.";
-    usleep(300000);
-    if (!type(Val::object(), number)) return "Die Kartennummer ließ sich nicht eintragen.";
-    std::vector<std::string> order = {"exp", "cvc", "name"};
-    if (const Val *o = card.find("order"); o && o->isArr() && !o->asArr().empty()) {
-      order.clear();
-      for (auto &x : o->asArr()) if (x.type == Val::STR) order.push_back(x.asStr());
-    }
-    for (auto &field : order) {
-      const std::string text = field == "exp" ? exp : field == "cvc" ? cvc : field == "name" ? name : "";
-      if (text.empty()) continue;
-      guests_.browser(vm, "GET", "/key?key=Tab", "", 30, nullptr);
-      usleep(150000);
-      if (!type(Val::object(), text)) return "Ein Kartenfeld ließ sich nicht eintragen.";
-    }
-    return "";
   }
 
   // ---- files --------------------------------------------------------------
@@ -1181,7 +1045,7 @@ private:
         }
         if (zipok && fsync(zipfd) != 0) zipok = false;
         if (::close(zipfd) != 0) zipok = false;
-        if (!zipok || file_size(temp) != at || ::rename(temp.c_str(), target.c_str()) != 0 ||
+        if (!zipok || (uint64_t)file_size(temp) != at || ::rename(temp.c_str(), target.c_str()) != 0 ||
             stat(target.c_str(), &st) != 0) {
           unlink(temp.c_str());
           return http::send_error(fd, 500, "ZIP konnte nicht vollständig erstellt werden");
@@ -1280,19 +1144,16 @@ private:
   }
 
   // ---- settings and bots --------------------------------------------------
+  // Two switches: {"web": bool} and {"assist": {"auto": bool}}.
   void put_settings(int fd, const http::Request &r) {
     const Val in = jparse(r.body);
-    if (!in.isObj()) return http::send_error(fd, 400, "JSON erwartet");
-    bool net = false;
+    const Val *web = in.find("web"), *assist = in.find("assist"), *free = assist ? assist->find("auto") : nullptr;
+    if ((!web || web->type != Val::BOOL) && (!free || free->type != Val::BOOL)) return http::send_error(fd, 400, "web oder assist.auto fehlt");
     if (!room_.update_settings([&](Val &s) {
-      if (const Val *v = in.find("auto_chat"); v && v->type == Val::BOOL) s["auto_chat"] = v->b;
-      if (const Val *v = in.find("auto_chat_visible"); v && v->type == Val::BOOL) s["auto_chat_visible"] = v->b;
-      if (const Val *v = in.find("pass_enabled"); v && v->type == Val::BOOL) s["pass_enabled"] = v->b;
-      if (const Val *v = in.find("show_will_line"); v && v->type == Val::BOOL) s["show_will_line"] = v->b;
-      if (const Val *v = in.find("web"); v && v->type == Val::BOOL) { s["web"] = v->b; net = true; }
-      if (const Val *v = in.find("assist"); v && v->isObj()) s["assist"] = Assist::clean_rules(*v);
+      if (web && web->type == Val::BOOL) s["web"] = web->b;
+      if (free && free->type == Val::BOOL) s["assist"]["auto"] = free->b;
     })) return http::send_error(fd, 503, "Einstellungen nicht gespeichert.");
-    if (net) engine_.apply_netmode();
+    if (web) engine_.apply_netmode();
     engine_.settings_changed();
     http::send_json(fd, 200, room_.settings());
   }
@@ -1302,40 +1163,10 @@ private:
     return rest.substr(0, rest.find('/'));
   }
 
-  // Owner-written goals cannot be overwritten by autonomous will_set.
-  void put_will(int fd, const http::Request &r) {
-    const Val in = jparse(r.body);
-    const std::string id = bot_of(r.path);
-    if (!in.isObj()) return http::send_error(fd, 400, "JSON erwartet");
-    const std::string action = jstr(in, "action", "save");
-    if (action != "save" && action != "hold" && action != "drop")
-      return http::send_error(fd, 400, "Unbekannte Aktion");
-    if (action == "save" && (trim(jstr(in, "text")).empty() || trim(jstr(in, "done_when")).empty()))
-      return http::send_error(fd, 400, "Ziel und Abschlusskriterium erforderlich");
-    const bool ok = room_.update_will(id, [&](Val &w) {
-      if (action == "drop") { w = Room::empty_will(); return true; }
-      if (action == "hold") { w["status"] = "held"; return true; }
-      w = Room::empty_will();
-      w["text"] = clip(trim(jstr(in, "text")), 800);
-      w["done_when"] = clip(trim(jstr(in, "done_when")), 600);
-      w["by"] = "owner"; w["status"] = "open";
-      return true;
-    });
-    if (!ok) return http::send_error(fd, 404, "Bot nicht gefunden oder Speichern fehlgeschlagen");
-    http::send_json(fd, 200, room_.will(id), {{"Cache-Control", "private, no-store"}});
-  }
-
   void put_bot(int fd, const http::Request &r) {
     const Val in = jparse(r.body);
     const std::string id = bot_of(r.path);
     if (!in.isObj()) return http::send_error(fd, 400, "JSON erwartet");
-    // Validate the entire private profile patch before changing anything.
-    // Only these three string fields are accepted; absent fields are untouched.
-    if (const Val *self = in.find("self")) {
-      if (!self->isObj()) return http::send_error(fd, 400, "Selbstbeschreibung muss ein Objekt sein");
-      if (const Val *v = self->find("narrator"); v && v->type != Val::STR)
-        return http::send_error(fd, 400, "Erzähler muss Text sein");
-    }
     // The name is the one source of truth: the address of the bot's site
     // follows it, and what it was called before keeps leading there.
     std::string rename, slug;
@@ -1343,11 +1174,6 @@ private:
       rename = trim(v->str);
       slug = lower(rename);
       const std::string problem = site::name_problem(rename);
-      if (!problem.empty()) return http::send_error(fd, 400, problem);
-    }
-    // Which plugins the bot may use, and how freely.
-    if (const Val *v = in.find("plugins")) {
-      const std::string problem = plugins_.bind(id, *v);
       if (!problem.empty()) return http::send_error(fd, 400, problem);
     }
     bool disabled = false, renamed = false;
@@ -1369,11 +1195,6 @@ private:
       if (const Val *v = in.find("enabled"); v && v->type == Val::BOOL) { b["enabled"] = v->b; disabled = !v->b; }
       if (const Val *v = in.find("thinking"); v && v->type == Val::BOOL) b["thinking"] = v->b;
       if (const Val *v = in.find("persona"); v && v->type == Val::STR) b["persona"] = clip(v->str, 2000);
-      if (const Val *self = in.find("self"); self && self->isObj()) {
-        if (!b["self"].isObj()) b["self"] = Val::object();
-        if (const Val *v = self->find("narrator"); v && v->type == Val::STR)
-          b["self"]["narrator"] = clip(v->str, 1200);
-      }
     });
     if (!ok) return http::send_error(fd, 503, "Bot-Einstellungen nicht gespeichert.");
     if (renamed) engine_.sync_vm_contexts();

@@ -1,8 +1,6 @@
 #pragma once
-// What must not reach the chat from a model's answer: the bare token PASS
-// (the bot's invisible way to leave a turn of its own out), meta lines a
-// model writes instead of it, an answer that is only a name, and the
-// speaker head of the prompt copied into the answer.
+// What must not reach the chat from a model's answer: an answer that is only
+// a name, and the speaker head of the prompt copied into the answer.
 // Pure, CPU-free helpers shared with tests/test_reply_filter.cpp.
 #include <algorithm>
 #include <cctype>
@@ -16,54 +14,14 @@ inline std::string lower(std::string s) {
   for (char &c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
   return s;
 }
-inline bool word_char(unsigned char c) { return std::isalnum(c) || c == '_' || c >= 0x80; }
 
-// The bot leaves a turn of its own out: the answer is the bare token PASS.
-// Strip wrapping brackets/markup/punctuation: "[PASS]", "(pass)", "<PASS>".
+// Without wrapping brackets, markup and punctuation: "[Nemotron]", "**Chris:**".
 inline std::string bare_token(const std::string &s) {
   static const char *junk = " \r\n\t*_`\"'.!?:;,@[](){}<>-";
   const auto x = s.find_first_not_of(junk);
   if (x == std::string::npos) return "";
   const auto y = s.find_last_not_of(junk);
   return s.substr(x, y - x + 1);
-}
-// Same words as an earlier line of this chain (case/space/punctuation-blind).
-inline std::string norm_reply(const std::string &text) {
-  std::string out;
-  bool sp = false;
-  for (unsigned char c : text) {
-    if (std::isalnum(c) || c >= 0x80) { if (sp && !out.empty()) out.push_back(' '); sp = false; out.push_back(static_cast<char>(std::tolower(c))); }
-    else sp = true;
-  }
-  return out;
-}
-// Meta lines a model writes instead of PASS. Never chat content: live
-// 2026-11-06/07 a bot chipped in with "Kein Content" (posted), and the three
-// copies in its own wire made it repeat that; another answered with a bare
-// room control marker "[[MAG:ENDE]]" (words "mag ende").
-inline const std::vector<std::string> &silent_markers() {
-  // Only phrases no human answer consists of ("Keine Antwort." can be one).
-  static const std::vector<std::string> m = {"kein content", "no content",
-                                             "mag ende", "mag weiter"};
-  return m;
-}
-inline bool is_pass(const std::string &text) {
-  if (lower(bare_token(text)) == "pass") return true; // **[PASS]**, <pass>, (Pass).
-  const std::string words = norm_reply(text);
-  for (const auto &m : silent_markers())
-    if (words == m) return true; // "Kein Content", "*kein Inhalt.*"
-  const auto a = text.find_first_not_of(" \r\n\t*_`\"'.");
-  if (a == std::string::npos) return text.find_first_not_of(" \r\n\t") == std::string::npos;
-  const auto b = text.find_last_not_of(" \r\n\t*_`\"'.!");
-  std::string core = lower(text.substr(a, b - a + 1));
-  if (core == "[pass]" || core == "(pass)") return true; // live 21:29: "[PASS]"
-  if (core.size() > 2 && core.front() == '[') { // "[Name] PASS"
-    const auto c = core.find(']');
-    if (c != std::string::npos) core = core.substr(c + 1);
-    const auto s = core.find_first_not_of(" ");
-    core = s == std::string::npos ? "" : core.substr(s);
-  }
-  return core == "pass" || core == "(pass)" || core == "[pass]";
 }
 
 // A reply that is only a participant name ("Nemotron", "[Nemotron]", "**Chris:**"):
@@ -166,37 +124,4 @@ inline bool maybe_name_only(const std::string &partial, const std::vector<std::s
   }
   return false;
 }
-// "PASS" on its own first line followed by more text: a model on the append-only
-// complement wire sometimes continues with an invented transcript
-// ("PASS\n\n- User: ..."). The first line decides.
-inline bool leading_pass(const std::string &text) {
-  const auto a = text.find_first_not_of(" \r\n\t");
-  if (a == std::string::npos) return false;
-  const auto nl = text.find('\n', a);
-  if (nl == std::string::npos) return false;
-  return is_pass(text.substr(a, nl - a));
-}
-// While streaming: could this still turn into PASS? Then do not reveal yet.
-inline bool maybe_pass(const std::string &partial) {
-  if (leading_pass(partial)) return true; // "PASS\n..." is never shown
-  std::string t = lower(partial);
-  auto a = t.find_first_not_of(" \r\n\t*_`\"'(");
-  if (a == std::string::npos) return true;
-  t = t.substr(a);
-  if (!t.empty() && t.front() == '[') { // "[Name] PASS"
-    const auto c = t.find(']');
-    if (c == std::string::npos) return t.size() < 64;
-    t = t.substr(c + 1);
-    a = t.find_first_not_of(" \r\n\t*_`\"'(");
-    if (a == std::string::npos) return true;
-    t = t.substr(a);
-  }
-  if (std::string("pass").rfind(t, 0) == 0) return true; // "p", "pa", ...
-  if (t.size() < 32) // "Kein Con" may still become the "Kein Content" marker
-    for (const auto &m : silent_markers())
-      if (m.rfind(t, 0) == 0 || norm_reply(t) == m) return true;
-  return t.rfind("pass", 0) == 0 && t.size() <= 8 &&
-         (t.size() == 4 || !word_char((unsigned char)t[4]));
-}
-
 } // namespace reply

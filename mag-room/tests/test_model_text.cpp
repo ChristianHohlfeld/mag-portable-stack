@@ -3,8 +3,7 @@
 // round, and the arguments of a tool call are a JSON object or marked.
 #include <unistd.h>
 #include "../native/llm.hpp"
-#include "../native/goal.hpp"
-#include "../native/state_driver.hpp"
+#include "../native/rescue.hpp"
 #include <cstdio>
 using namespace mag;
 using namespace mag::llm;
@@ -149,109 +148,20 @@ int main() {
     c.feed(raw, text, thought);
     c.flush(text, thought);
     CHECK(text.empty() && thought.empty());
-    const goal::Rescue got = goal::rescue(raw, tools);
+    const Rescue got = rescue(raw, tools);
     CHECK(got.markup && got.calls.size() == 1 && got.calls[0].name == "browser_click");
     CHECK(jnum(jparse(got.calls[0].arguments), "n") == 28);
     // What the schema calls a string stays one, whatever it looks like.
-    const goal::Rescue typed = goal::rescue(call("browser_type", "<parameter=text>\n2024\n</parameter>\n<parameter=n>\n1\n</parameter>\n"), tools);
+    const Rescue typed = rescue(call("browser_type", "<parameter=text>\n2024\n</parameter>\n<parameter=n>\n1\n</parameter>\n"), tools);
     CHECK(typed.calls.size() == 1 && jstr(jparse(typed.calls[0].arguments), "text") == "2024" && jnum(jparse(typed.calls[0].arguments), "n") == 1);
     std::string why;
-    CHECK(goal::args_ok(tools, typed.calls[0], why));
-    const goal::Rescue two = goal::rescue(raw + call("browser_click", "<parameter=n>\n2\n</parameter>\n"), tools);
+    CHECK(args_ok(tools, typed.calls[0], why));
+    const Rescue two = rescue(raw + call("browser_click", "<parameter=n>\n2\n</parameter>\n"), tools);
     CHECK(two.calls.size() == 2);
-    const goal::Rescue cut = goal::rescue("<tool_call>\n<function=browser_click>\n<parameter=n>\n28", tools);
+    const Rescue cut = rescue("<tool_call>\n<function=browser_click>\n<parameter=n>\n28", tools);
     CHECK(cut.markup && cut.calls.empty());
-    CHECK(!goal::rescue("Ich klicke auf Element 28.", tools).markup);
+    CHECK(!rescue("Ich klicke auf Element 28.", tools).markup);
   }
-  // Status questions are not a new task; a shop request and a correction are.
-  {
-    CHECK(goal::classify("Done?") == goal::Kind::Status);
-    CHECK(goal::classify("Und?") == goal::Kind::Status);
-    CHECK(goal::classify("Hallo") == goal::Kind::Status);
-    CHECK(goal::classify("Nenne fuer mich zwei Schrumpfschlauch transparent auf Amazon.de 18650") == goal::Kind::Task);
-    CHECK(goal::classify("Nicht 2 Stueck sondern 2s") == goal::Kind::Correction);
-    CHECK(goal::needs_items("Schrumpfschlauch auf Amazon.de"));
-  }
-  // Compact keeps the goal, the correction and the latest page, and drops an older page dump.
-  {
-    Val msgs = Val::array();
-    Val sys = Val::object();
-    sys["role"] = "system";
-    sys["content"] = "system";
-    msgs.push(sys);
-    Val user = Val::object();
-    user["role"] = "user";
-    user["content"] = "Chris: @Lena Nenne fuer mich zwei Schrumpfschlauch transparent auf Amazon.de";
-    msgs.push(user);
-    auto dump = [](const std::string &marker) {
-      Val a = Val::object(), t = Val::object();
-      a["role"] = "assistant";
-      a["content"] = "";
-      a["tool_calls"] = Val::array();
-      t["role"] = "tool";
-      t["content"] = "Seite-Version: 1\nURL: https://www.amazon.de/s?k=schlauch\nElemente\n" + marker + std::string(3000, 'x');
-      return std::pair<Val, Val>{a, t};
-    };
-    for (const char *m : {"OLDDUMPzzzz", "MIDPAGE", "LASTPAGEZZ"}) {
-      auto p = dump(m);
-      msgs.push(p.first);
-      msgs.push(p.second);
-    }
-    Val fix = Val::object();
-    fix["role"] = "user";
-    fix["content"] = "Nicht 2 Stueck sondern 2s";
-    msgs.push(fix);
-    Val goal = Val::object();
-    goal::begin(goal, "lena", "Nenne fuer mich zwei Schrumpfschlauch transparent auf Amazon.de");
-    goal::correct(goal, "Nicht 2 Stueck sondern 2s");
-    CHECK(goal::shrink(msgs, goal, 400) > 0);
-    const std::string flat = mj::dump(msgs);
-    CHECK(flat.find("Schrumpfschlauch") != std::string::npos);
-    CHECK(flat.find("Nicht 2 Stueck sondern 2s") != std::string::npos);
-    CHECK(flat.find("LASTPAGEZZ") != std::string::npos);
-    CHECK(flat.find("OLDDUMPzzzz") == std::string::npos);
-  }
-
-  // Directional controller: observations, cycles, migration and persistence.
-  {
-    Val d = Val::object(), file = Val::object();
-    state_driver::orient(d, "aim", "Improve code", "Tests and real behavior");
-    file["kind"] = "write_verified";
-    file["path"] = "/home/bot/code.cpp";
-    file["sha256"] = "hash-A";
-    file["bytes"] = 10;
-    auto a = state_driver::observe(d, "write_file", "write-A", file, Val(), true, "", 8);
-    CHECK(a.novel && a.changed && !a.yield);
-    file["kind"] = "read_verified";
-    auto b = state_driver::observe(d, "read_file", "read-A", file, Val(), true, "", 8);
-    CHECK(!b.novel && !b.changed && b.stagnant == 1);
-    file["sha256"] = "hash-B";
-    CHECK(state_driver::observe(d, "read_file", "read-A", file, Val(), true, "", 8).novel);
-    file["sha256"] = "hash-A";
-    auto c = state_driver::observe(d, "read_file", "read-A", file, Val(), true, "", 8);
-    CHECK(c.revisit && !c.novel && c.changed);
-    d = jparse(mj::dump(d));
-    CHECK(jnum(d, "revision") == 4);
-    for (int i = 0; i < 6; ++i)
-      CHECK(!state_driver::observe(d, "read_file", "read-A", file, Val(), true, "", 8).yield);
-    CHECK(state_driver::observe(d, "read_file", "read-A", file, Val(), true, "", 8).yield);
-    CHECK(jstr(d, "aim") == "Improve code" && jnum(d, "strategy") == 1);
-    state_driver::orient(d, "revised", "Improve usability", "Fewer defects");
-    CHECK(d["facts"].isObj() && d["facts"].size() == 1 && d["history"].size() == 0);
-  }
-  {
-    Val d = Val::object();
-    state_driver::orient(d, "browser", "Find result", "Evidence");
-    Val page = jparse(R"({"url":"https://example.org","elements":[{"n":1,"label":"Item","kind":"link","x":1}]})");
-    CHECK(state_driver::observe(d, "browser_look", "look", Val(), page, true, "", 8).novel);
-    page["elements"].arr->front()["n"] = 27;
-    page["elements"].arr->front()["x"] = 50;
-    CHECK(!state_driver::observe(d, "browser_look", "look", Val(), page, true, "", 8).novel);
-    page["elements"].arr->front()["label"] = "Another item";
-    CHECK(state_driver::observe(d, "browser_click", "click", Val(), page, false, "stale element", 8).novel);
-    CHECK(!state_driver::observe(d, "browser_click", "click2", Val(), Val(), false, "unconfirmed", 8).novel);
-  }
-
   // The context budget of a prompt (llm.hpp, prompt size).
   {
     CHECK(active_prompt_limit(17412, 65536, true) == 49152);

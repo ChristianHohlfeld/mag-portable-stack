@@ -840,7 +840,7 @@ int main(int argc, char **argv) {
           if (!(focus.find("editable") && focus.find("editable")->asBool()))
             throw std::runtime_error("No editable field has focus; choose field n or selector from browser_look");
           if (focus.find("private") && focus.find("private")->asBool())
-            throw std::runtime_error("Private input: use browser_login or browser_pay, never browser_type");
+            throw std::runtime_error("Private input: use browser_login, never browser_type");
           const std::string initial_value = c.eval(
               "(()=>{const e=document.activeElement;return e&&"
               "(e.isContentEditable||e.tagName==='INPUT'||e.tagName==='TEXTAREA')?"

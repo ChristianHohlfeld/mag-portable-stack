@@ -2294,7 +2294,7 @@ private:
           logf("engine: " + b.id + " showed something it had not looked up; sent to look");
           retake(t, "", text0, shown0, name);
           remind(b, t, "Du hast " + claim + " angegeben, ohne dort nachgesehen zu haben. Was du früher geschrieben hast, ist kein Beleg. Chris sieht den Text nicht. "
-                       "Sieh jetzt mit dem passenden Werkzeug wirklich nach und antworte dann nur mit dem, was es ergeben hat.");
+                       "Sieh jetzt mit dem passenden Werkzeug wirklich nach und beantworte dann die ganze Frage neu, nur mit dem, was Werkzeuge ergeben haben.");
           continue;
         }
         if (sent_to_look) { // it did not look even now: nothing invented stays

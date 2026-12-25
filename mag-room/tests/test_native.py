@@ -712,6 +712,15 @@ class RoomContract(unittest.TestCase):
         r.start()
         self.assertEqual(r.api("GET", lena)[1]["memory"], [])
 
+    def test_a_question_reminds_the_bot_to_look_before_it_answers(self):
+        """Without it the model invents what a command or a page said (live, 2026-12-25)."""
+        r = self.room
+        r.say("Wie viel Platz ist noch frei?")
+        r.idle()
+        asked = r.lena.chats()[-1]["messages"][-1]["content"]
+        self.assertIn("Platz ist noch frei?\n[Hinweis des Raums", asked)
+        self.assertNotIn("Hinweis des Raums", json.dumps(r.messages(), ensure_ascii=False))   # not in the chat
+
     def test_an_announcement_without_a_step_is_sent_on(self):
         r = self.room
         script = iter(["Ich öffne jetzt die Seite für dich.",

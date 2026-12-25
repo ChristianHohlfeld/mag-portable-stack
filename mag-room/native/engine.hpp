@@ -1255,8 +1255,19 @@ private:
           body += "[Datei " + meta + "]";
         }
       }
-    return head + clip(body, 40000, "\n…[gekürzt]");
+    body = clip(body, 40000, "\n…[gekürzt]");
+    if ((from == "chris" || from == "routine") && !jbool(m, "silent")) body += kLookFirst;
+    return head + body;
   }
+
+  // Right at the question, because the same words in the system prompt do not
+  // hold: there the model invented a command's output, a source or a weather
+  // report in every fourth such answer; with this line in none of 24
+  // (2026-12-25, Nemotron without thinking), and small talk stays without tools.
+  static constexpr const char *kLookFirst =
+      "\n[Hinweis des Raums, nie erwähnen: Geht es um deinen Computer, eine Webseite oder etwas Aktuelles wie Wetter, Nachrichten, "
+      "Preise oder Versionen, rufe jetzt zuerst das Werkzeug auf, ohne Text davor. Was du sicher weißt, und Geplauder, beantwortest "
+      "du direkt ohne Werkzeug.]";
 
   // A job of the graphics card: what it is, how it ended, what came out.
   static std::string render_job(const Val &job, const Val *atts, const std::vector<std::string> &pushed_paths) {
@@ -1536,7 +1547,7 @@ private:
   static bool announces(const std::string &text) {
     const std::string low = lower(trim(text)), end = low.size() > 240 ? low.substr(low.size() - 240) : low;
     for (const char *w : {"als nächstes", "jetzt klicke", "jetzt öffne", "jetzt suche", "ich versuche jetzt", "ich klicke", "ich öffne",
-                          "ich gehe jetzt", "ich werde jetzt", "ich schaue jetzt", "ich prüfe jetzt", "einen moment", "let me ", "next, i", "i'll ", "i will "})
+                          "ich gehe jetzt", "ich werde jetzt", "ich schaue jetzt", "ich prüfe jetzt", "ich prüfe gerade", "ich prüfe das", "einen moment", "let me ", "next, i", "i'll ", "i will "})
       if (end.find(w) != std::string::npos) return true;
     return false;
   }

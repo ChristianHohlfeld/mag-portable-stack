@@ -1576,6 +1576,21 @@ private:
     return "";
   }
 
+  // What Chris (or a job of his) asked last, without what the room put around it.
+  static std::string question(const Val &log) {
+    const auto &all = log.asArr();
+    for (size_t i = all.size(); i-- > 0;) {
+      std::string text = jstr(all[i], "content");
+      const size_t end = text.rfind(kLookFirst);
+      if (jstr(all[i], "role") != "user" || end == std::string::npos) continue;
+      text = text.substr(0, end);
+      if (const size_t head = text.rfind("[Sprecher "); head != std::string::npos)
+        if (const size_t close = text.find("] ", head); close != std::string::npos) text = text.substr(close + 2);
+      return clip(trim(text), 600, "…");
+    }
+    return "";
+  }
+
   // Everything the bot was given: all of its log but its own words.
   static std::string given(const Val &log) {
     std::string all;
@@ -1951,6 +1966,7 @@ private:
     std::string reasoning;
     bool visible = false;
     bool must_call = false;  // the next request has to be a tool call
+    std::string again;       // not empty: an answer was taken back, and this is the question to answer in full
     int steps = 0;
     long completion = 0;
     int64_t started = now_ms();
@@ -2291,6 +2307,7 @@ private:
         const bool silent = trim(reply::strip_speaker_tags(res.content)).empty() || reply::name_only(res.content, names());
         if (const std::string claim = reminded || !offered.count("web_search") ? "" : unproven(res.content, given(b.wire["messages"]), t.steps > 0); !claim.empty()) {
           reminded = t.must_call = true;
+          t.again = question(b.wire["messages"]);
           logf("engine: " + b.id + " showed something it had not looked up; sent to look");
           retake(t, "", text0, shown0, name);
           remind(b, t, "Du hast " + claim + " angegeben, ohne dort nachgesehen zu haben. Was du früher geschrieben hast, ist kein Beleg. Chris sieht den Text nicht. "
@@ -2325,7 +2342,11 @@ private:
         tr["role"] = "tool";
         tr["tool_call_id"] = c.id;
         tr["name"] = c.name;
-        tr["content"] = text;
+        // The whole question stands at the result: a few steps after an answer was
+        // taken back the model otherwise answers only what it looked up last.
+        tr["content"] = t.again.empty() ? text
+                                        : text + "\n(Notiz des Raums: Deine erste Antwort hat Chris nicht gesehen. Beantworte am Ende jeden Teil seiner Frage, "
+                                                 "auch was du ohne Werkzeug weißt: „" + t.again + "“)";
         log_entry(b, t, tr);
       }
       if (cancel->stopped()) { cancelled = true; break; }

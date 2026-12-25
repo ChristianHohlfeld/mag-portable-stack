@@ -734,6 +734,9 @@ class RoomContract(unittest.TestCase):
             chats = r.lena.chats()[before:]
             self.assertEqual([c.get("tool_choice") for c in chats], [None, "required", None])
             self.assertIn("ohne dort nachgesehen zu haben", chats[1]["messages"][-1]["content"])
+            # The whole question again at the result, so the new answer is not half of it.
+            self.assertIn("jeden Teil seiner Frage", chats[2]["messages"][-1]["content"])
+            self.assertIn("„Welche Version ist es?“", chats[2]["messages"][-1]["content"])
             answer = [m for m in r.messages() if m["from"] == "lena"][-1]
             self.assertNotIn("Erfunden", json.dumps(answer, ensure_ascii=False))
             self.assertEqual([p["k"] for p in answer["parts"] if p["k"] == "step"], ["step"])

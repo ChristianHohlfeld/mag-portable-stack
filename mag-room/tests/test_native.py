@@ -721,6 +721,38 @@ class RoomContract(unittest.TestCase):
         self.assertIn("Platz ist noch frei?\n[Hinweis des Raums", asked)
         self.assertNotIn("Hinweis des Raums", json.dumps(r.messages(), ensure_ascii=False))   # not in the chat
 
+    def test_an_invented_look_up_is_taken_back_and_done_for_real(self):
+        r = self.room
+        look = {"content": "", "tool_calls": [{"name": "shell", "arguments": {"command": "cat /etc/os-release"}}]}
+        for invented in ("Hier ist der Stand:\n```\n$ cat /etc/os-release\nNAME=\"Erfunden\"\n```",
+                         "Erfunden ist die neueste Version (Quelle: https://www.python.org/downloads/)."):
+            script = iter([invented, look, "Es ist Ubuntu, siehe https://www.python.org/."])
+            r.lena.reply = lambda body: next(script, "")
+            before = len(r.lena.chats())
+            r.say("Welche Version ist es?")
+            r.idle()
+            chats = r.lena.chats()[before:]
+            self.assertEqual([c.get("tool_choice") for c in chats], [None, "required", None])
+            self.assertIn("ohne in dieser Antwort nachzusehen", chats[1]["messages"][-1]["content"])
+            answer = [m for m in r.messages() if m["from"] == "lena"][-1]
+            self.assertNotIn("Erfunden", json.dumps(answer, ensure_ascii=False))
+            self.assertEqual([p["k"] for p in answer["parts"] if p["k"] == "step"], ["step"])
+        # It does not look even then: the room says so, nothing invented stays.
+        r.lena.reply = lambda body: "Erfunden, siehe https://nirgends.example.org/."
+        before = len(r.lena.chats())
+        r.say("Und jetzt?")
+        r.idle()
+        self.assertEqual(len(r.lena.chats()) - before, 2)
+        self.assertTrue(r.lena.chats()[-1]["chat_template_kwargs"]["enable_thinking"])
+        self.assertEqual(r.texts("lena")[-1], "Das konnte ich gerade nicht nachsehen. Frag bitte noch einmal.")
+        # A command to copy, a link Chris gave himself and a page with links are fine as they are.
+        for fine in ("```\n$ free -h\n```", "Auf https://beispiel.de/ steht es.", "```html\n<a href=\"https://anderswo.de\">x</a>\n```"):
+            r.lena.reply = lambda body: fine
+            before = len(r.lena.chats())
+            r.say("Was ist mit https://beispiel.de/?")
+            r.idle()
+            self.assertEqual(len(r.lena.chats()) - before, 1, fine)
+
     def test_an_announcement_without_a_step_is_sent_on(self):
         r = self.room
         script = iter(["Ich öffne jetzt die Seite für dich.",

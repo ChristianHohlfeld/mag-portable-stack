@@ -303,33 +303,35 @@ inline Result web_search(const Ctx &ctx, const std::string &query) {
   opt.cancel = ctx.cancel;
   opt.headers = {{"Accept", "application/json"}, {"X-Subscription-Token", key}};
   const auto res = http::fetch("https://api.search.brave.com/res/v1/llm/context?q=" + url_encode(query) +
-                                   "&country=DE&search_lang=de&maximum_number_of_urls=5&maximum_number_of_snippets=15",
+                                   "&country=DE&search_lang=de&maximum_number_of_urls=4&maximum_number_of_snippets=8",
                                opt);
   if (!res.ok()) return fail("Suche nicht erreichbar (" + (res.error.empty() ? "HTTP " + std::to_string(res.status) : res.error) + ").");
   Val v = jparse(res.body);
   const Val *grounding = v.find("grounding");
   const Val *generic = grounding ? grounding->find("generic") : nullptr;
   if (!generic || !generic->isArr() || generic->asArr().empty()) return fail("Keine Treffer.");
+  // Short on purpose: the model reads about 40 tokens a second, so every
+  // 1,000 characters here are some ten seconds before the answer.
   std::string out;
   int n = 0;
   for (auto &hit : generic->asArr()) {
     const std::string url = jstr(hit, "url");
     if (!starts_with(url, "http")) continue;
-    out += "## " + clip(jstr(hit, "title"), 200) + "\n" + clip(url, 500) + "\n";
+    out += "## " + clip(jstr(hit, "title"), 120) + "\n" + clip(url, 300) + "\n";
     if (const Val *snips = hit.find("snippets"); snips && snips->isArr()) {
       size_t used = 0;
       for (auto &s : snips->asArr()) {
-        if (used > 1400) break;
-        const std::string text = clip(s.asStr(), 700, "…");
+        if (used > 500) break;
+        const std::string text = clip(s.asStr(), 600, "…");
         out += text + "\n";
         used += text.size();
       }
     }
     out += "\n";
-    if (++n >= 5) break;
+    if (++n >= 4) break;
   }
   if (out.empty()) return fail("Keine Treffer.");
-  return {clip(out, 7000, "\n…[gekürzt]"), true};
+  return {clip(out, 3200, "\n…[gekürzt]"), true};
 }
 
 // One call to the phone's control daemon. Everything but the status needs

@@ -1552,6 +1552,37 @@ private:
     return false;
   }
 
+  // What an answer shows as looked up although nothing was looked up in this
+  // turn: a terminal with its output, or a source nobody named. `known` is
+  // what the bot was given (messages, results). "" when there is nothing.
+  static std::string unproven(const std::string &text, const std::string &known) {
+    if (text.find("```html") != std::string::npos) return ""; // a page it writes, with its own links
+    bool block = false, command = false;
+    std::istringstream lines(text);
+    for (std::string line; std::getline(lines, line);) {
+      const std::string l = trim(line);
+      if (starts_with(l, "```")) { block = !block; command = false; continue; }
+      if (!block || l.empty()) continue;
+      if (starts_with(l, "$ ") || starts_with(l, "bot@")) command = true;
+      else if (command && l[0] != '#') return "eine Terminalausgabe";
+    }
+    for (size_t at = text.find("://"); at != std::string::npos; at = text.find("://", at + 3)) {
+      size_t end = at + 3;
+      while (end < text.size() && (isalnum((unsigned char)text[end]) || text[end] == '.' || text[end] == '-')) ++end;
+      const std::string host = text.substr(at + 3, end - at - 3);
+      if (host.find('.') != std::string::npos && known.find(host) == std::string::npos) return "die Quelle " + host;
+    }
+    return "";
+  }
+
+  // Everything the bot was given: all of its log but its own words.
+  static std::string given(const Val &log) {
+    std::string all;
+    for (auto &m : log.asArr())
+      if (jstr(m, "role") != "assistant") all += jstr(m, "content") + "\n";
+    return all;
+  }
+
   // A tool call written into the text as JSON instead of being made: a code
   // block, or JSON from the start of a line to the end of a line, that holds
   // a call {"name": …, "arguments": {…}}
@@ -1918,6 +1949,7 @@ private:
     std::string held, tail;  // text not shown yet: it may still be a copied speaker tag
     std::string reasoning;
     bool visible = false;
+    bool must_call = false;  // the next request has to be a tool call
     int steps = 0;
     long completion = 0;
     int64_t started = now_ms();
@@ -2101,6 +2133,12 @@ private:
       body["messages"] = request_messages(b.wire["messages"]);
       if (!tools.asArr().empty()) body["tools"] = tools;
       body["chat_template_kwargs"] = template_kwargs(me);
+      if (t.must_call) { // thinking makes it reliable, and changes nothing in front of the answer
+        body["tool_choice"] = "required";
+        body["chat_template_kwargs"]["enable_thinking"] = true;
+      }
+      // At the server's 1.0 the model invented one look-up in ten, at 0.3 none of 30.
+      body["temperature"] = 0.3;
       body["max_tokens"] = room_.cfg.max_tokens;
       set_phase(b, "reading");
       if (!fit_context(b, body, [&] { body["messages"] = request_messages(b.wire["messages"]); }, error)) return false;
@@ -2193,6 +2231,7 @@ private:
       const bool shown0 = t.visible;
       llm::ChatResult res;
       if (!ask(b, t, me, tools, cancel, (int)std::max<int64_t>(30, (deadline - mono_ms()) / 1000), res, error)) { failed = true; break; }
+      const bool sent_to_look = std::exchange(t.must_call, false);
       if (!res.guard.empty()) {
         // The model lost its way and the room ended the generation. What it
         // wrote stays once; what it meant to call is called.
@@ -2249,6 +2288,19 @@ private:
         // The answer. Once per turn a bot that stopped short is sent on: it
         // wrote a call as text, said nothing, or only announced its next step.
         const bool silent = trim(reply::strip_speaker_tags(res.content)).empty() || reply::name_only(res.content, names());
+        if (const std::string claim = t.steps || reminded || !offered.count("web_search") ? "" : unproven(res.content, given(b.wire["messages"])); !claim.empty()) {
+          reminded = t.must_call = true;
+          logf("engine: " + b.id + " showed something it had not looked up; sent to look");
+          retake(t, "", text0, shown0, name);
+          remind(b, t, "Du hast " + claim + " angegeben, ohne in dieser Antwort nachzusehen. Chris sieht den Text nicht. Sieh jetzt mit dem passenden "
+                       "Werkzeug wirklich nach und antworte dann nur mit dem, was es ergeben hat.");
+          continue;
+        }
+        if (sent_to_look) { // it did not look even now: nothing invented stays
+          const std::string honest = "Das konnte ich gerade nicht nachsehen. Frag bitte noch einmal.";
+          retake(t, honest, text0, shown0, name);
+          break;
+        }
         const bool short_of = !meant.empty() || silent || (t.ordered.empty() && !offered.empty() && announces(res.content));
         if (!short_of || reminded) break;
         reminded = true;

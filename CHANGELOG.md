@@ -17,6 +17,10 @@ hand, a minor version for new features, a patch for fixes.
     and money limits, per-tool plugin bindings, file and event routines,
     picture descriptions, a voice per speaker, the media filter, the
     screen-awake switch, `/api/self-orientation`, `/api/pay`, `/api/skills`.
+  - The bot looks before it answers: temperature 0.3, a reminder at the
+    question, and an invented terminal output or source is taken back and
+    looked up for real. A web search returns less than half the text, so the
+    answer comes sooner.
   - The settings are one sheet with four groups (assistant, rights, this
     device, system). Every switch saves at once and shows the saved value.
     Two room settings are left: `web` and `assist.auto`. Old ones are dropped

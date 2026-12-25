@@ -240,7 +240,13 @@ Tailscale whois subrequest of nginx. There are no guests.
 
 ## Tests
 
-Never fake tool results. Keep regression coverage for cancellation, tool
+Never fake tool results. The model invents a look-up now and then, so the
+room holds it to the truth (measured on 2026-12-25; do not drop one of these
+without measuring again): temperature 0.3, a reminder right at each question
+(`kLookFirst`), and an answer that shows a terminal's output or a source
+though nothing was looked up is taken back once, with thinking and a forced
+tool call; if it still does not look, the room says so honestly. Results of
+a search stay short: the CPU reads about 40 tokens a second. Keep regression coverage for cancellation, tool
 continuation, the guards above, jobs and persistence. The CI fixture uses a
 fake model and a fake guest runner; it does not prove the deployed model or the
 browser in the VM work: after a deploy, ask the live room one real question.

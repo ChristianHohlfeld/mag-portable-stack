@@ -1,6 +1,7 @@
 # Testbericht: MAG auf dem EPYC (ALI-146)
 
 Stand 2026-12-26, Branch `epyc-migration-ali146` auf `main` `3152a7ab`.
+Der Patch passt auch auf das inzwischen neuere `main` `e498db15`; dort liefen Raum (72), Hardware (25), Umzug (15), Modellwächter und Idol-Worker ebenfalls ohne Fehler.
 
 **Kurz:** Die Automatik ist geprüft, die neue Hardware nicht. Es gibt sie hier noch nicht, und kein Test hat auf einer Grafikkarte
 gerechnet. Ob 25–30 Token/s bei 128K–256K erreicht werden, ist **nicht gemessen**.

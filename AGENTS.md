@@ -149,6 +149,10 @@ answer; Stop or a new message of Chris ends it at once. The room guards it:
   the turn at the fifth.
 - An empty answer, an announcement without a step or a tool call written as
   text is sent back once. A turn never ends without a word to Chris.
+- A mere greeting, thanks or "bist du da?" goes to the model as small talk, to
+  be answered in one sentence (`small_talk`, `kJustTalk`). With the reminder to
+  look first it took a tool for "Hi" every time and never came back (live
+  2026-12-26). An answer forced after some steps was measured and is no way.
 - What a model writes is never shown raw: markup and thoughts are read by the
   room, a generation in circles is cut, and a tool gets only arguments that
   are a JSON object (anything else would break every later request). An error
@@ -157,7 +161,9 @@ answer; Stop or a new message of Chris ends it at once. The room guards it:
 The prompt log is append-only (`wire`); the context is counted by the server
 and compacted before it is sent (`fit_context`). A turn cut off by a restart
 before anything could be seen is given after it. While the bot is switched off
-the room says so when Chris writes, and it reads what it missed later.
+the room says so when Chris writes, and it reads what it missed later. While
+the model is away (restarted, stopped, loading) what waits for an answer is kept
+and answered once it is back; only Stop and the trash button drop it.
 
 The bot reads the whole chat: text files inline, documents as text (PDF with
 OCR for scans, Word, OpenDocument, PowerPoint), orders and results. Pictures it

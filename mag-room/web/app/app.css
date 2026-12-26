@@ -129,6 +129,7 @@ svg { width: 20px; height: 20px; flex: none; fill: none; stroke: currentColor; s
   -webkit-overflow-scrolling: touch;
 }
 #empty { color: var(--muted); text-align: center; margin: 24vh 24px 0; line-height: 1.45; }
+@media (max-height: 600px) { #empty { margin-top: 5vh; } }
 #empty b { display: block; color: var(--text); font-size: 22px; font-weight: 650; letter-spacing: -.02em; margin-bottom: 6px; }
 #older { display: block; margin: 0 auto 12px; color: var(--muted); font-size: 13.5px; padding: 6px 13px; border-radius: 16px; border: 1px solid var(--line); }
 .msg { margin: 0 0 18px; position: relative; }
@@ -422,7 +423,7 @@ audio, video { max-width: 100%; border-radius: 12px; }
 /* ---- composer ------------------------------------------------------------ */
 /* The jump button floats above the composer, never on it: anchored to the
    top edge of the dock, so it moves up when the input grows. */
-#dock { position: relative; padding: 0 max(10px, env(safe-area-inset-right)) calc(8px + env(safe-area-inset-bottom)) max(10px, env(safe-area-inset-left)); }
+#dock { position: relative; display: flex; flex-direction: column; min-height: 0; padding: 0 max(10px, env(safe-area-inset-right)) calc(8px + env(safe-area-inset-bottom)) max(10px, env(safe-area-inset-left)); }
 #jump {
   position: absolute; left: 50%; transform: translateX(-50%); bottom: calc(100% + 12px); z-index: 5;
   height: 38px; min-width: 38px; padding: 0 10px; border-radius: 19px;
@@ -433,12 +434,14 @@ audio, video { max-width: 100%; border-radius: 12px; }
 #jump.news { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); padding: 0 14px 0 11px; }
 #jump span:empty { display: none; }
 #jump svg { width: 17px; height: 17px; }
+/* Above a phone's keyboard the composer never grows out of the page: the words and the buttons stay, what is attached scrolls. */
+#composer, .field { display: flex; flex-direction: column; min-height: 0; }
 .field {
   border: 1px solid var(--line); background: var(--bg); box-shadow: 0 2px 10px #0000000a; border-radius: 28px; padding: 7px;
   transition: border-color .15s, box-shadow .15s;
 }
 .field:focus-within { border-color: var(--muted); box-shadow: 0 2px 12px #0001; }
-#staged { display: flex; gap: 6px; flex-wrap: wrap; padding: 6px 6px 4px; align-items: center; }
+#staged { display: flex; gap: 6px; flex-wrap: wrap; padding: 6px 6px 4px; align-items: center; overflow-y: auto; }
 #staged:empty { display: none; }
 .staged { display: flex; align-items: center; gap: 6px; border: 1px solid var(--line); background: var(--bg); border-radius: 12px; padding: 4px 6px 4px 4px; font-size: 13px; max-width: 100%; }
 .staged img { width: 34px; height: 34px; border-radius: 8px; object-fit: cover; }
@@ -449,11 +452,12 @@ audio, video { max-width: 100%; border-radius: 12px; }
 .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; font-size: 13px; background: var(--bg); }
 .seg button { padding: 5px 10px; color: var(--muted); }
 .seg button.on { background: var(--text); color: var(--bg); font-weight: 600; }
-.field .row { display: flex; align-items: flex-end; gap: 2px; }
+.field .row { display: flex; flex: none; align-items: flex-end; gap: 2px; }
 .field .icon-btn { border-radius: 50%; }
 #input {
-  flex: 1; min-width: 0; resize: none; border: 0; background: transparent; outline: none;
-  padding: 9px 4px; line-height: 1.4; font-size: 16px; /* no zoom on iOS */
+  flex: 1; min-width: 0; resize: none; background: transparent; outline: none;
+  border: solid transparent; border-width: 9px 0; padding: 0 4px; /* a border, no padding: scrolled lines are not seen in it */
+  line-height: 1.4; font-size: 16px; /* no zoom on iOS */
   overflow-y: auto; scrollbar-width: none; /* grows to seven lines, then scrolls without a bar */
 }
 #input::-webkit-scrollbar { display: none; }
@@ -636,18 +640,26 @@ audio, video { max-width: 100%; border-radius: 12px; }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
 
 /* photo to 3D: where the photo comes from, and the webcam of a desktop */
-.staged.source { gap: 8px; padding: 4px; }
+.staged.source { gap: 6px; padding: 0; border: 0; }
 .staged.source .pill { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 36px; white-space: nowrap; }
 .staged.source .pill svg { width: 16px; height: 16px; margin: 0; }
-.staged.idea { flex-wrap: wrap; }
-@media (max-width: 389px) { .staged.idea { gap: 6px; } .staged.idea .pill { padding: 5px 7px; gap: 4px; } }
-/* A phone has one row for them all: with "Mein Text" beside them the labels stand without icons. */
-@media (max-width: 479px) { .staged.idea:has(.back:not([hidden])) { gap: 6px; } .staged.idea:has(.back:not([hidden])) .pill { padding: 5px 7px; }
-  .staged.idea:has(.back:not([hidden])) .pill svg { display: none; } }
-@media (max-width: 339px) { .staged.idea .pill svg { display: none; } }
+.staged.source .seg button { min-height: 34px; }
+.staged.idea { flex: 1 1 100%; flex-wrap: wrap; }
 .staged.idea .pill:disabled { opacity: .5; }
 .staged.idea .pill[hidden], .staged.idea small:empty { display: none; }
-.staged.idea small { flex: 1 1 100%; padding: 0 4px 2px; }
+.staged.idea small { flex: 1 1 100%; padding: 0 4px; font-size: 12.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+/* On a phone an order fills the width: its choice at the right edge, below it one row of buttons that share the space.
+   With "Mein Text" beside them the labels stand without icons. */
+@media (max-width: 479px) {
+  .staged.order, .staged.source { flex: 1 1 100%; }
+  .staged.order > span { flex: 1; }
+  .staged.order .x { width: 32px; height: 32px; }
+  .staged.source .pill, .staged.source .seg, .staged.source .seg button { flex: 1 1 auto; }
+  .staged.idea .pill { padding: 5px 7px; }
+  .staged.idea:has(.back:not([hidden])) .pill svg { display: none; }
+}
+@media (max-width: 379px) { .staged.order { gap: 4px; padding-left: 8px; } .staged.order > svg { display: none; } .staged.order .seg button { padding: 5px 7px; } }
+@media (max-width: 339px) { .staged.idea .pill svg { display: none; } }
 .shoot { display: grid; gap: 12px; justify-items: center; }
 .shoot video { width: 100%; max-height: 62vh; border-radius: 12px; background: #000; object-fit: contain; }
 .shoot-bar { display: flex; align-items: center; justify-content: space-between; width: 100%; gap: 12px; }
@@ -742,7 +754,7 @@ article.flash { animation: flash 1.6s ease-out; }
 .step.card-step .chev { visibility: hidden; }
 /* The video's maker (Wan 2.2 or H3 with its sound) and its length, side by side; on a phone they wrap. */
 .video-choice { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
-.staged .video-choice { flex: 1 1 auto; }
+.staged .video-choice { flex: none; }
 /* "Fortsetzen" below a video: large enough for a thumb, the label on the button's middle. */
 .pic-acts .pill.go-on { display: inline-flex; align-items: center; gap: 6px; min-height: 36px; padding: 0 14px; }
 .pic-acts .pill.go-on b { line-height: 1; display: block; }

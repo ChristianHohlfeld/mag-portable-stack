@@ -36,11 +36,16 @@ RUNTIME = Path("/usr/local/lib/mag-models/models.json")
 RULES = """You direct short AI videos and decide what happens next: concrete, visible, lively, plain words.
 Fill in the fields in order:
 - characters: who is there, each with ONE visible difference that tells them apart, such as size, colour or clothes.
-- now: what is happening at the start.
+%s- now: what is happening at the start.
 - action: what happens in the next %d seconds, %s, present tense. Only what can be seen: movements and expressions of the characters above, in the same place, one after the other, with a clear new turn. Nobody speaks here and no words are quoted: speech belongs in line alone. Never mention picture, video, camera, screen, scene or cut.
 - speaker: which character speaks, named as above. Empty if nobody does.
 - line: the words spoken, at most ten, fitting the mood. Empty if nobody speaks.
 - sounds: the one to three sounds that these very movements make, from this list: %s."""
+# A video that goes on is one story, however many parts it has.
+STORY = """- story: what the story is about so far and what is still open in it, in one sentence.
+"""
+ONWARD = """
+The video goes on with the same story: the same characters under the very same names, the same place, look and mood. The action follows from what happened last and takes the story one step further; nothing that already happened happens again, and nothing in it contradicts what was told or shown before."""
 FIELDS = {"characters": 200, "now": 200, "action": 380, "speaker": 50, "line": 90}
 # A small model writes comic-book noises ("Thwack") and leaves them in English; from a list they are right.
 SOUNDS = {"footsteps": "Schritte", "running steps": "schnelle Schritte", "a dull thud": "ein dumpfer Schlag", "a crash": "ein Krachen",
@@ -64,39 +69,49 @@ def fail(text):
     sys.exit(2)
 
 
+READ = [h3gen.READ[0], h3gen.READ[1] + ",image2,png_pipe,jpeg_pipe,webp_pipe"]
+
+
 def still(source, target, *seek):
-    subprocess.run(["ffmpeg", "-v", "error", "-y", *seek, "-i", str(source), "-vsync", "0", "-update", "1",
+    subprocess.run(["ffmpeg", "-v", "error", "-y", *seek, *READ, "-i", str(source), "-vsync", "0", "-update", "1",
                     "-frames:v", "100" if "-sseof" in seek else "1", "-vf", "scale='min(640,iw)':-2", str(target)],
                    stdout=subprocess.DEVNULL, timeout=60)
     return target if target.is_file() else None
 
 
 def pictures(folder, mode):
-    """The picture, or four of the video's last seconds; the fourth is its very last frame."""
+    """The picture, or five of the video: how it began, three of its last
+    seconds and its very last frame."""
     source = folder / "input"
     if mode == "words":
         return []
     if mode == "picture":
         return [p for p in [still(source, folder / "p.jpg")] if p]
-    probe = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(source)],
+    probe = subprocess.run(["ffprobe", "-v", "error", *h3gen.READ, "-show_entries", "format=duration", "-of", "csv=p=0", str(source)],
                            capture_output=True, text=True, timeout=60)
     try:
         length = float(probe.stdout.strip())
-    except ValueError:
-        return []
+    except ValueError:   # a recording that does not say how long it is: read it through once
+        whole = folder / "whole.mp4"
+        subprocess.run(["ffmpeg", "-v", "error", "-y", *h3gen.READ, "-i", str(source), "-an", "-vf", "scale='min(640,iw)':-2", "-r", "24", str(whole)],
+                       stdout=subprocess.DEVNULL, timeout=300)
+        source, length = whole, ((h3gen.facts(whole) or {}).get("frames") or 0) / 24
+        if not length:
+            return []
     span = min(length, 8.0)
     found = [still(source, folder / ("f%d.jpg" % i), "-ss", "%.2f" % (length - span + span * i / 3)) for i in range(3)]
     last = still(source, folder / "last.jpg", "-sseof", "-1")
-    return [p for p in found if p] + [last] if last else []
+    began = still(source, folder / "began.jpg") if length > span else None
+    return [p for p in [began, *found] if p] + [last] if last else []
 
 
 def question(asked, count):
     mode, earlier, instead = asked["mode"], asked.get("earlier", []), asked.get("instead", "")
     if mode == "continue":
-        told = "%d pictures from one video in order; the last one is its very last frame.\n" % count
+        told = "%d pictures from one video in order: the first shows how it began, the last one is its very last frame, where the new part begins.\n" % count
         if earlier:
             told += "These were the directions for it, all of this ALREADY happened:\n" + "\n".join("%d. %s" % (i, t) for i, t in enumerate(earlier, 1)) + "\n"
-        told += "\nThe video goes on right after the last frame. What NEW thing happens now? Do not repeat what already happened."
+        told += "\nThe video goes on right after the last frame, without a cut. What happens next in this story? Do not repeat what already happened."
     elif mode == "picture":
         told = ("The picture shows who or what the video is about." if asked.get("use") == "ref" else
                 "The picture is the first frame of a video.") + " What happens in the video?"
@@ -192,10 +207,12 @@ def quoted(text):
 def write(asked, content, count, ask):
     """The suggestion, or "". `ask` is the model: (messages, limit, **options) -> text."""
     seconds = 10 if int(asked.get("seconds", 5)) >= 10 else 5
-    schema = {"type": "object", "properties": {k: {"type": "string", "maxLength": n} for k, n in FIELDS.items()},
-              "required": [*FIELDS, "sounds"], "additionalProperties": False}
+    going_on = asked["mode"] == "continue"
+    texts = {**({"story": 260} if going_on else {}), **FIELDS}
+    schema = {"type": "object", "properties": {k: {"type": "string", "maxLength": n} for k, n in texts.items()},
+              "required": [*texts, "sounds"], "additionalProperties": False}
     schema["properties"]["sounds"] = {"type": "array", "minItems": 1, "maxItems": 3, "items": {"type": "string", "enum": list(SOUNDS)}}
-    rules = RULES % (seconds, "two short sentences" if seconds == 5 else "three or four short sentences", ", ".join(SOUNDS))
+    rules = RULES % (STORY if going_on else "", seconds, "two short sentences" if seconds == 5 else "three or four short sentences", ", ".join(SOUNDS)) + (ONWARD if going_on else "")
 
     def translate(text):
         return ask([{"role": "system", "content": TRANSLATE}, {"role": "user", "content": EXAMPLE[0]},

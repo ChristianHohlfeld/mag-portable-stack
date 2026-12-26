@@ -1106,6 +1106,14 @@ def is_picture(data):
             (data.startswith(b"RIFF") and data[8:12] == b"WEBP"))
 
 
+def is_video(data):
+    """What a phone, a browser or a bot writes as a video (MP4/MOV, WebM/MKV,
+    AVI, Ogg, FLV, MPEG). h3gen.py converts what is not like its own."""
+    return (data[4:8] in (b"ftyp", b"moov", b"mdat", b"wide", b"free", b"skip") or
+            data.startswith((b"\x1aE\xdf\xa3", b"OggS", b"FLV\x01", b"\0\0\1\xba", b"\0\0\1\xb3")) or
+            (data.startswith(b"RIFF") and data[8:12] == b"AVI ") or (data[:1] == b"G" and data[188:189] == b"G"))
+
+
 def select(data, query):
     """The objects of a photo (objects.py: SAM 2 on the CPU, never the MI50):
     the one at a place, or all of them. Returns (status, answer); every mask
@@ -1231,7 +1239,7 @@ class API(BaseHTTPRequestHandler):
             return self.reply(*select(data, parse_qs(url.query)))
         if path == "/api/idol/suggest":
             # A suggestion for a video's text: ?mode=continue (the body is the
-            # video so far, mp4), picture (the body is the picture, ?use=first|ref)
+            # video so far), picture (the body is the picture, ?use=first|ref)
             # or words (no body); ?earlier= once per part so far, ?instead= the text
             # another version is wanted of. Nothing is ordered by it.
             asked = parse_qs(url.query)
@@ -1249,8 +1257,8 @@ class API(BaseHTTPRequestHandler):
                 if not 8 <= length <= (MAX_VIDEO_UPLOAD if mode == "continue" else MAX_UPLOAD):
                     return self.reply(413, {"error": "Das Bild oder Video fehlt oder ist zu groß"})
                 data = self.rfile.read(length)
-                if not (data[4:8] == b"ftyp" if mode == "continue" else is_picture(data)):
-                    return self.reply(415, {"error": "Nur MP4-Videos und PNG, JPEG oder WebP"})
+                if not (is_video(data) if mode == "continue" else is_picture(data)):
+                    return self.reply(415, {"error": "Dieses Bild- oder Videoformat geht nicht"})
             return self.reply(*suggest(data, {
                 "mode": mode, "seconds": seconds, "use": "ref" if asked.get("use", ["first"])[0] == "ref" else "first",
                 "earlier": [t.strip()[:800] for t in asked.get("earlier", [])[-6:]], "instead": instead}))
@@ -1283,8 +1291,9 @@ class API(BaseHTTPRequestHandler):
             # A video with its sound (HyperFlow H3 Flash): ?prompt= what happens and is heard,
             # 5 or 10 ?seconds; the body a picture as its first frame or (?use=ref) as who
             # or what is in it, or nothing: words alone. ?continue=1: the body is the
-            # video so far (mp4); its last frame begins the new part, and the result is
-            # the whole video, joined without a seam.
+            # video so far; its last frame begins the new part, and the result is the
+            # whole video, joined without a seam. ?earlier= once per part so far: the
+            # story, so that who and what is meant stays the same.
             asked = parse_qs(url.query)
             if not h3_ready():
                 return self.reply(503, {"error": "Das Videomodell (H3) ist noch nicht ganz eingerichtet: Download oder Build läuft."})
@@ -1299,12 +1308,13 @@ class API(BaseHTTPRequestHandler):
                 return self.reply(400, {"error": "Was soll im Video geschehen?"})
             data = b""
             going_on = asked.get("continue", ["0"])[0] == "1"
+            earlier = [t.strip()[:800] for t in asked.get("earlier", [])[-6:]]
             if going_on:
                 if not 8 <= length <= MAX_VIDEO_UPLOAD:
                     return self.reply(413, {"error": "Das Video zum Fortsetzen fehlt oder ist größer als 500 MB"})
                 data = self.rfile.read(length)
-                if data[4:8] != b"ftyp":
-                    return self.reply(415, {"error": "Fortgesetzt wird nur ein MP4-Video"})
+                if not is_video(data):
+                    return self.reply(415, {"error": "Dieses Videoformat lässt sich nicht fortsetzen"})
             elif length:
                 if not 8 <= length <= MAX_UPLOAD:
                     return self.reply(413, {"error": "Bild muss zwischen 8 Byte und 20 MB groß sein"})
@@ -1322,7 +1332,7 @@ class API(BaseHTTPRequestHandler):
                 if data:
                     (folder / ("prev.mp4" if going_on else "input.png")).write_bytes(data)
                 if going_on:
-                    told.update(use="first", continues=True)
+                    told.update(use="first", continues=True, earlier=earlier)
                 (folder / "prompt.json").write_text(json.dumps(told))
                 item = {"id": identity, "kind": "video", "state": "queued", "stage": "Warteschlange", "quality": "normal",
                         "created": int(time.time()), "order": time.time(), "step": 0, "total_steps": H3_STEPS,

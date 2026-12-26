@@ -238,6 +238,11 @@ def dialogue(prompt):
 FIRST_FRAME = "For the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced."
 
 
+# The first words of every part that goes on, whoever wrote the rest: one shot, one look.
+GOES_ON = ("The shot shown in <Picture 1> continues seamlessly with no cut: the same characters, faces, clothes, place, light, "
+           "colours, style, camera and voices.")
+
+
 def context(prompt, first_frame, continuing):
     """The prompt as H3 was trained to read it (MiniMax's guide, the "H3
     Context IR"): with a first frame the alignment line and a blank line, then
@@ -247,15 +252,14 @@ def context(prompt, first_frame, continuing):
     put in front."""
     if "integrated_multimodal_description" not in prompt:
         body = dialogue(prompt).strip()
-        if continuing:
-            body = ("The shot shown in <Picture 1> continues seamlessly with no cut: the same characters, appearance, "
-                    "place, light, camera and voices carry on as " + body)
-        elif first_frame:
+        if first_frame and not continuing:
             body = "Starting exactly from <Picture 1>, preserving its characters, appearance and composition, " + body
         prompt = ("integrated_multimodal_description: [Shot 1] " + body + "\n\n"
                   "overall_soundscape: The ambient sound of the place and the sounds of the actions described, "
                   "in sync with what is seen.\n\n"
                   "non_diegetic_music: N/A")
+    if continuing and GOES_ON not in prompt:
+        prompt = re.sub(r"(integrated_multimodal_description:\s*(?:\[Shot 1\])?)\s*", lambda m: m.group(1) + " " + GOES_ON + " ", prompt, count=1)
     # the fields stand on their own lines, one blank line apart, as in the guide
     prompt = re.sub(r"[ \t]*\n*[ \t]*(overall_soundscape:|non_diegetic_music:)", r"\n\n\1", prompt).strip()
     if first_frame and "is fully referenced" not in prompt and "aligns with the" not in prompt:
@@ -293,7 +297,11 @@ overall_soundscape: The rustle of falling confetti.
 non_diegetic_music: N/A"""
 
 
-def rewrite(job, prompt, first_frame, continuing):
+STORY_RULES = """
+- The video goes on: the user also gives the story so far. It is ONLY for knowing who and what is meant and for calling them the same as before. It has already happened: put none of its actions, sounds or spoken words into your prompt, only the user's new idea."""
+
+
+def rewrite(job, prompt, first_frame, continuing, earlier=()):
     """MiniMax's form written by the small model, once per job (h3prompt.txt);
     None when it is not there, fails or writes something that does not hold."""
     done = job / "h3prompt.txt"
@@ -315,6 +323,8 @@ def rewrite(job, prompt, first_frame, continuing):
     task = "A first frame <Picture 1> is given.\n" if first_frame and not continuing else ""
     if continuing:
         task = "A first frame <Picture 1> is given (the last frame of the video so far).\n"
+        if earlier:
+            task += "The story so far (already happened, only for reference):\n" + "\n".join("- " + re.sub(r"\s+", " ", one) for one in earlier) + "\n\n"
     proc = subprocess.Popen([str(server), "-m", str(model), "--host", "127.0.0.1", "--port", str(port), "-c", "8192",
                              "-t", "24", "-np", "1", "--no-webui"],
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
@@ -329,7 +339,7 @@ def rewrite(job, prompt, first_frame, continuing):
             if proc.poll() is not None:
                 return None
             time.sleep(0.5)
-        body = json.dumps({"messages": [{"role": "system", "content": REWRITE_RULES},
+        body = json.dumps({"messages": [{"role": "system", "content": REWRITE_RULES.replace("\n\nExample. ", STORY_RULES + "\n\nExample. ") if continuing and earlier else REWRITE_RULES},
                                         {"role": "user", "content": task + "User's idea:\n" + prompt}],
                            "temperature": 0.0, "seed": 1, "max_tokens": 1200}).encode()
         req = urllib.request.Request("http://127.0.0.1:%d/v1/chat/completions" % port, data=body,
@@ -401,6 +411,86 @@ def shape(picture):
     return width, height
 
 
+# What a video to go on from may be: whatever a phone, a browser or a bot
+# writes. Only these readers of ffmpeg: a playlist could name other files.
+READ = ["-format_whitelist", "mov,matroska,webm,avi,ogg,flv,mpeg,mpegts,mpegvideo,asf"]
+LONG_SIDE = 1280
+
+
+def facts(path):
+    """What a video is: {"width", "height", "frames", "plain", "sound"}; None
+    if there is no video in it. "plain": as this file writes them (H.264,
+    4:2:0, constant 24 fps, upright, even sides), so nothing has to be converted."""
+    try:
+        out = json.loads(subprocess.run(["ffprobe", "-v", "error", *READ, "-count_packets", "-show_streams", "-of", "json", str(path)],
+                                        capture_output=True, text=True, timeout=300).stdout or "{}")
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return None
+    streams = out.get("streams", [])
+    seen = next((s for s in streams if s.get("codec_type") == "video" and not (s.get("disposition") or {}).get("attached_pic")), None)
+    if not seen or not seen.get("width") or not seen.get("height"):
+        return None
+    sound = any(s.get("codec_type") == "audio" for s in streams)
+    width, height = int(seen["width"]), int(seen["height"])
+    rate = "%d/1" % FPS
+    plain = (seen.get("codec_name") == "h264" and seen.get("pix_fmt") == "yuv420p" and sound and
+             seen.get("r_frame_rate") == rate and seen.get("avg_frame_rate") == rate and
+             seen.get("sample_aspect_ratio", "1:1") in ("1:1", "0:1") and
+             not any(d.get("rotation") for d in seen.get("side_data_list", [])) and
+             width % 2 == 0 and height % 2 == 0 and max(width, height) <= LONG_SIDE)
+    return {"width": width, "height": height, "frames": int(seen.get("nb_read_packets") or 0), "plain": plain, "sound": sound}
+
+
+def prepared(job):
+    """The video so far, as this file writes videos: job/prev.mp4 as it is, or
+    converted once (an upload from a phone, a screen recording, a WebM without
+    sound: it gets silence). None if it cannot be read."""
+    source, ready = job / "prev.mp4", job / "prev.ready.mp4"
+    if ready.is_file():
+        return ready
+    known = facts(source)
+    if not known:
+        return None
+    if known["plain"]:
+        return source
+    say("Video einlesen")
+    part = job / "prev.part.mp4"
+    silence = [] if known["sound"] else ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo"]
+    subprocess.run(["ffmpeg", "-v", "error", "-y", *READ, "-i", str(source), *silence, "-map", "0:v:0", "-map", "0:a:0" if known["sound"] else "1:a:0",
+                    "-vf", "scale='min(%d,iw)':'min(%d,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1,fps=%d,format=yuv420p" % (LONG_SIDE, LONG_SIDE, FPS),
+                    "-af", "aresample=async=1:first_pts=0,apad", "-shortest", "-c:v", "libx264", "-crf", "16", "-c:a", "aac", "-ac", "2", "-ar", "48000", "-b:a", "192k", str(part)])
+    if not part.is_file() or not (facts(part) or {}).get("frames"):
+        return None
+    part.rename(ready)
+    return ready
+
+
+WELD = 0.04   # seconds of crossfade between the sound of two parts
+
+
+def join(previous, clip, target):
+    """The whole video: what there was, then the new part without its first
+    frame (the same as the last one before), in the size of the old one. The
+    sound is welded on with a short crossfade and stays with the picture however
+    many parts there are: the old one is exactly as long as its frames, and what
+    is heard at the weld is what belongs there."""
+    known, new = facts(previous), facts(clip)
+    if not known or not new or not known["frames"]:
+        return False
+    graph = ("[1:v]trim=start_frame=1,setpts=PTS-STARTPTS,scale=%d:%d,setsar=1,fps=%d,format=yuv420p[nv];"
+             "[0:v]setsar=1,fps=%d,format=yuv420p[ov];[ov][nv]concat=n=2:v=1:a=0[v];"
+             "[0:a]aresample=48000,aformat=channel_layouts=stereo,apad,atrim=end=%.6f,asetpts=PTS-STARTPTS[oa];"
+             "[1:a]aresample=48000,aformat=channel_layouts=stereo,atrim=start=%.6f,asetpts=PTS-STARTPTS[na];"
+             "[oa][na]acrossfade=d=%.3f:c1=tri:c2=tri,apad=whole_dur=%.3f[a]") % (
+                 known["width"], known["height"], FPS, FPS, known["frames"] / FPS, 1.0 / FPS - WELD, WELD,
+                 (known["frames"] + new["frames"]) / FPS + 1)
+    done = subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(previous), "-i", str(clip), "-filter_complex", graph,
+                           "-map", "[v]", "-map", "[a]", "-shortest", "-c:v", "libx264", "-crf", "16", "-pix_fmt", "yuv420p",
+                           "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart",
+                           "-metadata", "comment=" + LABEL, "-metadata", "description=" + LABEL, str(target)])
+    return done.returncode == 0 and target.is_file()
+
+
 def run(job, command, env):
     """One run of sd-cli, its progress told as MAG-VIDEO lines. Returns
     (exit code, whether sampling had begun)."""
@@ -438,7 +528,13 @@ def main():
     asked = json.loads((job / "prompt.json").read_text())
     prompt = str(asked.get("prompt", "")).strip()[:6000]
     seconds = 10 if int(asked.get("seconds", 5) or 5) >= 10 else 5
-    previous = job / "prev.mp4" if asked.get("continues") and (job / "prev.mp4").is_file() else None
+    earlier = [str(one).strip() for one in asked.get("earlier", []) if str(one).strip()]
+    previous = None
+    if asked.get("continues"):
+        previous = prepared(job)
+        if not previous:
+            print("MAG-ERROR Das Video zum Fortsetzen ließ sich nicht lesen.", flush=True)
+            sys.exit(2)
     if previous and not (job / "input.png").is_file():
         # Going on: the new part begins with the very last frame of the video so far.
         say("Letztes Bild lesen")
@@ -470,7 +566,7 @@ def main():
         else:
             written = None
             if "integrated_multimodal_description" not in prompt:
-                written = rewrite(job, prompt, picture is not None, previous is not None)
+                written = rewrite(job, prompt, picture is not None, previous is not None, earlier)
             prompt = context(written or prompt, picture is not None, previous is not None)
             final.write_text(prompt)
     sound = job / "h3.webm"                 # what the model made; done is never done twice
@@ -508,26 +604,12 @@ def main():
     say("Video schreiben")
     part = job / "video.part.mp4"
     if previous:
-        # The whole video: what there was, then the new part without its first
-        # frame (the same as the last one before), its sound shifted by that
-        # frame and welded on with 40 ms of crossfade; the new part in the size
-        # of the old one.
-        size = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height",
-                               "-of", "csv=p=0", str(previous)], capture_output=True, text=True).stdout.strip().split(",")
-        width, height = (int(size[0]), int(size[1])) if len(size) == 2 and all(x.isdigit() for x in size) else shape(picture)
-        graph = ("[1:v]trim=start_frame=1,setpts=PTS-STARTPTS,scale=%d:%d,fps=%d,format=yuv420p[nv];"
-                 "[0:v]fps=%d,format=yuv420p[ov];[ov][nv]concat=n=2:v=1:a=0[v];"
-                 "[1:a]atrim=start=%.6f,asetpts=PTS-STARTPTS,aresample=32000[na];[0:a]aresample=32000[oa];"
-                 "[oa][na]acrossfade=d=0.04:c1=tri:c2=tri[a]") % (width, height, FPS, FPS, 1.0 / FPS)
-        done = subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(previous), "-i", str(sound), "-filter_complex", graph,
-                               "-map", "[v]", "-map", "[a]", "-c:v", "libx264", "-crf", "18", "-pix_fmt", "yuv420p",
-                               "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart",
-                               "-metadata", "comment=" + LABEL, "-metadata", "description=" + LABEL, str(part)])
+        written = join(previous, sound, part)
     else:
-        done = subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(sound), "-c:v", "libx264", "-crf", "18",
-                               "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart",
-                               "-metadata", "comment=" + LABEL, "-metadata", "description=" + LABEL, str(part)])
-    if done.returncode != 0 or not part.is_file():
+        written = subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(sound), "-c:v", "libx264", "-crf", "18",
+                                  "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart",
+                                  "-metadata", "comment=" + LABEL, "-metadata", "description=" + LABEL, str(part)]).returncode == 0
+    if not written or not part.is_file():
         print("MAG-ERROR Das Video ließ sich nicht schreiben.", flush=True)
         sys.exit(4)
     part.rename(job / "video.mp4")

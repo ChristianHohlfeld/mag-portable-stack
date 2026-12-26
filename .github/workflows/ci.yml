@@ -93,6 +93,8 @@ jobs:
         run: python3 ops/models/tests/test_modeld.py
       - name: GPU thermal safety
         run: python3 ops/idol/tests/test_thermal.py
+      - name: Speech of a suggested video text stands in quotation marks
+        run: python3 ops/idol/tests/test_director.py
       - name: Idol worker (complete graphics regression)
         if: env.FULL_CI == 'true'
         run: |

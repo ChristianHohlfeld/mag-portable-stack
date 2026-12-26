@@ -9,7 +9,10 @@ idea.json ({"text"}), German, for the owner to change before anything starts.
 
 Qwen3-VL-4B (Apache-2.0, ops/video/h3/fetch-director.sh) looks at the last
 pictures and invents in English, which it does best, in fixed fields so that
-it stays with what is there; then it puts the text into German. A server of
+it stays with what is there; then it puts the text into German. What is
+spoken stands in quotation marks („…“), which is how H3 knows it (h3gen.py):
+the marks are set here, never by the model, and an answer with speech
+anywhere else is not taken. A server of
 its own on the worker's CPU cores for these seconds: never the graphics card,
 never the chat's model."""
 import base64
@@ -25,6 +28,8 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+import h3gen
+
 WEIGHTS = Path(os.environ.get("MAG_IDOL_BASE", os.path.expanduser("~/idol-mi50"))) / "weights/director"
 RUNTIME = Path("/usr/local/lib/mag-models/models.json")
 
@@ -32,7 +37,7 @@ RULES = """You direct short AI videos and decide what happens next: concrete, vi
 Fill in the fields in order:
 - characters: who is there, each with ONE visible difference that tells them apart, such as size, colour or clothes.
 - now: what is happening at the start.
-- action: what happens in the next %d seconds, %s, present tense. Only what can be seen: movements and expressions of the characters above, in the same place, one after the other, with a clear new turn. Never mention picture, video, camera, screen, scene or cut.
+- action: what happens in the next %d seconds, %s, present tense. Only what can be seen: movements and expressions of the characters above, in the same place, one after the other, with a clear new turn. Nobody speaks here and no words are quoted: speech belongs in line alone. Never mention picture, video, camera, screen, scene or cut.
 - speaker: which character speaks, named as above. Empty if nobody does.
 - line: the words spoken, at most ten, fitting the mood. Empty if nobody speaks.
 - sounds: the one to three sounds that these very movements make, from this list: %s."""
@@ -103,42 +108,118 @@ def question(asked, count):
     return told
 
 
-def assembled(d):
-    """The fields as one text. A small model writes "none" where a field stays empty."""
-    said = {k: re.sub(r"\s+", " ", str(d.get(k, ""))).strip().strip('"„“”') for k in FIELDS}
-    for k in ("speaker", "line"):
-        if re.fullmatch(r"(?i)(none|nobody|no one|no-one|n/?a|empty|silence|nothing|-*)\.?", said[k]):
+MARKS = "„“”\"»«‚‘‹›"
+SPOKEN = re.compile("[%s]([^%s\n]+)[%s]" % (MARKS, MARKS, MARKS))
+# Speech where only what is seen belongs: a verb of speaking, or words in marks (an apostrophe is none).
+TALK = re.compile(r"\b(say|speak|talk|tell|shout|yell|scream|whisper|ask|repl(?:y|ie)|answer|mutter|murmur|mumble|exclaim|announce|declare|call|cr(?:y|ie)|"
+                  r"greet|warn|beg|demand|joke|taunt|tease|quip|retort|respond|utter|sing)(s|es|d|ed|ing)?\b|\b(said|told|spoke|sang)\b|"
+                  r"[„“”\"»«:]|(?<!\w)['‘’]\w[^'’]*['’](?!\w)", re.I)
+SAGT = re.compile(r"\b(sag|ruf|flüster|schrei|frag|antworte|sprich|sprech|red|murmel|erwider|sing)(t|et|en)\b|[:„“”\"»«‚‘‹›]", re.I)
+
+
+def sentences(text):
+    return [one for one in re.split(r"(?<=[.!?…])\s+", text.strip()) if one]
+
+
+def bare(text):
+    """Words without any quotation mark around or in them; apostrophes stay."""
+    text = re.sub("[%s]" % re.escape(MARKS), "", re.sub(r"(?<=\w)‘(?=\w)", "’", re.sub(r"\s+", " ", str(text))))
+    return re.sub(r"^['’\s]+(?=\w)|(?<=[.!?…,])['’\s]+$", "", text).strip()
+
+
+def own_speech(text):
+    """What is spoken in a text of the owner or the bot, word for word: the first line of it, or ""."""
+    found = re.search(r"<d>\s*(?:\[[^\]]*\])?\s*(.*?)\s*</d>", text, re.S) or SPOKEN.search(text)
+    if not found:
+        found = next((m for m in h3gen.SAYS.finditer(text) if m.group(2)), None)
+        return bare(found.group(3)) if found else ""
+    return bare(found.group(1))
+
+
+def fields(idea, own):
+    """(action, speaker, line) in English. Whatever is spoken is in `line`,
+    and a line has a speaker. A small model writes "none" where a field stays empty."""
+    said = {k: bare(idea.get(k, "")) for k in ("speaker", "line")}
+    for k in said:
+        if re.fullmatch(r"(?i)(none|nobody|no one|no-one|n/?a|empty|silence|nothing|\W*)\.?", said[k]):
             said[k] = ""
-    text = said["action"]
-    if text and text[-1] not in ".!?…":
-        text += "."
-    text = re.sub(r"(^|[.!?]\s+)([a-z])", lambda m: m.group(1) + m.group(2).upper(), text)
-    if said["speaker"] and not re.match(r"(?i)(the|a|an|his|her|their) ", said["speaker"]):
-        said["speaker"] = "the " + said["speaker"]
-    if text and said["speaker"] and said["line"]:
-        text += "\n%s says: „%s“" % (said["speaker"][0].upper() + said["speaker"][1:], said["line"])
-    return text
+    kept = []
+    for one in sentences(re.sub(r"\s+", " ", str(idea.get("action", "")))):
+        if TALK.search(one):
+            break                       # what follows may still be speech
+        kept.append(one[0].upper() + one[1:])
+    action = " ".join(kept)
+    if action and action[-1] not in ".!?…":
+        action += "."
+    line = own or said["line"]
+    speaker = re.sub(r"\s*(says?)?\s*:?\s*$", "", said["speaker"]) if line else ""
+    if line and not speaker:
+        speaker = "a voice"
+    if speaker and not re.match(r"(?i)(the|a|an|his|her|their) ", speaker):
+        speaker = "the " + speaker
+    return action, speaker[:1].upper() + speaker[1:], line
 
 
-SPOKEN = re.compile(r"[„“”\"»«]([^„“”\"»«\n]+)[„“”\"»«]")
+def in_german(action, speaker, line, own, translate):
+    """The direction in German. Translated as one text, so that names agree;
+    where its one spoken line does not come back in its marks, part by part."""
+    def seen(text):
+        kept = [one if one[-1] in ".!?…" else one + "." for one in sentences(bare(text)) if not SAGT.search(one)]
+        return " ".join(kept)
+    if not line:
+        return seen(translate(action))
+    german = translate("%s\n%s says: „%s“" % (action, speaker, line)).strip()
+    found = list(SPOKEN.finditer(german))
+    who = re.search(r"(?:^|\n|[.!?…]\s+)([^\n.!?…:%s]{2,80}?)\s+sagt\s*[:,]?\s*$" % MARKS, german[:found[0].start()]) if len(found) == 1 else None
+    if who and not re.sub(r"[\s.%s]" % MARKS, "", german[found[0].end():]):
+        action, speaker, line = seen(german[:who.start(1)]), who.group(1), bare(found[0].group(1))
+    else:
+        named = re.match(r"\s*([^\n.!?…:%s]{2,80}?)\s+sagt\b" % MARKS, translate(speaker + " says:"))
+        action, speaker, line = seen(translate(action)), named.group(1) if named else "Eine Stimme", bare(translate(line))
+    line = own or line
+    if not action or not line:
+        return ""
+    return "%s %s sagt: „%s“" % (action, speaker, line)
 
 
-def tidy(german, sounds, instead):
-    """One paragraph with the sounds at its end; in another version of a text its own spoken line stays word for word."""
-    german = SPOKEN.sub(r"„\1“", german.strip())
-    own = SPOKEN.search(instead)
-    if own:
-        german = SPOKEN.sub(lambda _: "„" + own.group(1).strip() + "“", german, count=1)
-    lines = [line.strip() for line in german.splitlines() if line.strip()]
-    text = " ".join(line if line[-1] in ".!?…“" else line + "." for line in lines)
-    heard = list(dict.fromkeys(SOUNDS[one] for one in sounds if one in SOUNDS))
-    return text + (" Geräusche: " + ", ".join(heard) + "." if text and heard else "")
+def quoted(text):
+    """Whether every spoken word of a text stands in „…“ and H3's stage reads just that as speech."""
+    lines = re.findall("„([^%s]+)“" % MARKS, text)
+    rest = re.sub("[^\\s.!?…„“][^.!?…„“]* sagt: „[^%s]+“" % MARKS, "", text.split(" Geräusche: ")[0])
+    return not SAGT.search(rest) and h3gen.spoken_lines(text) == lines
+
+
+def write(asked, content, count, ask):
+    """The suggestion, or "". `ask` is the model: (messages, limit, **options) -> text."""
+    seconds = 10 if int(asked.get("seconds", 5)) >= 10 else 5
+    schema = {"type": "object", "properties": {k: {"type": "string", "maxLength": n} for k, n in FIELDS.items()},
+              "required": [*FIELDS, "sounds"], "additionalProperties": False}
+    schema["properties"]["sounds"] = {"type": "array", "minItems": 1, "maxItems": 3, "items": {"type": "string", "enum": list(SOUNDS)}}
+    rules = RULES % (seconds, "two short sentences" if seconds == 5 else "three or four short sentences", ", ".join(SOUNDS))
+
+    def translate(text):
+        return ask([{"role": "system", "content": TRANSLATE}, {"role": "user", "content": EXAMPLE[0]},
+                    {"role": "assistant", "content": EXAMPLE[1]}, {"role": "user", "content": text}], 400, temperature=0)
+    own = own_speech(asked.get("instead", ""))
+    for _ in range(3):   # speech outside its field: another idea; the last one loses that part instead
+        idea = json.loads(ask(
+            [{"role": "system", "content": rules},
+             {"role": "user", "content": content + [{"type": "text", "text": question(asked, count)}]}],
+            500, temperature=0.8, top_p=0.9, seed=int.from_bytes(os.urandom(3), "big"),
+            response_format={"type": "json_schema", "json_schema": {"name": "direction", "strict": True, "schema": schema}}))
+        if not TALK.search(str(idea.get("action", ""))):
+            break
+    action, speaker, line = fields(idea, own)
+    text = in_german(action, speaker, line, own, translate) if action else ""
+    heard = list(dict.fromkeys(SOUNDS[one] for one in idea.get("sounds", []) if one in SOUNDS))
+    if text and heard:
+        text += " Geräusche: " + ", ".join(heard) + "."
+    return text if quoted(text) else ""
 
 
 def main():
     folder = Path(sys.argv[1])
     asked = json.loads((folder / "ask.json").read_text())
-    seconds = 10 if int(asked.get("seconds", 5)) >= 10 else 5
     try:
         rt = json.loads(RUNTIME.read_text())["runtime"]
         server = Path(rt["dir"]) / rt["rev"] / "bin/llama-server"
@@ -179,19 +260,7 @@ def main():
                 fail("Das Modell für Vorschläge ist nicht gestartet.")
             time.sleep(0.5)
         content = [{"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(p.read_bytes()).decode()}} for p in shots]
-        schema = {"type": "object", "properties": {k: {"type": "string", "maxLength": n} for k, n in FIELDS.items()},
-                  "required": [*FIELDS, "sounds"], "additionalProperties": False}
-        schema["properties"]["sounds"] = {"type": "array", "minItems": 1, "maxItems": 3, "items": {"type": "string", "enum": list(SOUNDS)}}
-        rules = RULES % (seconds, "two short sentences" if seconds == 5 else "three or four short sentences", ", ".join(SOUNDS))
-        idea = json.loads(ask(
-            [{"role": "system", "content": rules},
-             {"role": "user", "content": content + [{"type": "text", "text": question(asked, len(shots))}]}],
-            500, temperature=0.8, top_p=0.9, seed=int.from_bytes(os.urandom(3), "big"),
-            response_format={"type": "json_schema", "json_schema": {"name": "direction", "strict": True, "schema": schema}}))
-        english = assembled(idea)
-        text = tidy(ask([{"role": "system", "content": TRANSLATE}, {"role": "user", "content": EXAMPLE[0]},
-                         {"role": "assistant", "content": EXAMPLE[1]}, {"role": "user", "content": english}], 400, temperature=0),
-                    idea.get("sounds", []), asked.get("instead", "")) if english else ""
+        text = write(asked, content, len(shots), ask)
     except (OSError, ValueError, KeyError, IndexError):
         text = ""
     finally:

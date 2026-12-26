@@ -12,7 +12,8 @@ hand, a minor version for new features, a patch for fixes.
   changed first, and says so when that part is already being made. "Vorschlag"
   writes what could happen: a small local model on the CPU looks at the
   picture or the end of the video and knows the texts of the parts before
-  (`/api/video/suggest`). "Fortsetzen" is also in the folder of files. By hand
+  (`/api/video/suggest`); what is spoken in it always stands in quotation
+  marks. "Fortsetzen" is also in the folder of files. By hand
   on a host with H3: `ops/video/h3/fetch-director.sh` once (3.4 GB).
 - Settings: the bot's computer is in one place (a tap on the bot, "Verwalten"),
   the switch for thinking is gone (measured: slower, no better), and old

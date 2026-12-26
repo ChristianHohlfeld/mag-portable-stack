@@ -845,7 +845,11 @@ speaker, line, sound) in English, and in a second call puts the text into
 German; free text and German at once were tried and lost the picture or the
 language. Sounds come from a fixed list with their German names. It takes 25-60 s and only fills the field: nothing is ordered, what
 was typed comes back with "Mein Text", and in another version of a part its
-spoken line stays word for word. A clip is resumable like every job of the line: the sampler writes its state
+spoken line stays word for word. What is spoken always stands in „…“: the code
+sets the marks, not the model; an idea with speech in its action is asked for
+again (three times, then that part goes), a translation that loses the marks is
+done part by part, and a text whose speech H3's stage would read differently is
+no suggestion (`test_director.py`). A clip is resumable like every job of the line: the sampler writes its state
 after every step into the job's `h3state` (`sample-state.patch`; sd-cli is
 told by `SD_STATE_DIR`, h3d by the file `jobs/.h3d-state-dir` that the stage
 writes, one clip at a time under the MI50's lock), and a run that finds a

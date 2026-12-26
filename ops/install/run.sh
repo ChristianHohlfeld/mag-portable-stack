@@ -65,7 +65,10 @@ p_preflight() {
   local nodes cpus
   nodes=$(ls -d /sys/devices/system/node/node[0-9]* 2>/dev/null | wc -l)
   cpus=$(nproc --all)
-  (( nodes >= 2 && cpus >= 56 )) || note "WARN: $nodes NUMA nodes, $cpus CPUs; MAG is laid out for 2 nodes and 56 CPUs (14-27 the model, 0-13 kept free for it, 28-55 the rest; ops/models/models.json)"
+  if [[ -e /etc/mag-stack/hardware.json ]]; then note "hardware plan: $(jq -r '"\(.host.cpu), model \(.model.backend) on \(.cpu.model), the rest on \(.cpu.service)"' /etc/mag-stack/hardware.json 2>/dev/null)"
+  else
+    (( nodes >= 2 && cpus >= 56 || PROBE )) || note "WARN: $nodes NUMA nodes, $cpus CPUs; the repository's CPU sets are for 2 nodes and 56 CPUs. Another machine gets a plan first: sudo python3 ops/hardware/mag_hw.py plan --models $REPO/ops/models/models.json --write (docs/INSTALL.md)"
+  fi
   local free; free=$(df -BG --output=avail / | tail -1 | tr -dc 0-9)
   (( free >= 700 || PROBE )) || note "WARN: ${free} GB free; the models and weights need about 600 GB"
   if grep -qs 0x66a1 /sys/bus/pci/devices/*/device; then note 'MI50 found (Idol: photo to 3D, pictures, video; power cap 72 W)'

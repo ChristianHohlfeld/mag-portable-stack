@@ -22,6 +22,15 @@ source "$SOURCE/ops/host.sh"
 STATE=$(jq -r '.state_dir' "$SOURCE/ops/models/models.json")
 [[ $STATE == /var/lib/* ]] || { echo 'models.json: state_dir must be under /var/lib' >&2; exit 1; }
 jq -e '.bots | length > 0' "$SOURCE/ops/models/models.json" >/dev/null
+# The repository's manifest for this host: its owner's paths, and where the
+# hardware plan puts the server (cores, memory, cards, context). Without a plan
+# (the reference host) it is the repository's, byte for byte.
+manifest() {
+  if [[ ! -e ${MAG_HARDWARE_PLAN:-/etc/mag-stack/hardware.json} ]]; then mag_render "$SOURCE/ops/models/models.json"; return; fi
+  local spec
+  spec=$(mag_render "$SOURCE/ops/models/models.json" | jq -c '.bots.lena' | python3 -I "$SOURCE/ops/hardware/mag_hw.py" overlay) || return 1
+  mag_render "$SOURCE/ops/models/models.json" | jq --argjson spec "$spec" '.bots.lena = $spec'
+}
 
 # --- files ---------------------------------------------------------------
 install -d -m 0755 "$LIB"
@@ -53,7 +62,7 @@ replace=${MAG_REPLACE_MODEL_CONFIG:-0}
 if [[ $replace != 0 && $replace != 1 ]]; then
   # Merge only the selected bot into the installed manifest.
   candidate="$LIB/models.json.merge"
-  if ! mag_render "$SOURCE/ops/models/models.json" |
+  if ! manifest |
     jq -e --arg bot "$replace" --slurpfile installed "$LIB/models.json" '
       .bots[$bot] as $spec | $installed[0] |
       if $spec != null and (.bots | has($bot)) then .bots[$bot] = $spec
@@ -65,7 +74,7 @@ if [[ $replace != 0 && $replace != 1 ]]; then
   install_if_changed "$candidate" "$LIB/models.json" 0644
   rm -f "$candidate"
 elif [[ ! -f "$LIB/models.json" || $replace == 1 ]]; then
-  mag_render "$SOURCE/ops/models/models.json" > "$LIB/models.json.next"
+  manifest > "$LIB/models.json.next"
   chmod 0644 "$LIB/models.json.next"
   if ! cmp -s "$LIB/models.json.next" "$LIB/models.json"; then
     touch "$pending"
@@ -85,6 +94,8 @@ if [[ -s $LIB/models.json.only ]]; then
 fi
 rm -f "$LIB/models.json.only"
 install_if_changed "$BIN" "$LIB/mag-modeld" 0755
+# The launcher asks it for the cards of a server that is placed on some.
+cmp -s "$SOURCE/ops/hardware/mag_hw.py" "$LIB/mag_hw.py" || install -m 0755 "$SOURCE/ops/hardware/mag_hw.py" "$LIB/mag_hw.py"
 systemctl enable mag-modeld.service >/dev/null
 # Only the supervisor needs to reread changed launch inputs. Model instances
 # remain under its management with the same process and slot.

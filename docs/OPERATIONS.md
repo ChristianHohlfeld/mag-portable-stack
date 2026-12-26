@@ -223,6 +223,23 @@ weights only with `--with-models`, and never onto mag's own disk.
 - Without any backup, a fresh server is installed with `sudo ./install.sh`
   ([INSTALL.md](INSTALL.md)).
 
+## Conversion to other hardware with the same disk
+
+`sudo ops/hardware/migrate.sh PHASE`, each phase can be run again, none
+restarts the host: `check`, `backup`, `hold --yes` on the old hardware;
+`preflight`, `drivers --yes`, restart, `preflight`, `runtime`, `configure`,
+`start`, `accept`, `bench --yes` on the new. `status` says where it stands.
+State: `/var/lib/mag-hardware`. Another backend or context later is
+`configure --backend hip --count 1 --context 128k` and `start`; back is
+`rollback.sh last`; home to the old hardware is `rollback.sh old --yes`.
+The full guide with the slots, the BIOS and what a person has to look at:
+[EPYC.md](EPYC.md).
+
+`ops/hardware/bench.py smoke` checks in minutes whether a configuration works,
+`long` fills a bot's whole context and measures reading, writing with the warm
+cache, Stop, RAM and card memory. Only a `long` run on the hardware itself
+counts for the 25-30 tokens a second Chris wants at 128K and more.
+
 ## Health and logs
 
 ```bash
@@ -303,6 +320,7 @@ secret ever reaches it, `ops/security/secrets-scan.sh` finds where and
 
 ## CPU and the MI50
 
+- On a host with a hardware plan the sets are in `/etc/mag-stack/hardware.env`; what follows is the reference host.
 - Cores 14-27 are the model's, 0-13 stay free for it. Everything else runs on CPUs 28-55:
   builds (`taskset -c 28-55`), deploys, one-off jobs, workers, VMs. Backups
   use 28-41.

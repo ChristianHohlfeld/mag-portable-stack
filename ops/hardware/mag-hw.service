@@ -1,0 +1,22 @@
+# Once per boot, before anything uses a card: is the hardware the one that was
+# planned (/etc/mag-stack/hardware.json), and which cards are Idol's this time
+# (/run/mag-hw/idol.env). It fails visibly when something is missing or was
+# swapped; what does not need that part starts all the same. Installed only
+# on a host with a hardware plan (ops/hardware/units.py).
+[Unit]
+Description=MAG hardware check (cards and processor as planned)
+After=systemd-modules-load.service local-fs.target
+Before=mag-modeld.service mag-idol.service mag-h3d.service
+ConditionPathExists=/etc/mag-stack/hardware.json
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# Lowers the MI50's power cap to 72 W where it is higher, never the other way:
+# a model on a card must not run before Idol's own start has done that.
+ExecStartPre=-/usr/local/lib/mag-idol/power-cap.sh
+ExecStart=/usr/bin/python3 -I /usr/local/lib/mag-models/mag_hw.py boot
+TimeoutStartSec=240
+
+[Install]
+WantedBy=multi-user.target

@@ -96,6 +96,10 @@ jobs:
         run: python3 ops/forma/tests/test_bridge.py
       - name: Model supervisor
         run: python3 ops/models/tests/test_modeld.py
+      - name: Hardware plan, migration and rollback (made-up machines, no measurement)
+        run: |
+          python3 ops/hardware/tests/test_hardware.py
+          python3 ops/hardware/tests/test_migrate.py
       - name: GPU thermal safety
         run: python3 ops/idol/tests/test_thermal.py
       - name: Speech of a suggested video text stands in quotation marks
@@ -145,7 +149,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Dependencies
-        run: sudo apt-get install -y --no-install-recommends ninja-build jq libssl-dev
+        run: sudo apt-get install -y --no-install-recommends ninja-build jq libssl-dev numactl
       - name: SIGTERM during llama-server prefill
         run: |
           rev=$(jq -r '.runtime.rev' ops/models/models.json)
@@ -161,6 +165,11 @@ jobs:
           mkdir "$runtime/models-test"
           "$runtime/build/bin/test-llama-archs" -a llama -s 1 -o "$runtime/models-test"
           python3 ops/models/tests/test_shutdown.py "$runtime/build/bin/llama-server" "$runtime/models-test/llama-dense.gguf"
+          # The four bot slots on the real server, with a random model of the bots' kind.
+          "$runtime/build/bin/test-llama-archs" -a nemotron_h_moe -s 1 -o "$runtime/models-test"
+          mkdir -p "$runtime/rt/$rev/bin"
+          cp "$runtime/build/bin/llama-server" "$runtime/rt/$rev/bin/"
+          python3 ops/hardware/tests/test_slots_real.py "$runtime/rt" "$runtime/models-test/nemotron_h_moe-dense.gguf" "0-$(( $(nproc) - 1 ))"
   secrets:
     name: No secrets
     runs-on: ubuntu-24.04

@@ -46,8 +46,10 @@ the golden image, the bot VMs, Idol, Funnel and backups, downloads no model
 
 - Ubuntu 24.04 (noble), x86_64, KVM (`/dev/kvm`).
 - Two NUMA nodes and 56 logical CPUs: cores 14-27 run the model (Nemotron 3.5 Lightning), 0-13 stay free for it, 28-55
-  everything else (`ops/models/models.json`). Other layouts need that file
-  and the CPU sets adapted.
+  everything else (`ops/models/models.json`). Another machine gets a hardware
+  plan before `./install.sh`, and nothing is edited:
+  `sudo python3 ops/hardware/mag_hw.py plan --models $PWD/ops/models/models.json --write`
+  (the model on the CPU; cards later with `ops/hardware/migrate.sh`, [EPYC.md](EPYC.md)).
 - Memory for the model (about 17 GB) plus the bot VM and the 64
   GiB `magbot` keeps free (`ops/vm/config.json`).
 - About 300 GB of free disk.

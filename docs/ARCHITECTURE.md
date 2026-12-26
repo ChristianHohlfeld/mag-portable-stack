@@ -162,11 +162,33 @@ everything else runs on CPUs 28-55.
 | 28-41, memory of node 0 | backups (`numactl --physcpubind=28-41 --membind=0`, 15 % CPU quota) |
 | 28-41 | `mag-h3d` (the cards do its work; not on the hyperthreads next to the model) |
 
+These are the reference host's sets, as they stand in the repository.
+
+### Another host: the hardware plan (`ops/hardware`)
+
+Without `/etc/mag-stack/hardware.json` a host is the reference host. With it:
+
+| Piece | What it does |
+| --- | --- |
+| `mag_hw.py detect`, `check` | reads CPU, NUMA, PCIe links up to the CPU, cards, memory on them, drivers, NVMe, ECC, KVM; `check` compares with what was ordered (ok, WARN, FAIL, OPEN: only a person can tell) |
+| `mag_hw.py plan --write` | CPU sets (two sockets: as above; one socket: two thirds of the cores for the model, one third with both threads for the rest), the server's backend and cards, the context per bot, the cards of Kern and Idol. Writes `hardware.json` and `hardware.env` (`ops/host.sh`, the room, `magbot` read it) |
+| `units.py apply` | one drop-in `80-mag-hardware.conf` for every unit that names CPUs, in `/etc/systemd/system.control`, which a deploy leaves alone (it makes them anew for new units) |
+| `ops/models/install.sh` | puts the plan's `placement` and `ctx_per_slot` into the installed manifest, never into the repository's |
+| `mag-hw.service` | at every boot: is it still the planned hardware (`/run/mag-hw/status.json`), Idol's cards by UUID (`/run/mag-hw/idol.env`), the MI50's power cap (only lowered) |
+| `ops/models/run.sh` | CPU: `<rev>/bin`; cards: `<rev>/hip/bin` (ROCm 6.3.4, gfx906) or `<rev>/cuda/bin` (CUDA 12, sm_50), built by `build-gpu-runtime.sh`. Card by PCI address -> UUID; every one has to be seen by the runtime, all layers go there, `--fit off` |
+| `mag-modeld` | says the backend and why a start was refused; holds a server on MI50 from 90 °C until 80 °C |
+
+`--context 128k` is what a bot can use: a slot is that plus 16384 tokens for
+the answer and the reserve, `--kv-unified-per-slot` keeps it from growing into
+the others' share, and the pool is four times that. HIP and CUDA are two
+runtimes and never one pool of memory. The plan keeps Kern's cards (read from
+`mag-lehrer.service`) away from the model, and what a foreign service holds on
+a card counts as taken.
+
 `mag-cpu-tune.service` runs before the models: performance governor,
 uncore frequency fixed at its maximum, energy bias 0, C1E disabled.
 
-The model uses the CPU-only llama.cpp runtime; no bot model runs on the
-MI50. The one model server has as many slots as there can be bots
+On the reference host the model uses the CPU-only llama.cpp runtime. The one model server has as many slots as there can be bots
 (`slots` in `models.json`), one per bot.
 
 The MI50 is Idol's: each GPU stage holds `/var/lib/mag-idol/gpu.lock`

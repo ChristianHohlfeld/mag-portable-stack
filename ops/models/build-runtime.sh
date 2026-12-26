@@ -2,7 +2,9 @@
 # Run as the owner. Build the pinned CPU runtime (llama.cpp without a GPU
 # backend). Reuse a finished build for the same build profile.
 set -euo pipefail
-# Stay off the model cores 0-27 while the model is running.
+# Stay off the model cores while the model is running (ops/host.sh: the CPUs
+# for builds, 28-55 on the reference host).
+MAG_BUILD_CPUS=${MAG_BUILD_CPUS:-$(sed -n 's/^MAG_BUILD_CPUS=//p' "${MAG_HARDWARE_ENV:-/etc/mag-stack/hardware.env}" 2>/dev/null || :)}
 if [[ -z ${MAG_BUILD_PINNED:-} ]] && taskset -c "${MAG_BUILD_CPUS:-28-55}" true 2>/dev/null; then
   MAG_BUILD_PINNED=1 exec taskset -c "${MAG_BUILD_CPUS:-28-55}" nice -n 19 bash "$0" "$@"
 fi
@@ -24,13 +26,20 @@ flock 9
 PATCH="$ROOT/ops/models/llama-server-shutdown.patch"
 patch_hash=$(sha256sum < "$PATCH")
 patch_hash=${patch_hash%% *}
+# It is built for the processor it is built on (GGML_NATIVE): one that came
+# from another processor is built again. A build without a note is from before
+# this check and counts on the reference host only.
+cpu_of() { awk -F': *' '/^vendor_id/ {v=$2} /^cpu family/ {f=$2} /^model[ \t]*:/ {m=$2} /^$/ {exit} END {print v "-" f "-" m}' "${MAG_CPUINFO:-/proc/cpuinfo}"; }
+this_cpu=$(cpu_of)
+built_cpu=$(cat "$BINDIR/build-cpu" 2>/dev/null || { [[ -e ${MAG_HARDWARE_ENV:-/etc/mag-stack/hardware.env} ]] && echo unknown || echo "$this_cpu"; })
 if [[ -x $BIN && $(cat "$BINDIR/source-commit" 2>/dev/null || true) == "$REV" ]] &&
-   [[ $(cat "$BINDIR/build-profile" 2>/dev/null || true) == "$build_profile $patch_hash" ]]; then
+   [[ $(cat "$BINDIR/build-profile" 2>/dev/null || true) == "$build_profile $patch_hash" && $built_cpu == "$this_cpu" ]]; then
   echo "model runtime already built: $BIN"; exit 0
 fi
 SRC=$MAG_OWNER_HOME/.local/src/mag-coding-llama.cpp
 BUILD="$SRC/build-mag-models"
 BUILD+="-$build_profile-$REV"
+[[ $built_cpu == "$this_cpu" ]] || BUILD+="-$this_cpu"
 if [[ ! -e $SRC/.git ]]; then
   mkdir -p "$(dirname "$SRC")"
   git clone -q https://github.com/ggml-org/llama.cpp.git "$SRC"
@@ -52,4 +61,5 @@ install -m 0755 "$BUILD/bin/llama-server" "$BIN.next"
 mv -f "$BIN.next" "$BIN"
 printf '%s\n' "$REV" > "$BINDIR/source-commit"
 printf '%s %s\n' "$build_profile" "$patch_hash" > "$BINDIR/build-profile"
+printf '%s\n' "$this_cpu" > "$BINDIR/build-cpu"
 echo "Pinned model runtime built: $BIN"

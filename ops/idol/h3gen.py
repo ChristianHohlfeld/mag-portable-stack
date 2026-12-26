@@ -663,7 +663,10 @@ def main():
         # fused flash attention) against the unpacked ROCm 6.3.4.
         (job / "h3state").mkdir(exist_ok=True)   # the sampler's state after every step: resumed from there
         # All three MI50 make the clip, as in h3d (mag-h3d.service).
-        env = dict(os.environ, HIP_VISIBLE_DEVICES=CARDS, ROCR_VISIBLE_DEVICES=CARDS, GGML_CUDA_MGPU=CARDS,
+        # Where a hardware plan names Idol's cards (ops/hardware) the service already
+        # sees only those, and CARDS counts among them.
+        env = dict(os.environ, HIP_VISIBLE_DEVICES=CARDS, GGML_CUDA_MGPU=CARDS,
+                   ROCR_VISIBLE_DEVICES=os.environ.get("ROCR_VISIBLE_DEVICES", CARDS),
                    SD_STATE_DIR=str(job / "h3state"),
                    LD_LIBRARY_PATH=str(ROCM / "lib") + ":" + os.environ.get("LD_LIBRARY_PATH", ""))
         code, _ = run(job, command, env)

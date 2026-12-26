@@ -67,6 +67,17 @@ a second model server, a catalog of alternatives or a model switch
 (`ops/ci/check.sh` refuses them): a different model replaces this one.
 Cores 0-13 stay free for it; nothing else moves onto the physical cores 0-27.
 
+All CPU numbers here are the reference host's (two Xeons), and so is "CPU-only".
+Another host gets them, the place of the one server (CPU, or MI50 over HIP, or
+Tesla M10 over CUDA) and the context per bot from its hardware plan (`ops/hardware`,
+Chris's order ALI-146 for the EPYC, 2026-12-26): `/etc/mag-stack/hardware.json`,
+made by `mag_hw.py plan`, never by hand and never in the repository. Cards are named
+by PCI address; one that is missing ends the start and never means the CPU; a
+context that does not fit is refused, never cut. The four slots stay on every
+backend. The cards the Kern trainer takes are never the model's, and no speed
+is claimed that `ops/hardware/bench.py` did not measure on the hardware itself.
+A conversion goes through `ops/hardware/migrate.sh`, back through `rollback.sh`.
+
 Retired on 2026-12-23: Noah (DaisyRose 27B), Ultron (Qwen 3.8 27B on an
 MI50), the Qwen4 catalog entry and the GLM-5.3/Maya switch. Their code is gone
 from the repository (GPU bots, variants, hardware profiles, the mode switch,
@@ -265,6 +276,8 @@ Tailscale whois subrequest of nginx. There are no guests.
 
 ## Tests
 
+After a change to `ops/hardware` run `ops/hardware/tests/test_hardware.py` and
+`test_migrate.py` (made-up machines; what they print is no measurement).
 Never fake tool results. The model invents a look-up now and then, so the
 room holds it to the truth (measured on 2026-12-25; do not drop one of these
 without measuring again): temperature 0.3, a reminder right at each question

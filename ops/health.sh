@@ -30,6 +30,7 @@ if [[ -r /run/mag-models/status.json ]]; then
     names=$(jq -c 'map({(.id): .name}) | add // {}' /var/lib/magbot/room/bots.json 2>/dev/null || echo '{}')
   jq -r --argjson names "$names" --argjson now "$(date +%s)" '.bots | to_entries[] |
       "model \($names[.key] // .key): \(.value.state)" +
+      (if (.value.backend // "cpu") != "cpu" then " on \(.value.backend)" else "" end) +
       (if (.value.detail // "") != "" then " (\(.value.detail))" else "" end) +
       ((.value.state_since // $now) as $since |
        if ((.value.state | IN("ready", "stopped", "paused")) | not) and $now - $since >= 300
@@ -46,6 +47,15 @@ if [[ -r /run/mag-models/status.json ]]; then
       select(.value.state | IN("missing", "corrupt", "failed")) | ($names[.key] // .key)' \
     /run/mag-models/status.json 2>/dev/null || true)
 fi
+# A host with a hardware plan (ops/hardware): is it still the planned hardware?
+if [[ -r /etc/mag-stack/hardware.json ]]; then
+  if jq -e '.ok' /run/mag-hw/status.json >/dev/null 2>&1; then echo 'hardware: as planned'
+  else
+    echo "hardware: not as planned: $(jq -r '.problems | join("; ")' /run/mag-hw/status.json 2>/dev/null || echo 'mag-hw.service did not run')"
+    attention+=(hardware)
+  fi
+fi
+[[ ! -e /etc/mag-stack/hardware-hold ]] || { echo 'hardware: held (ops/hardware/migrate.sh status)'; attention+=(hardware); }
 # forma (ops/forma, optional): the bridge for the room's forma plugin. Printed, never an error.
 if systemctl cat mag-forma.service >/dev/null 2>&1; then
   if forma=$(curl --noproxy '*' --fail --silent --max-time 15 http://127.0.0.1:8797/api/forma/health 2>/dev/null); then

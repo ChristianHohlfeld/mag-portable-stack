@@ -134,11 +134,13 @@ case "$1" in
   thaw) [ "$2" != "--no-block" ] || exit 99
         [ -e {tmp}/frozen.$2 ] && rm {tmp}/frozen.$2 ;;
   start|restart) date +%s%N | cut -c1-16 > {tmp}/active.$3 ;;
+  freeze) touch {tmp}/frozen.$2 ;;
   stop) rm -f {tmp}/active.$3 ;;
 esac
 """)
     fake.chmod(0o755)
-    env = dict(os.environ, MAG_MODELS_RUN=str(run), MAG_MODELD_SYSTEMCTL=str(fake), MAG_MODELD_POLL_MS="300", MAG_MODELD_QUIET_S="2")
+    env = dict(os.environ, MAG_MODELS_RUN=str(run), MAG_MODELD_SYSTEMCTL=str(fake), MAG_MODELD_POLL_MS="300", MAG_MODELD_QUIET_S="2",
+               MAG_MODELD_SYSFS=str(tmp / "sys"), MAG_MODELD_NO_DOWNLOAD=str(tmp / "no-model-download"))  # not this host's own switch
     proc = subprocess.Popen([str(BIN), "--config", str(tmp / "models.json")], env=env,
                             stderr=subprocess.PIPE, text=True)
 
@@ -266,6 +268,8 @@ esac
         while "freeze mag-model@lena.service\n" not in calls() and time.time() < end:
             time.sleep(0.1)
         assert "freeze mag-model@lena.service\n" in calls(), calls()
+        subprocess.check_call([str(BIN), "--config", str(tmp / "models.json"), "ctl", "lena", "thaw"], env=env)
+        wait("lena", "ready")
         before = calls().replace("show mag-model@lena.service", "").count("mag-model@lena.service")
         for verb in ("hw:g1", "mode:other", "reboot"):
             (state / "control" / "lena").write_text(verb + "\n")
@@ -285,12 +289,45 @@ esac
         assert (mine.exists(), other.exists(), (state / "keep.bin").exists()) == (False, True, True)
         # What the room reads about the model, and nothing else.
         s = status("lena")
+        assert s["backend"] == "cpu" and s["ctx"] == 4096
         assert s["numa"] == 0 and s["slot_dir"] == str(state / "slots/lena") and len(s["spec_hash"]) == 64, s
-        assert set(s) == {"state", "state_since", "label", "file", "port", "numa", "ctx", "slots", "spec_hash",
+        assert set(s) == {"state", "state_since", "label", "file", "port", "numa", "backend", "ctx", "slots", "spec_hash",
                           "slot_dir", "detail", "model", "draft", "mmproj", "since", "restart_pending"}, sorted(s)
         for gone in ("model-path", "mode"):
             assert subprocess.run([str(BIN), "--config", str(tmp / "models.json"), gone, "lena"],
                                   capture_output=True).returncode == 64
+        # On an MI50 the supervisor watches the heat: held from 90 C, on again at 80 C,
+        # also across its own restart; a freeze that is not its own stays.
+        proc.terminate()
+        proc.communicate(timeout=10)
+        conf["bots"]["lena"].update(placement={"backend": "hip", "devices": ["0000:0a:00.0"]}, ctx_per_slot=4096)
+        (tmp / "models.json").write_text(json.dumps(conf))
+        heat = tmp / "sys/bus/pci/devices/0000:0a:00.0/hwmon/hwmon3/temp1_input"
+        heat.parent.mkdir(parents=True)
+        heat.write_text("70000\n")
+        frozen = tmp / "frozen.mag-model@lena.service"
+        frozen.touch()
+
+        def supervisor():
+            return subprocess.Popen([str(BIN), "--config", str(tmp / "models.json")], env=env, stderr=subprocess.PIPE, text=True)
+        (run / "status.json").unlink()
+        proc = supervisor()
+        assert wait("lena", "paused")["detail"] == "", status("lena")
+        time.sleep(1)
+        assert frozen.exists()
+        frozen.unlink()
+        assert wait("lena", "ready")["backend"] == "hip"
+        heat.write_text("91000\n")
+        assert "91 °C" in wait("lena", "paused")["detail"], status("lena")
+        heat.write_text("85000\n")
+        time.sleep(1)
+        assert frozen.exists() and status("lena")["state"] == "paused"
+        proc.terminate()
+        proc.communicate(timeout=10)
+        proc = supervisor()
+        heat.write_text("80000\n")
+        wait("lena", "ready")
+        assert not frozen.exists()
         print("ok")
     finally:
         proc.terminate()

@@ -567,7 +567,6 @@ inline ChatResult chat(const Backend &be, Val body, const Cancel *cancel, const 
 // not rendered: their tokens come from the picture's size.
 static constexpr long kOutputTokens = 8192;   // the longest answer a call may write
 static constexpr long kReserveTokens = 8192;  // template, counting and image slack
-static constexpr long kCompactTokens = 40960; // where the history is cut to
 static constexpr long kToolResultTokens = 4096; // one tool result after a cut
 static constexpr double kFallbackBytesPerToken = 3.0, kFallbackMargin = 1.15;
 
@@ -595,10 +594,8 @@ inline long active_prompt_limit(long budget, long ctx, bool counted) {
   return counted ? safe : std::min(safe, std::max(budget, safe / 2));
 }
 // Where an overfull history is cut to: 40960 tokens of a 49152 budget, the
-// same share of a smaller one.
-inline long compact_target(long budget) {
-  return std::max(1024L, std::min(kCompactTokens, budget * 5 / 6));
-}
+// same share of any other one (a bot that was given 128K or 256K keeps it).
+inline long compact_target(long budget) { return std::max(1024L, budget * 5 / 6); }
 // The answer may write at most kOutputTokens, and no more than the context leaves.
 inline long answer_tokens(long wanted, long ctx, long prompt) {
   long n = std::min(wanted > 0 ? wanted : kOutputTokens, kOutputTokens);

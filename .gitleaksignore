@@ -5,3 +5,5 @@
 # Two minified class names in the vendored xterm.js (its key maps), not a credential.
 # The file is the published npm package byte for byte; ops/ci/check.sh pins its checksum.
 mag-room/web/static/xterm.js:generic-api-key:1
+# The word the context benchmark hides in its prompt and asks for (renamed in a later commit), not a credential.
+6a8bd09a6652b2505449326b7770e89eff414959:ops/hardware/bench.py:generic-api-key:40

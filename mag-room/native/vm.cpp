@@ -17,6 +17,16 @@ static std::string valid(const std::string &n) {
     throw std::runtime_error("Invalid bot ID");
   return n;
 }
+// The CPUs of the VMs and their copies: never the model's. The environment,
+// else the host's hardware plan (ops/hardware), else the reference host's.
+static std::string vm_cpus() {
+  const std::regex list("[0-9]+(-[0-9]+)?(,[0-9]+(-[0-9]+)?)*");
+  if (const std::string e = env("MAG_VM_CPUSET", ""); std::regex_match(e, list)) return e;
+  std::ifstream in(env("MAG_HARDWARE_ENV", "/etc/mag-stack/hardware.env"));
+  for (std::string line; std::getline(in, line);)
+    if (line.rfind("MAG_VM_CPUSET=", 0) == 0 && std::regex_match(line.substr(14), list)) return line.substr(14);
+  return "28-55";
+}
 static std::string domain(const std::string &n) { return "magbot-" + valid(n); }
 static fs::path dir(const std::string &n) {
   auto d = root / "bots" / valid(n);
@@ -835,6 +845,19 @@ static void preflight(const Val &c) {
     throw std::runtime_error("preflight failed: unit");
   }
 }
+// Keep bot vCPUs and the qemu emulator thread off the model cores (live
+// 17:50: unpinned vCPUs on cores 0, 9, 27 stalled the 14 lockstep llama
+// threads, decode 6-8 instead of 17-18 tok/s).
+static void pin(const std::string &n, int vcpus, bool running) {
+  const std::string cpus = vm_cpus();
+  auto set = [&](std::vector<std::string> command) {
+    if (running) command.push_back("--live");
+    command.push_back("--config");
+    virsh(command);
+  };
+  for (int v = 0; v < vcpus; ++v) set({"vcpupin", domain(n), std::to_string(v), cpus});
+  set({"emulatorpin", domain(n), cpus});
+}
 static void spawn(const std::string &n, int cpu, int ram, int disk,
                   const Val &c) {
   auto d = dir(n);
@@ -926,16 +949,7 @@ static void spawn(const std::string &n, int cpu, int ram, int disk,
             180);
     virsh({"schedinfo", domain(n), "--set", "vcpu_period=100000", "--set",
            "vcpu_quota=" + std::to_string(cpu * 100000), "--live", "--config"});
-    // Keep bot vCPUs and the qemu emulator thread off the model cores 0-27
-    // (live 17:50: unpinned vCPUs on cores 0, 9, 27 stalled the 14 lockstep
-    // llama threads, decode 6-8 instead of 17-18 tok/s).
-    {
-      const char *pin = getenv("MAG_VM_CPUSET");
-      const std::string cpus = pin && *pin ? pin : "28-55";
-      for (int v = 0; v < cpu; ++v)
-        virsh({"vcpupin", domain(n), std::to_string(v), cpus, "--live", "--config"});
-      virsh({"emulatorpin", domain(n), cpus, "--live", "--config"});
-    }
+    pin(n, cpu, true);
     virsh({"blkdeviotune", domain(n), "vda", "--total-bytes-sec",
            std::to_string(num(c, "disk_bytes_sec")), "--total-iops-sec",
            std::to_string(num(c, "disk_iops_sec")), "--live", "--config"});
@@ -1069,7 +1083,7 @@ static void write_meta(const fs::path &d, const std::string &n, const std::strin
 // The overlay (backed by the golden image) as a compressed copy; only what
 // the bot changed is in it.
 static void copy_overlay(const fs::path &from, const fs::path &to, bool compress) {
-  std::vector<std::string> cmd{"/usr/bin/taskset", "-c", env("MAG_VM_CPUSET", "28-55"), "/usr/bin/nice", "-n", "10",
+  std::vector<std::string> cmd{"/usr/bin/taskset", "-c", vm_cpus(), "/usr/bin/nice", "-n", "10",
                                "/usr/bin/qemu-img", "convert", "-U", "-O", "qcow2"};
   if (compress) cmd.push_back("-c");
   cmd.insert(cmd.end(), {"-B", golden_path().string(), "-F", "qcow2", from.string(), to.string()});
@@ -1252,7 +1266,7 @@ int main(int argc, char **argv) {
     if (argc < 2)
       throw std::runtime_error(
           "Usage: magbot status|inspect|exec|spawn|purge|reset|isolate|doctor|preflight|audit-proxy|"
-          "save|saves|restore [ID]; magbot save-all KIND");
+          "save|saves|restore [ID]; magbot save-all KIND; magbot pin-all");
     auto c = cfg();
     std::string action = argv[1], n = argc > 2 ? argv[2] : "";
     if (action == "preflight") {
@@ -1303,6 +1317,18 @@ int main(int argc, char **argv) {
         }
       }
       return failed ? 1 : 0;
+    }
+    if (action == "pin-all") {
+      // After a change of the processor: a VM keeps the CPUs it was made with
+      // in its definition, and those may be the model's on the new host.
+      for (auto &r : registry()) {
+        const auto id = str(r, "id");
+        int bl = bot_lock(id);
+        pin(id, (int)num(r, "vcpus"), state(id) != "stopped");
+        close(bl);
+        std::cout << id << ": CPUs " << vm_cpus() << '\n';
+      }
+      return 0;
     }
     if (n.empty())
       throw std::runtime_error("Bot ID required");

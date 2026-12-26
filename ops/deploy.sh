@@ -20,8 +20,10 @@ check_training() {
   fi
 }
 check_training
-# Everything started here (build, checksums) stays off the model cores 0-27;
+# Everything started here (build, checksums) stays off the model cores (0-27 on
+# the reference host, else what the hardware plan says, ops/hardware);
 # services restarted through systemd do not inherit this affinity.
+MAG_BUILD_CPUS=${MAG_BUILD_CPUS:-$(sed -n 's/^MAG_BUILD_CPUS=//p' /etc/mag-stack/hardware.env 2>/dev/null || :)}
 if [[ -z ${MAG_BUILD_PINNED:-} ]] && taskset -c "${MAG_BUILD_CPUS:-28-55}" true 2>/dev/null; then
   MAG_BUILD_PINNED=1 exec taskset -c "${MAG_BUILD_CPUS:-28-55}" nice -n 10 bash "$0" "$@"
 fi
@@ -217,6 +219,12 @@ done
 # The backup Chris asks for (settings or chat) runs where the backup is installed.
 [[ ! -e $UNITS/mag-backup-daily.service ]] || install -m 0644 "$SOURCE/ops/backup/units/mag-backup-chat.service" \
   "$SOURCE/ops/backup/units/mag-backup-system.service" $UNITS/
+# A host with a hardware plan: the CPU sets of these units, new ones included
+# (loaded with the reload below).
+if [[ -e /etc/mag-stack/hardware.json ]]; then
+  soft python3 -I "$SOURCE/ops/hardware/units.py" apply
+  soft systemctl enable mag-hw.service
+fi
 # Load model unit updates even if an independent layer later fails or times out.
 bash "$RELEASE/ops/models/install-units.sh"
 systemctl enable mag-120.service mag-browser-webrtc.service >/dev/null 2>&1 || :
@@ -265,7 +273,7 @@ fi
 [[ ! -d /etc/mag-audit/vm ]] || soft install -m 0644 "$SOURCE/ops/audit/vm-proxy-setup.sh" /etc/mag-audit/vm/vm-proxy-setup.sh
 while read -r id; do
   soft magbot isolate "$id" </dev/null
-  soft systemd-run --quiet --collect --no-block --unit "mag-vm-setup-$id" -p CPUAffinity=28-55 /usr/local/bin/magbot audit-proxy "$id" </dev/null
+  soft systemd-run --quiet --collect --no-block --unit "mag-vm-setup-$id" -p CPUAffinity="$MAG_SERVICE_CPUS" /usr/local/bin/magbot audit-proxy "$id" </dev/null
 done < <(jq -r '.[] | .vm // "" | select(test("^[a-z][a-z0-9-]*$"))' "$STATE/bots.json" 2>/dev/null)
 # forma (mag-forma): the pinned forma build and its MCP bridge for the room's
 # plugins on 127.0.0.1:8797. Off until ops/forma/bootstrap.sh has built it.

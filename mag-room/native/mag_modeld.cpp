@@ -1,6 +1,7 @@
 // mag-modeld: the single owner of the model lifecycle.
 //
-// For the bot in models.json (one CPU llama.cpp server):
+// For the bot in models.json (one llama.cpp server, on the CPU unless the
+// host's hardware plan places it on graphics cards, ops/hardware):
 //   GGUF missing/partial  -> "downloading"; resumes with mag-model-fetch@<bot>
 //                            when no other process is writing the file
 //   size == Hugging Face  -> one SHA256 pass, then a <bot>.<kind>.ok stamp
@@ -11,6 +12,7 @@
 // A model file is never deleted, truncated or rewritten here.
 #include "json.hpp"
 
+#include <glob.h>
 #include <arpa/inet.h>
 #include <curl/curl.h>
 #include <dirent.h>
@@ -48,6 +50,11 @@ static std::string g_systemctl = "systemctl";
 // A download counts as abandoned after this long without growth.
 static int g_quiet_s = 75;
 static bool g_auto_download = true;
+// A host that must not download has this file (tests name another one).
+static bool downloads_off() {
+  const char *marker = std::getenv("MAG_MODELD_NO_DOWNLOAD");
+  return !g_auto_download || access(marker ? marker : "/etc/mag-stack/no-model-download", F_OK) == 0;
+}
 static std::string g_state_dir = "/var/lib/mag-models";
 static std::string g_run_dir = "/run/mag-models";
 
@@ -400,7 +407,9 @@ static int health(int port) {
 
 struct Bot {
   std::string id, label, unit, spec_hash, active_spec_hash;
-  int port = 0, numa = 0, ctx = 0, slots = 1, cpu_weight = 0;
+  std::string backend = "cpu";   // where the installed spec places it: cpu, hip or cuda
+  std::vector<std::string> hot_cards; // passively cooled cards it computes on (hip), by PCI address
+  int port = 0, numa = 0, ctx = 0, ctx_per_slot = 0, slots = 1, cpu_weight = 0;
   Artifact model, draft, mmproj; // weights; optional drafter; optional vision projector
 
   std::string state = "unknown", detail;
@@ -505,6 +514,37 @@ static void thaw_if_frozen(const std::string &unit) {
   if (state == "frozen" || state == "freezing") systemctl("thaw", unit);
 }
 
+// A model on an MI50 has no Idol worker beside it that watches the heat: from
+// 90 C the server is held (its state stays where it is), at 80 C it goes on;
+// the same limits as Idol's (ops/idol/worker.py), because the PCIe link of a
+// card at 96-107 C failed and took the host down. The flag is a file, so that a
+// restarted supervisor lets go only of what the heat has stopped.
+static int hottest(const Bot &b) {
+  static const char *root = std::getenv("MAG_MODELD_SYSFS");
+  int most = 0;
+  for (const auto &pci : b.hot_cards) {
+    glob_t g{};
+    if (glob((std::string(root ? root : "/sys") + "/bus/pci/devices/" + pci + "/hwmon/hwmon*/temp*_input").c_str(), 0, nullptr, &g) == 0)
+      for (size_t i = 0; i < g.gl_pathc; i++) most = std::max(most, std::atoi(read_file(g.gl_pathv[i], 32).c_str()) / 1000);
+    globfree(&g);
+  }
+  return most;
+}
+static void watch_heat(Bot &b, const Unit &u) {
+  if (b.hot_cards.empty()) return;
+  const int now = hottest(b);
+  const bool held = flag(b.id, "hot");
+  if (now >= 90 && u.freezer != "frozen" && u.freezer != "freezing") {
+    logf(b.id + ": card at " + std::to_string(now) + " C, holding the server");
+    set_flag(b.id, "hot", true);
+    systemctl("freeze", b.unit);
+  } else if (held && now > 0 && now <= 80) {
+    logf(b.id + ": card at " + std::to_string(now) + " C, going on");
+    set_flag(b.id, "hot", false);
+    thaw_if_frozen(b.unit);
+  }
+}
+
 // A room crash or a failed unlink relinquishes background priority when
 // the lease expires. Only this bot's service competes at the lower weight.
 static void update_cpu_weight(Bot &b) {
@@ -592,7 +632,7 @@ static void step(Bot &b) {
     return; // systemd still owns the stop/restart job
   }
   const bool running = u.active == "active" || u.active == "activating" || u.active == "reloading";
-  if (running) update_cpu_weight(b);
+  if (running) { update_cpu_weight(b); watch_heat(b, u); }
   else b.cpu_weight = 0;
   b.detail.clear();
   b.draft_active = false;
@@ -606,7 +646,7 @@ static void step(Bot &b) {
   // A host that must not download (a trial install: /etc/mag-stack/no-model-download)
   // leaves every model missing.
   for (Artifact *a : {&b.model, &b.draft, &b.mmproj}) {
-    if (!g_auto_download || access("/etc/mag-stack/no-model-download", F_OK) == 0) break;
+    if (downloads_off()) break;
     if (!a->configured || a->url.empty() || a->complete() || a->verify == Artifact::OK) continue;
     if (a != &b.model && b.model.verify != Artifact::OK) break;
     if (a->exists && a->expected() && a->size > a->expected()) continue; // never touch an oversized file
@@ -652,6 +692,7 @@ static void step(Bot &b) {
     b.observed_start = u.active == "active";
     if (u.freezer == "frozen") {
       b.state = "paused";
+      if (flag(b.id, "hot")) b.detail = "Karte zu heiß (" + std::to_string(hottest(b)) + " °C), weiter ab 80 °C";
     } else {
       if (u.active == "active" && health(b.port) == 200) {
         if (b.state != "ready") b.ready_since = time(nullptr);
@@ -676,7 +717,7 @@ static void step(Bot &b) {
   if (m.verify == Artifact::RUNNING) { b.state = "verifying"; return; }
   if (m.verify != Artifact::OK) {
     // Say what is really the matter: a file nobody fetches is missing, not loading.
-    const bool fetches = g_auto_download && !m.url.empty() && access("/etc/mag-stack/no-model-download", F_OK) != 0;
+    const bool fetches = !m.url.empty() && !downloads_off();
     b.state = m.writer || (m.exists && fetches) ? "downloading" : "missing";
     if (!m.exists && !m.writer) b.detail = "Datei fehlt: " + m.path + (m.url.empty() ? " (keine Download-URL)" : fetches ? "" : " (automatischer Download ist aus)");
     else if (!m.writer && !fetches) b.detail = "Datei unvollständig, niemand lädt sie: " + m.path;
@@ -700,7 +741,10 @@ static void step(Bot &b) {
   }
   if (u.active == "failed") {
     b.state = "failed";
-    b.detail = "Start fehlgeschlagen (" + u.result + ")";
+    // The launcher says why it refused (a card that is missing, a runtime that
+    // is not built): it never starts somewhere else instead.
+    const std::string why = trim(read_file(g_state_dir + "/slots/" + b.id + "/.reason", 300));
+    b.detail = "Start fehlgeschlagen (" + (why.empty() ? u.result : why) + ")";
     // StartLimit hit or a hard error: try again every 10 minutes.
     if (b.started_once && now - b.last_start < std::chrono::minutes(10)) return;
     systemctl("reset-failed", b.unit);
@@ -774,7 +818,9 @@ static void write_status(const std::map<std::string, Bot> &bots) {
     v["file"] = file;
     v["port"] = b.port;
     v["numa"] = b.numa;
-    v["ctx"] = b.ctx / b.slots; // what every slot is sure of, whatever the others hold
+    v["backend"] = b.backend;
+    // What every slot is sure of, whatever the others hold.
+    v["ctx"] = b.ctx_per_slot > 0 ? b.ctx_per_slot : b.ctx / b.slots;
     v["slots"] = b.slots;
     v["spec_hash"] = b.active_spec_hash.empty() ? b.spec_hash : b.active_spec_hash; // active launch identity for prefix restore
     v["slot_dir"] = g_state_dir + "/slots/" + b.id;
@@ -873,6 +919,18 @@ int main(int argc, char **argv) {
       b.numa = num("numa");
       b.ctx = num("ctx");
       b.slots = std::max(1, num("slots"));
+      b.ctx_per_slot = num("ctx_per_slot");
+      if (auto p = kv.second.find("placement"); p && p->isObj())
+      {
+        if (auto where = p->find("backend")) b.backend = where->asStr("cpu");
+        if (auto cards = p->find("devices"); cards && cards->isArr() && b.backend == "hip")
+          for (auto &c : cards->asArr()) b.hot_cards.push_back(c.asStr(""));
+      }
+      if ((long long)b.ctx_per_slot * b.slots > b.ctx) {
+        std::cerr << "mag-modeld: bot " << b.id << ": " << b.slots << " slots of " << b.ctx_per_slot
+                  << " tokens do not fit into a context of " << b.ctx << "\n";
+        return 78;
+      }
       b.model = artifact_from(kv.second.find("model"), "model");
       b.draft = artifact_from(kv.second.find("draft"), "draft");
       b.mmproj = artifact_from(kv.second.find("mmproj"), "mmproj");

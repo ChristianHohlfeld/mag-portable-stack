@@ -12,6 +12,7 @@
   let modeImage = false;      // a picture from words (FLUX.2 klein on the MI50)
   let modeVideo = false;      // a video with its sound (H3): from words alone, or with a picture as its start or its figure
   let videoPick = { seconds: 5, use: 'first' };   // its length and what the picture is, set where the order is painted
+  let videoIdea = null;       // "Vorschlag" for its words, as long as the video is being written
   let shape = MAG.prefs.getItem('mag-image-shape') || 'square';
   let quality = MAG.prefs.getItem('mag-3d-quality') || 'normal';
 
@@ -71,14 +72,15 @@
       const picture = staged.some((s) => s.att.kind === 'image');
       const choice = MAG.videoChoice(() => paintStaged());
       videoPick = choice.pick;
-      stagedBox.append(el('div', { class: 'staged' }, MAG.icon('play'), el('span', { text: 'Video erzeugen' }), choice.box, choice.uses(picture) || '',
+      stagedBox.append(el('div', { class: 'staged' }, MAG.icon('play'), el('span', { text: 'Video erzeugen' }), choice.box,
         el('button', { class: 'x', 'aria-label': 'Video abbrechen', html: MAG.icons.x, onclick: () => { modeVideo = false; paintStaged(); } })));
-      if (!picture && !uploading)
-        stagedBox.append(el('div', { class: 'staged source' },
+      videoIdea ||= ideaForVideo();
+      stagedBox.append(el('div', { class: 'staged source idea' },
+        ...(picture ? [choice.uses(true)] : uploading ? [] : [
           el('button', { class: 'pill', onclick: () => pick('image/png,image/jpeg,image/webp', false, paintStaged) }, MAG.icon('image'), el('b', { text: 'Galerie' })),
-          el('button', { class: 'pill', onclick: () => shoot(paintStaged) }, MAG.icon('camera'), el('b', { text: 'Kamera' })),
-          el('span', { class: 'nm', text: 'oder nur Worte: das Video entsteht mit Ton aus ihnen' })));
-    }
+          el('button', { class: 'pill', onclick: () => shoot(paintStaged) }, MAG.icon('camera'), el('b', { text: 'Kamera' }))]),
+        videoIdea.idea, videoIdea.back, videoIdea.wait));
+    } else videoIdea = null;
     if (mode3d) {
       const seg = el('div', { class: 'seg', role: 'group', 'aria-label': 'Qualität' });
       for (const [key, label] of [['fast', 'Schnell'], ['normal', 'Normal'], ['high', 'Hoch']])
@@ -97,6 +99,24 @@
           el('button', { class: 'pill', onclick: () => choose(photo) }, MAG.icon('cube'), el('b', { text: 'Objekt wählen' }))));
     }
     refresh();
+  }
+
+  // The same "Vorschlag" as in the sheets of a video: from the picture, from the words in the field, or an idea of its own.
+  function ideaForVideo() {
+    const own = MAG.videoIdea({ get: () => input.value, open: () => videoIdea === own && !sending,
+      set: (value, mine) => {
+        input.value = value;
+        try { sessionStorage.setItem('mag-draft', value); } catch { /* private mode */ }
+        resize();
+        refresh();
+        if (mine) input.focus();
+      },
+      ask: async (text) => {
+        if (uploading) throw new Error('Das Bild lädt noch hoch.');
+        const photo = staged.find((s) => s.att.kind === 'image');
+        return MAG.api('POST', '/api/video/suggest', { seconds: videoPick.seconds, ...(photo ? { file: photo.att.file, use: videoPick.use } : {}), ...(text ? { text } : {}) });
+      } });
+    return own;
   }
 
   // A HEIC/HEIF photo (an iPhone's) as JPEG where this browser can read it, so every device shows it.

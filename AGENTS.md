@@ -232,7 +232,8 @@ stage ("Noch einmal").
   weights stay on his host, never in this repository, a backup or an installer
   that runs by itself, and every H3 video is marked "KI-generiert · MiniMax H3".
 
-- "Vorschlag" at a video's text: Qwen3-VL-4B (Apache-2.0) for some seconds on
+- "Vorschlag" at a video's text, in every sheet and in the composer (from a
+  picture, from typed words or from nothing): Qwen3-VL-4B (Apache-2.0) for some seconds on
   CPUs 28-55 (`ops/idol/director.py`). It fills the field and orders nothing;
   what is spoken in a video always stands in straight marks, "…", never „…“ or
   »…« (H3 misses speech after a low mark; Chris, 2026-12-26): set and checked by

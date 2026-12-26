@@ -878,9 +878,12 @@ A part is made anew (`POST /api/video/retry`, the round arrow at its card)
 with its text there to change: its own predecessor or picture and its length
 stay, the old result stays, and later parts keep the one they went on from.
 While that runs, the same text gives the same job and another one is refused
-in words. All three sheets (picture, going on, anew) have "Vorschlag"
-(`POST /api/video/suggest`): the room collects the picture, or the video and
-the texts of up to six parts before, and the worker (`/api/idol/suggest`)
+in words. All three sheets (picture, going on, anew) and "Video erzeugen" in
+the composer have the same "Vorschlag" (`MAG.videoIdea`,
+`POST /api/video/suggest`): the room collects the picture (also one that is
+not sent yet), or the video and the texts of up to six parts before, and what
+is typed already, which is worked out; from words alone the text also says who
+is there and where, and with nothing typed chance names both. Then the worker (`/api/idol/suggest`)
 runs `director.py` for these seconds: Qwen3-VL-4B-Instruct (Apache-2.0,
 `ops/video/h3/fetch-director.sh`, an own copy, not the phone's service) with
 the model server's llama.cpp on CPUs 28-55, one at a time, never the graphics

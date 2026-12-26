@@ -8,6 +8,10 @@ hand, a minor version for new features, a patch for fixes.
 
 ## Unreleased
 
+- "Vorschlag" is also in the composer's "Video erzeugen": for a picture, for
+  typed words, or an idea of its own when the field is empty. What is typed is
+  worked out everywhere, and "Mein Text" brings it back. On the phone the
+  buttons stand in one row.
 - Videos: what is spoken stands in straight marks ("…") everywhere: in
   suggestions, in the field, in stored texts and in what H3 gets. Typographic
   marks („…“, “…”, »…«, «…») are still understood and made straight.

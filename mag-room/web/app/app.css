@@ -637,6 +637,17 @@ audio, video { max-width: 100%; border-radius: 12px; }
 
 /* photo to 3D: where the photo comes from, and the webcam of a desktop */
 .staged.source { gap: 8px; padding: 4px; }
+.staged.source .pill { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 36px; white-space: nowrap; }
+.staged.source .pill svg { width: 16px; height: 16px; margin: 0; }
+.staged.idea { flex-wrap: wrap; }
+@media (max-width: 389px) { .staged.idea { gap: 6px; } .staged.idea .pill { padding: 5px 7px; gap: 4px; } }
+/* A phone has one row for them all: with "Mein Text" beside them the labels stand without icons. */
+@media (max-width: 479px) { .staged.idea:has(.back:not([hidden])) { gap: 6px; } .staged.idea:has(.back:not([hidden])) .pill { padding: 5px 7px; }
+  .staged.idea:has(.back:not([hidden])) .pill svg { display: none; } }
+@media (max-width: 339px) { .staged.idea .pill svg { display: none; } }
+.staged.idea .pill:disabled { opacity: .5; }
+.staged.idea .pill[hidden], .staged.idea small:empty { display: none; }
+.staged.idea small { flex: 1 1 100%; padding: 0 4px 2px; }
 .shoot { display: grid; gap: 12px; justify-items: center; }
 .shoot video { width: 100%; max-height: 62vh; border-radius: 12px; background: #000; object-fit: contain; }
 .shoot-bar { display: flex; align-items: center; justify-content: space-between; width: 100%; gap: 12px; }

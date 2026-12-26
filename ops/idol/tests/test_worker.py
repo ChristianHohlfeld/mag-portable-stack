@@ -241,11 +241,14 @@ def main():
         assert call("POST", "/api/idol/select?x=2&y=0", PNG)[0] == 400 and call("POST", "/api/idol/select", b"not a picture")[0] == 415
         # A suggestion for a video: the helper gets the pictures and the texts so far, and nothing of it stays.
         code, idea = call("POST", "/api/idol/suggest?mode=continue&seconds=10&earlier=eins&earlier=zwei", b"\0\0\0\x18ftypmp42")
-        assert code == 200 and json.loads(idea["text"]) == [{"mode": "continue", "seconds": 10, "use": "first", "earlier": ["eins", "zwei"], "instead": ""}, 12], idea
+        assert code == 200 and json.loads(idea["text"]) == [{"mode": "continue", "seconds": 10, "use": "first", "earlier": ["eins", "zwei"], "instead": "", "wish": ""}, 12], idea
         assert json.loads(call("POST", "/api/idol/suggest?mode=picture&use=ref", PNG)[1]["text"])[0]["use"] == "ref"
         assert json.loads(call("POST", "/api/idol/suggest?mode=words&instead=Schnee", b"")[1]["text"])[1] == 0
+        # From words alone: what was typed goes along, and nothing typed is an idea of its own.
+        asked = [json.loads(call("POST", "/api/idol/suggest?mode=words" + more, b"")[1]["text"])[0] for more in ("", "&wish=Ein+Fuchs")]
+        assert [(one["wish"], one["instead"]) for one in asked] == [("", ""), ("Ein Fuchs", "")], asked
         assert call("POST", "/api/idol/suggest?mode=words&instead=kaputt", b"") == (500, {"error": "Das Modell für Vorschläge ist nicht eingerichtet."})
-        assert [call("POST", "/api/idol/suggest?mode=" + mode, body)[0] for mode, body in (("words", b""), ("nope", PNG), ("continue", PNG), ("picture", b""))] == [400, 400, 415, 413]
+        assert [call("POST", "/api/idol/suggest?mode=" + mode, body)[0] for mode, body in (("nope", PNG), ("continue", PNG), ("picture", b""))] == [400, 415, 413]
         assert [p for p in root.iterdir() if p.name != image["id"]] == [], list(root.iterdir())
         assert call("GET", "/api/idol/health")[1]["resumable"] is True
         # Clocks first. Immediate throttle up, but no downward transition

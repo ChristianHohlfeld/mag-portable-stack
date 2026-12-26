@@ -1241,17 +1241,18 @@ class API(BaseHTTPRequestHandler):
             # A suggestion for a video's text: ?mode=continue (the body is the
             # video so far), picture (the body is the picture, ?use=first|ref)
             # or words (no body); ?earlier= once per part so far, ?instead= the text
-            # another version is wanted of. Nothing is ordered by it.
+            # another version is wanted of, ?wish= what the owner wrote already.
+            # Nothing is ordered by it.
             asked = parse_qs(url.query)
             mode = asked.get("mode", [""])[0]
-            instead = asked.get("instead", [""])[0].strip()[:1500]
+            instead, wish = (asked.get(k, [""])[0].strip()[:1500] for k in ("instead", "wish"))
             try:
                 seconds = 5 if int(asked.get("seconds", ["5"])[0]) < 10 else 10
                 length = int(self.headers.get("Content-Length", "0"))
             except ValueError:
                 return self.reply(400, {"error": "Ungültige Anfrage"})
-            if mode not in ("continue", "picture", "words") or (mode == "words" and not instead):
-                return self.reply(400, {"error": "Dafür gibt es keinen Vorschlag: Bild, Video oder Text fehlt."})
+            if mode not in ("continue", "picture", "words"):
+                return self.reply(400, {"error": "Dafür gibt es keinen Vorschlag."})
             data = b""
             if mode != "words":
                 if not 8 <= length <= (MAX_VIDEO_UPLOAD if mode == "continue" else MAX_UPLOAD):
@@ -1261,7 +1262,7 @@ class API(BaseHTTPRequestHandler):
                     return self.reply(415, {"error": "Dieses Bild- oder Videoformat geht nicht"})
             return self.reply(*suggest(data, {
                 "mode": mode, "seconds": seconds, "use": "ref" if asked.get("use", ["first"])[0] == "ref" else "first",
-                "earlier": [t.strip()[:800] for t in asked.get("earlier", [])[-6:]], "instead": instead}))
+                "earlier": [t.strip()[:800] for t in asked.get("earlier", [])[-6:]], "instead": instead, "wish": wish}))
         if path == "/api/idol/images":
             # A picture from words: {"prompt", "width", "height", "seed"}.
             try:

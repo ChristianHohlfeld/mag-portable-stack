@@ -9,7 +9,7 @@
 # Richtet ein, dass jeder Web-Zugriff der VM (Shell-Werkzeuge, apt/pip/git, Chromium) über den
 # protokollierenden Proxy auf dem Host läuft und dessen CA vertraut wird. Direkter Web-Zugriff
 # der VMs ist auf dem Host per nftables gesperrt (mag-audit.nft). Die öffentlichen ISRG-Wurzeln
-# liegen nur auf dieser Overlay-Platte. Despawn löscht die Platte; das Golden-Image bleibt
+# liegen nur auf dieser Overlay-Platte. Entfernen löscht die Platte; das Golden-Image bleibt
 # unangetastet. Idempotent.
 set -euo pipefail
 PROXY="${1:?Proxy-URL, z.B. http://192.168.122.1:8888}"
@@ -21,6 +21,17 @@ hostport=${PROXY#*://}; hostport=${hostport%/}
 host=${hostport%:*}
 # Direkt (ohne Proxy): lokal + VM-Gateway (Raum-Bridge :8767, Gitea :3001, DNS)
 NOPROXY="localhost,127.0.0.1,::1,$host,192.168.122.1"
+
+echo "== Guest-Agent: ein Neustart beendet nicht, was der Bot laufen hat"
+# Browser, Terminal und Befehle des Bots starten über den Guest-Agent. Ubuntus automatische
+# Updates starten ihn neu (needrestart), in einer neuen VM gleich in den ersten Minuten, und
+# rissen damit alles mit (live am 26.12.2026).
+install -d -m 0755 /etc/systemd/system/qemu-guest-agent.service.d
+printf '[Service]\nKillMode=process\n' > /etc/systemd/system/qemu-guest-agent.service.d/mag.conf
+systemctl daemon-reload
+if [[ -d /etc/needrestart/conf.d ]]; then
+  echo '$nrconf{override_rc}{qr(^qemu-guest-agent)} = 0;' > /etc/needrestart/conf.d/mag.conf
+fi
 
 echo "== System-Trust-Store"
 install -D -m 0644 "$CA" /usr/local/share/ca-certificates/mag-audit-ca.crt

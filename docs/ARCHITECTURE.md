@@ -506,7 +506,9 @@ projector on the CPU (`--no-mmproj-offload`).
   bridge reach the web only through the proxy. `mag-tailscale-egress`
   keeps a narrow set for `api.tailscale.com`.
 - `vm-proxy-setup.sh` runs inside each VM (through the guest agent) and
-  points its shell tools and Chrome at the proxy with its CA.
+  points its shell tools and Chrome at the proxy with its CA. It also keeps a restart of
+  the guest agent (Ubuntu's own updates do that, in a new VM within minutes)
+  from ending the browser, the terminal and the commands started through it.
 
 ## Bot VMs
 
@@ -539,7 +541,10 @@ when everything is gone. The last bot cannot be removed.
 read is a refusal, never an empty list. It deletes domain, overlay, seed,
 saves, live key and keys; the wrapper then deletes site, publisher token
 and, through Gitea's own API with a proven admin session, the bot's
-repositories, organisation and user. There is no archive. The relay
+repositories, organisation and user. There is no archive. It runs as
+a unit of its own (`magbot-purge-agentN`), so a restart of the room does not cut
+it off; a temporary Gitea administrator left by a killed session goes at the
+next one (`admin-session.sh`). The relay
 (`mag-browser-webrtc`) drops a VM whose key is gone and ends its viewers.
 
 ### Image and disks

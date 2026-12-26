@@ -40,6 +40,36 @@ api() {
             return subprocess.run(["bash", str(p), "lock", "magbot-agent7"],
                                   env=env, capture_output=True, text=True)
 
+    def test_a_killed_session_leaves_no_administrator(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            users = tmp / "users"
+            users.write_text("chris\nmag-ci-setup-0123456789ab\nmag-ci-setup-by-hand\n")
+            (tmp / "mag-gitea-admin.abcdefgh").mkdir()
+            script = (AUTH.parent / "admin-session.sh").read_text().replace("[[ $EUID == 0 ]] || exit 1\n", "").replace(
+                'runuser -u git -- /usr/local/bin/gitea --config /etc/gitea/app.ini admin user "$@"', 'gitea "$@"')
+            self.assertNotIn("runuser", script)
+            (tmp / "session.sh").write_text(script)
+            run = r'''
+gitea() {
+  case $1 in
+    list) echo "ID Username Email IsActive IsAdmin"; nl -ba "$MAG_RUN_DIR/users" ;;
+    create) echo "$3" >> "$MAG_RUN_DIR/users" ;;
+    delete) sed -i "/^$3$/d" "$MAG_RUN_DIR/users" ;;
+    generate-access-token) echo token ;;
+  esac
+}
+. "$MAG_RUN_DIR/session.sh"
+cat "$MAG_RUN_DIR/users"
+'''
+            r = subprocess.run(["bash", "-c", run], env=dict(os.environ, MAG_RUN_DIR=str(tmp)), capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            during = r.stdout.split()
+            self.assertEqual(during[:2], ["chris", "mag-ci-setup-by-hand"])
+            self.assertEqual(len(during), 3)
+            self.assertEqual(users.read_text().split(), during[:2])
+            self.assertEqual([p.name for p in tmp.glob("mag-gitea-admin.*")], ["mag-gitea-admin.lock"])
+
     def test_verified_missing_account_is_already_revoked(self):
         r = self.run_lock()
         self.assertEqual(r.returncode, 0, r.stderr)

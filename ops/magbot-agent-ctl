@@ -68,6 +68,17 @@ if [[ $1 == reset ]]; then
   if [[ -x $site ]]; then "$site" reset "$2" || echo "WARN: bot site reset failed for $2" >&2; fi
   exit 0
 fi
+if [[ $1 == purge && $EUID == 0 && ${MAG_PURGE_UNIT:-} != 1 ]]; then
+  # A unit of its own like a save: a restart of the room does not cut it off
+  # between two steps. One that runs already is waited for, then all of it is
+  # looked at once more.
+  unit="magbot-purge-$2"
+  while systemctl is-active --quiet "$unit" || [[ $(systemctl show -p ActiveState --value "$unit") == activating ]]; do sleep 1; done
+  systemd-run --quiet --wait --collect --unit "$unit" -p CPUAffinity=28-55 -E MAG_PURGE_UNIT=1 "$(readlink -f "$0")" purge "$2" && exit 0
+  rc=$?
+  journalctl -q -u "$unit" -n 3 -o cat --no-pager 2>/dev/null | tail -n 3 >&2
+  exit "$rc"
+fi
 if [[ $1 == purge ]]; then
   # The bot is removed: the VM with everything under its name, and its site.
   # Either both are gone or this fails and is done again.

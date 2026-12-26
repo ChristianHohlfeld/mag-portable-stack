@@ -2,9 +2,22 @@
 set +x
 set -euo pipefail
 [[ $EUID == 0 ]] || exit 1
-session=$(mktemp -d /run/mag-gitea-admin.XXXXXXXX);chmod 700 "$session"
-admin="mag-ci-setup-$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')"
+run=${MAG_RUN_DIR:-/run}
 cli() { runuser -u git -- /usr/local/bin/gitea --config /etc/gitea/app.ini admin user "$@"; }
+# One session at a time. So whatever is there under this name now was left by a
+# session that was killed (a restart in the middle), and goes before the next
+# one is made: a temporary administrator never stays.
+exec {admin_lock}> "$run/mag-gitea-admin.lock"
+flock -w 180 "$admin_lock"
+sweep_admins() {
+ local name
+ while read -r name; do cli delete --username "$name" --purge >/dev/null; done \
+  < <(cli list --admin 2>/dev/null | awk '$2 ~ /^mag-ci-setup-[0-9a-f]+$/ {print $2}')
+ rm -rf -- "$run"/mag-gitea-admin.????????
+}
+sweep_admins
+session=$(mktemp -d "$run/mag-gitea-admin.XXXXXXXX");chmod 700 "$session"
+admin="mag-ci-setup-$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')"
 cleanup_admin() { cli delete --username "$admin" --purge >/dev/null 2>&1 || true;rm -rf "$session"; }
 trap cleanup_admin EXIT
 # Gitea forbids administrator Bot accounts. Reuse the existing root-only

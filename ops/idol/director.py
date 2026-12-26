@@ -35,14 +35,23 @@ Fill in the fields in order:
 - action: what happens in the next %d seconds, %s, present tense. Only what can be seen: movements and expressions of the characters above, in the same place, one after the other, with a clear new turn. Never mention picture, video, camera, screen, scene or cut.
 - speaker: which character speaks, named as above. Empty if nobody does.
 - line: the words spoken, at most ten, fitting the mood. Empty if nobody speaks.
-- sound: the sounds of the action, two or three words."""
-FIELDS = {"characters": 200, "now": 200, "action": 380, "speaker": 50, "line": 90, "sound": 60}
+- sounds: the one to three sounds that these very movements make, from this list: %s."""
+FIELDS = {"characters": 200, "now": 200, "action": 380, "speaker": 50, "line": 90}
+# A small model writes comic-book noises ("Thwack") and leaves them in English; from a list they are right.
+SOUNDS = {"footsteps": "Schritte", "running steps": "schnelle Schritte", "a dull thud": "ein dumpfer Schlag", "a crash": "ein Krachen",
+          "rustling": "Rascheln", "creaking": "Knarren", "scratching": "Kratzen", "clinking glass": "Gläserklirren", "a door": "eine Tür",
+          "laughter": "Lachen", "giggling": "Kichern", "a sigh": "ein Seufzen", "heavy breathing": "schweres Atmen", "a gasp": "ein Aufkeuchen",
+          "a scream": "ein Schrei", "murmuring": "Gemurmel", "applause": "Applaus", "humming": "Summen", "crying": "Weinen", "sniffing": "Schnuppern",
+          "growling": "Knurren", "hissing": "Fauchen", "meowing": "Miauen", "purring": "Schnurren", "barking": "Bellen", "birdsong": "Vogelgezwitscher",
+          "wing beats": "Flügelschlagen", "hooves": "Hufgetrappel", "wind": "Wind", "rain": "Regen", "thunder": "Donner", "splashing water": "Plätschern",
+          "waves": "Wellenrauschen", "crackling fire": "Knistern von Feuer", "crunching snow": "knirschender Schnee", "an engine": "ein Motor",
+          "traffic": "Straßenlärm", "a siren": "eine Sirene", "a machine": "Maschinengeräusche", "a bell": "eine Glocke", "a whoosh": "ein Rauschen"}
 
 TRANSLATE = """You translate stage directions from English into flawless, natural German, the way a German scriptwriter writes them. Present tense, short main sentences, correct articles and capital letters for nouns. Keep the layout and the marks „“ exactly. Spoken words become casual spoken German. Leave no English word. Answer with the German text only."""
 EXAMPLE = ("The old man puts down his cup and stands up. He points at the door.\n"
-           "The old man says: „You better leave now, buddy.“\nSounds: clink, creak",
+           "The old man says: „You better leave now, buddy.“",
            "Der alte Mann stellt seine Tasse ab und steht auf. Er zeigt auf die Tür.\n"
-           "Der alte Mann sagt: „Du gehst jetzt besser, Freundchen.“\nGeräusche: Klirren, Knarren")
+           "Der alte Mann sagt: „Du gehst jetzt besser, Freundchen.“")
 
 
 def fail(text):
@@ -97,7 +106,7 @@ def question(asked, count):
 def assembled(d):
     """The fields as one text. A small model writes "none" where a field stays empty."""
     said = {k: re.sub(r"\s+", " ", str(d.get(k, ""))).strip().strip('"„“”') for k in FIELDS}
-    for k in ("speaker", "line", "sound"):
+    for k in ("speaker", "line"):
         if re.fullmatch(r"(?i)(none|nobody|no one|no-one|n/?a|empty|silence|nothing|-*)\.?", said[k]):
             said[k] = ""
     text = said["action"]
@@ -106,23 +115,24 @@ def assembled(d):
     text = re.sub(r"(^|[.!?]\s+)([a-z])", lambda m: m.group(1) + m.group(2).upper(), text)
     if said["speaker"] and not re.match(r"(?i)(the|a|an|his|her|their) ", said["speaker"]):
         said["speaker"] = "the " + said["speaker"]
-    if said["speaker"] and said["line"]:
+    if text and said["speaker"] and said["line"]:
         text += "\n%s says: „%s“" % (said["speaker"][0].upper() + said["speaker"][1:], said["line"])
-    return text + ("\nSounds: " + said["sound"].rstrip(".") if said["sound"] else "") if text else ""
+    return text
 
 
 SPOKEN = re.compile(r"[„“”\"»«]([^„“”\"»«\n]+)[„“”\"»«]")
 
 
-def tidy(german, instead):
-    """One paragraph; in another version of a text its own spoken line stays word for word."""
+def tidy(german, sounds, instead):
+    """One paragraph with the sounds at its end; in another version of a text its own spoken line stays word for word."""
     german = SPOKEN.sub(r"„\1“", german.strip())
     own = SPOKEN.search(instead)
     if own:
         german = SPOKEN.sub(lambda _: "„" + own.group(1).strip() + "“", german, count=1)
     lines = [line.strip() for line in german.splitlines() if line.strip()]
     text = " ".join(line if line[-1] in ".!?…“" else line + "." for line in lines)
-    return text
+    heard = list(dict.fromkeys(SOUNDS[one] for one in sounds if one in SOUNDS))
+    return text + (" Geräusche: " + ", ".join(heard) + "." if text and heard else "")
 
 
 def main():
@@ -170,16 +180,18 @@ def main():
             time.sleep(0.5)
         content = [{"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(p.read_bytes()).decode()}} for p in shots]
         schema = {"type": "object", "properties": {k: {"type": "string", "maxLength": n} for k, n in FIELDS.items()},
-                  "required": list(FIELDS), "additionalProperties": False}
-        rules = RULES % (seconds, "two short sentences" if seconds == 5 else "three or four short sentences")
-        english = assembled(json.loads(ask(
+                  "required": [*FIELDS, "sounds"], "additionalProperties": False}
+        schema["properties"]["sounds"] = {"type": "array", "minItems": 1, "maxItems": 3, "items": {"type": "string", "enum": list(SOUNDS)}}
+        rules = RULES % (seconds, "two short sentences" if seconds == 5 else "three or four short sentences", ", ".join(SOUNDS))
+        idea = json.loads(ask(
             [{"role": "system", "content": rules},
              {"role": "user", "content": content + [{"type": "text", "text": question(asked, len(shots))}]}],
             500, temperature=0.8, top_p=0.9, seed=int.from_bytes(os.urandom(3), "big"),
-            response_format={"type": "json_schema", "json_schema": {"name": "direction", "strict": True, "schema": schema}})))
+            response_format={"type": "json_schema", "json_schema": {"name": "direction", "strict": True, "schema": schema}}))
+        english = assembled(idea)
         text = tidy(ask([{"role": "system", "content": TRANSLATE}, {"role": "user", "content": EXAMPLE[0]},
                          {"role": "assistant", "content": EXAMPLE[1]}, {"role": "user", "content": english}], 400, temperature=0),
-                    asked.get("instead", "")) if english else ""
+                    idea.get("sounds", []), asked.get("instead", "")) if english else ""
     except (OSError, ValueError, KeyError, IndexError):
         text = ""
     finally:

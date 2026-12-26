@@ -843,7 +843,7 @@ card, never the bot's server. It looks at three pictures of the last eight
 seconds and the very last frame and fills in fixed fields (who, now, action,
 speaker, line, sound) in English, and in a second call puts the text into
 German; free text and German at once were tried and lost the picture or the
-language. It takes 25-50 s and only fills the field: nothing is ordered, what
+language. Sounds come from a fixed list with their German names. It takes 25-60 s and only fills the field: nothing is ordered, what
 was typed comes back with "Mein Text", and in another version of a part its
 spoken line stays word for word. A clip is resumable like every job of the line: the sampler writes its state
 after every step into the job's `h3state` (`sample-state.patch`; sd-cli is

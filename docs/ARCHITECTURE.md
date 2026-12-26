@@ -531,7 +531,7 @@ CPU and RAM as well, and the page says why when it is not.
 "Bot entfernen" (`DELETE /api/bot/<id>`, `Engine::remove_bot`) goes through
 steps that can each be done again: `stop` (the turn ends), `chat` (its
 messages, files and Idol jobs), `vm` (`magbot-agent-ctl purge agentN`), `memory`
-(prompt log, memories, jobs, its slot), `name` (the record goes last). The
+(prompt log, memories, its slot and its saved system prefix), `name` (the record goes last). The
 `removing` object of the record holds the step: a restart goes on, a failure
 stays visible with "Noch einmal", and the bot's name and slot are free only
 when everything is gone. The last bot cannot be removed.

@@ -272,6 +272,17 @@ esac
             time.sleep(0.8)
             assert not (state / "control" / "lena").exists()
         assert calls().replace("show mag-model@lena.service", "").count("mag-model@lena.service") == before
+        # A removed bot's saved system prompt goes when the room says so; only such a file, by its name.
+        mine, other = (slot / ("prefix-%s-m%s.bin" % (c * 16, "0" * 12)) for c in "ab")
+        for one in (mine, other, state / "keep.bin"):
+            one.write_bytes(b"x")
+        for name in ("../../keep.bin", mine.name):
+            (state / "control" / "lena.forget").write_text(name + "\n")
+            end = time.time() + 5
+            while (state / "control" / "lena.forget").exists() and time.time() < end:
+                time.sleep(0.1)
+        time.sleep(0.2)
+        assert (mine.exists(), other.exists(), (state / "keep.bin").exists()) == (False, True, True)
         # What the room reads about the model, and nothing else.
         s = status("lena")
         assert s["numa"] == 0 and s["slot_dir"] == str(state / "slots/lena") and len(s["spec_hash"]) == 64, s

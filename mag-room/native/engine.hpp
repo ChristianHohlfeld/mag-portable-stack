@@ -1710,6 +1710,9 @@ private:
         return false;
       }
     }
+    // The saved state of its system prompt goes with it (the supervisor deletes
+    // it, the room cannot; an older one of this bot expires there by itself).
+    if (!jstr(b.wire, "prefix").empty()) write_atomic(room_.cfg.models_control + "/" + model_id_ + ".forget", prefix_file(b) + "\n", 0660);
     b.wire = Val();
     unlink(wire_path(b).c_str());
     return true;

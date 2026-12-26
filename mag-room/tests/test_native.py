@@ -546,6 +546,8 @@ class RoomContract(unittest.TestCase):
         self.assertEqual(r.api("DELETE", "/api/bot/" + two)[0], 200)
         r.wait(lambda: not self.record(r, two), "the bot gone")
         self.assertEqual(self.traces(r, "Quastenflosser", two, photo), [])
+        # What its instructions became in the model is given to the supervisor to delete.
+        self.assertRegex((r.tmp / "control" / "lena.forget").read_text(), r"^prefix-[0-9a-f]{16}-m[0-9a-f]{12}\.bin\n$")
         self.assertFalse((guests / "agent2").exists())
         self.assertTrue((guests / "agent1").exists())
         self.assertEqual((guests / "purged").read_text().split()[-1], "agent2")

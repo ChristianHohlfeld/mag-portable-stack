@@ -548,18 +548,33 @@ static void apply_control(Bot &b, const std::string &verb) {
 
 // Control files are written by the unprivileged room: regular files only,
 // never followed, never blocked on, content from a fixed verb list.
+static std::string take_control(const std::string &path) {
+  int fd = open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+  if (fd < 0) return "";
+  struct stat st{};
+  char buf[80] = {0};
+  std::string text;
+  if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && read(fd, buf, sizeof buf - 1) > 0) text = trim(buf);
+  close(fd);
+  unlink(path.c_str());
+  return text;
+}
+
+// The name the room gives the saved system prefix of a bot, nothing else.
+static bool prefix_name(const std::string &name) {
+  if (name.size() != 41 || name.compare(0, 7, "prefix-") != 0 || name.compare(23, 2, "-m") != 0 || name.compare(37, 4, ".bin") != 0) return false;
+  for (size_t i = 7; i < 37; ++i)
+    if (i != 23 && i != 24 && !strchr("0123456789abcdef", name[i])) return false;
+  return true;
+}
+
 static void read_control(std::map<std::string, Bot> &bots) {
   const std::string dir = g_state_dir + "/control";
   for (auto &kv : bots) {
-    const std::string path = dir + "/" + kv.first;
-    int fd = open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
-    if (fd < 0) continue;
-    struct stat st{};
-    char buf[32] = {0};
-    std::string verb;
-    if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && read(fd, buf, sizeof buf - 1) > 0) verb = trim(buf);
-    close(fd);
-    unlink(path.c_str());
+    // A bot was removed: the evaluated system prompt it had goes too.
+    if (const std::string file = take_control(dir + "/" + kv.first + ".forget"); prefix_name(file))
+      unlink((g_state_dir + "/slots/" + kv.first + "/" + file).c_str());
+    const std::string verb = take_control(dir + "/" + kv.first);
     for (const char *ok : {"start", "stop", "restart", "freeze", "thaw"})
       if (verb == ok) apply_control(kv.second, verb);
   }

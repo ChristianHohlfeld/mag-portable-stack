@@ -216,30 +216,39 @@ SAYS = re.compile(r"\b(sagt|sage|ruft|flüstert|schreit|fragt|antwortet|says|sho
 GERMAN = re.compile(r"[äöüÄÖÜß]|\b(ich|du|wir|ihr|nicht|und|der|die|das|ist|bin|bist|sind|mein|dein|hallo|ja|nein|was|wie|wo|warum|komm|geh)\b", re.I)
 
 
+def spoken(text, tag=""):
+    """One line of speech as H3 was trained to read it: the language, then the bare words."""
+    text = text.strip().strip('"').strip()
+    if not tag:   # German unless it is plainly English
+        tag = "English" if ENGLISH.search(text) and not GERMAN.search(text) else "German"
+    return "<d>[%s] %s</d>" % (tag, text)
+
+
+def tagged(prompt):
+    """A prompt that has <d> already, each line of it in that form: the small
+    model copies the marks into it and forgets the language (live, 2026-12-26)."""
+    return re.sub(r'"?<d>\s*(?:\[([^\]]*)\])?\s*(.*?)\s*</d>"?', lambda m: spoken(m.group(2), m.group(1)), straight(prompt), flags=re.S)
+
+
 def dialogue(prompt):
     """Speech in the form of MiniMax's prompt guide (VIDEO_PROMPT_WRITING_GUIDE_base_en):
     who speaks and the speaker ID outside, then ": <d>[Language] the words</d>",
-    the words verbatim and never translated. A prompt that has <d> already is
-    left as it is; otherwise every quoted passage (however it is marked, straight()) becomes
+    the words verbatim and never translated. A prompt that has <d> already keeps
+    its words (tagged()); otherwise every quoted passage (however it is marked, straight()) becomes
     one line of speech, and when no speaker ID is given it is (S1). Nothing is
     made up."""
     prompt = straight(prompt)
     if "<d>" in prompt:
-        return prompt
-
-    def line(text):
-        text = text.strip()
-        english = ENGLISH.search(text) and not GERMAN.search(text)   # German unless it is plainly English
-        return ": <d>[%s] %s</d>" % ("English" if english else "German", text)
+        return tagged(prompt)
     if QUOTES.search(prompt):
-        spoken = re.sub(r"\s*:?\s*(?=\")", "", prompt)
-        spoken = QUOTES.sub(lambda m: line(m.group(1)), spoken)
+        said = re.sub(r"\s*:?\s*(?=\")", "", prompt)
+        said = QUOTES.sub(lambda m: ": " + spoken(m.group(1)), said)
     else:
-        spoken = SAYS.sub(lambda m: m.group(1) + (m.group(2) or "")[:-1 if m.group(2) else None].rstrip()
-                          + line(m.group(3)), prompt)
-    if spoken != prompt and not re.search(r"\(S\d+(,S\d+)*\)", spoken):
-        spoken = spoken.replace(": <d>", " (S1): <d>")
-    return spoken
+        said = SAYS.sub(lambda m: m.group(1) + (m.group(2) or "")[:-1 if m.group(2) else None].rstrip()
+                        + ": " + spoken(m.group(3)), prompt)
+    if said != prompt and not re.search(r"\(S\d+(,S\d+)*\)", said):
+        said = said.replace(": <d>", " (S1): <d>")
+    return said
 
 
 FIRST_FRAME = "For the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced."
@@ -265,6 +274,7 @@ def context(prompt, first_frame, continuing, seen=""):
                   "overall_soundscape: The ambient sound of the place and the sounds of the actions described, "
                   "in sync with what is seen.\n\n"
                   "non_diegetic_music: N/A")
+    prompt = tagged(prompt)
     if continuing and GOES_ON not in prompt:
         prompt = re.sub(r"(integrated_multimodal_description:\s*(?:\[Shot 1\])?)\s*", lambda m: m.group(1) + " " + GOES_ON + " " + (seen + " " if seen else ""), prompt, count=1)
     # the fields stand on their own lines, one blank line apart, as in the guide
@@ -411,7 +421,7 @@ def rewrite(job, prompt, first_frame, continuing, earlier=()):
             proc.wait(timeout=20)
         except (OSError, subprocess.TimeoutExpired):
             proc.kill()
-    text = straight(text)
+    text = tagged(text)
     if not holds(prompt, text):
         print("MAG-NOTE Regie in der festen Form (der Übersetzer hielt sich nicht an die Form)", flush=True)
         return None

@@ -127,6 +127,11 @@ def main():
             assert "sagt (S1): <d>[German] Na, du?</d> Dann geht er." in text and not re.search("[„“”‟«»]", text), (said, text)
         assert h3gen.straight(said) == '"Na, du?"' and h3gen.spoken_lines("Er sagt: " + said) == ["Na, du?"], said
     assert "„" not in h3gen.REWRITE_RULES
+    # What the small model or a bot wrote in H3's form keeps its words and gets the form right.
+    for said in ('<d>"Komm, wir gehen!"</d>', '<d>„Komm, wir gehen!“</d>', '"<d>[German] Komm, wir gehen!</d>"', "<d> [German]  »Komm, wir gehen!« </d>", "<d>Komm, wir gehen!</d>"):
+        text = h3gen.context("integrated_multimodal_description: [Shot 1] The cat says: %s It runs.\n\noverall_soundscape: Wind.\n\nnon_diegetic_music: N/A" % said, False, False)
+        assert "says: <d>[German] Komm, wir gehen!</d> It runs." in text, (said, text)
+    assert h3gen.tagged('<d>[English] Come "on"!</d> <d>Look at the sea!</d>') == '<d>[English] Come "on"!</d> <d>[English] Look at the sea!</d>'
     # What was said in an earlier part is no line of the new one.
     assert not h3gen.holds("Er sagt: „Jetzt!“", "integrated_multimodal_description: [Shot 1] He says <d>[German] Damals!</d> <d>[German] Jetzt!</d>\n"
                            "overall_soundscape: x\nnon_diegetic_music: N/A")

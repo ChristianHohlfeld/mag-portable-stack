@@ -230,6 +230,12 @@ int main() {
     CHECK(!clip_tool_result(tool, 4000));  // already fits
   }
 
+  // A history is cut to the same share of whatever a bot may use: today's
+  // 49152 as before, and nothing of a 128K or 256K share is given away.
+  CHECK(compact_target(49152) == 40960);
+  CHECK(compact_target(131072) == 109226);
+  CHECK(compact_target(262144) == 218453);
+
   if (fails) return 1;
   std::printf("model text ok\n");
   return 0;

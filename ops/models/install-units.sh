@@ -20,5 +20,9 @@ done
 # One model (ops/models/models.json): Nemotron 3.5 Lightning on NUMA node 1, internal id lena.
 # The launcher sets a NUMA policy, but a runtime may widen sched affinity.
 # A cgroup cpuset is the hard boundary, including every worker thread.
-install_unit mag-model-lena.conf "$units/mag-model@lena.service.d/20-cpu-numa.conf"
+# On another host the plan names cores and nodes (ops/hardware); on the
+# reference host this changes nothing.
+dropin="$units/mag-model@lena.service.d/20-cpu-numa.conf"
+install_unit mag-model-lena.conf "$dropin"
+sed -i -e "s/=14-27\$/=$MAG_MODEL_CPUS/" -e "s/^AllowedMemoryNodes=1\$/AllowedMemoryNodes=$MAG_MODEL_NODES/" "$dropin"
 systemctl daemon-reload

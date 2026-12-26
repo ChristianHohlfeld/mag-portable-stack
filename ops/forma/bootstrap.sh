@@ -74,7 +74,8 @@ src="$work/forma-$COMMIT"
 [[ -f $src/Cargo.lock ]] || { echo 'forma: source archive has no Cargo.lock' >&2; exit 1; }
 # Builds run on the CPUs that are not the models' (AGENTS.md).
 pin=()
-command -v taskset >/dev/null && [[ $(nproc --all) -gt 55 ]] && pin=(taskset -c 28-55)
+cpus=$(sed -n 's/^MAG_BUILD_CPUS=//p' /etc/mag-stack/hardware.env 2>/dev/null || :)
+command -v taskset >/dev/null && [[ $(nproc --all) -gt 55 ]] && pin=(taskset -c "${cpus:-28-55}")
 export CARGO_TARGET_DIR="$work/target"
 (cd "$src" && "${cargo[@]}" fetch --locked)
 (cd "$src" && nice -n 10 "${pin[@]}" "${cargo[@]}" build --release --locked --offline -p forma-cli -p forma-mcp)

@@ -19,12 +19,22 @@ _mag_host_load() { # file: KEY=VALUE lines, only MAG_* keys, the environment win
   done < "$1"
 }
 declare -A _mag_host_from_env=()
-for _k in MAG_OWNER MAG_DOMAIN MAG_BOTS_ZONE MAG_TAILNET_IP MAG_TS_NAME MAG_CONTACT; do
+for _k in MAG_OWNER MAG_DOMAIN MAG_BOTS_ZONE MAG_TAILNET_IP MAG_TS_NAME MAG_CONTACT MAG_BUILD_CPUS; do
   [[ -n ${!_k:-} ]] && _mag_host_from_env[$_k]=1
 done
 _mag_host_load "$_mag_host_dir/host.env"
 _mag_host_load "${MAG_HOST_ENV:-/etc/mag-stack/host.env}"
+# Who computes where on this host. Written by the hardware plan
+# (ops/hardware/mag_hw.py plan --write); without it the reference host's sets.
+_mag_host_load "${MAG_HARDWARE_ENV:-/etc/mag-stack/hardware.env}"
 unset _k
+MAG_SERVICE_CPUS=${MAG_SERVICE_CPUS:-28-55}
+MAG_BACKGROUND_CPUS=${MAG_BACKGROUND_CPUS:-28-41}
+MAG_BACKGROUND_NODES=${MAG_BACKGROUND_NODES:-0}
+MAG_MODEL_CPUS=${MAG_MODEL_CPUS:-14-27}
+MAG_MODEL_NODES=${MAG_MODEL_NODES:-1}
+MAG_BUILD_CPUS=${MAG_BUILD_CPUS:-$MAG_SERVICE_CPUS}
+export MAG_SERVICE_CPUS MAG_BACKGROUND_CPUS MAG_BACKGROUND_NODES MAG_MODEL_CPUS MAG_MODEL_NODES MAG_BUILD_CPUS
 MAG_OWNER_HOME=$(getent passwd "$MAG_OWNER" | cut -d: -f6)
 MAG_OWNER_HOME=${MAG_OWNER_HOME:-/home/$MAG_OWNER}
 if [[ -z $MAG_TAILNET_IP ]] && command -v tailscale >/dev/null; then

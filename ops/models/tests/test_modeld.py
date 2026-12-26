@@ -138,7 +138,8 @@ case "$1" in
 esac
 """)
     fake.chmod(0o755)
-    env = dict(os.environ, MAG_MODELS_RUN=str(run), MAG_MODELD_SYSTEMCTL=str(fake), MAG_MODELD_POLL_MS="300", MAG_MODELD_QUIET_S="2")
+    env = dict(os.environ, MAG_MODELS_RUN=str(run), MAG_MODELD_SYSTEMCTL=str(fake), MAG_MODELD_POLL_MS="300", MAG_MODELD_QUIET_S="2",
+               MAG_MODELD_NO_DOWNLOAD=str(tmp / "no-model-download"))  # not this host's own switch
     proc = subprocess.Popen([str(BIN), "--config", str(tmp / "models.json")], env=env,
                             stderr=subprocess.PIPE, text=True)
 
@@ -285,8 +286,9 @@ esac
         assert (mine.exists(), other.exists(), (state / "keep.bin").exists()) == (False, True, True)
         # What the room reads about the model, and nothing else.
         s = status("lena")
+        assert s["backend"] == "cpu" and s["ctx"] == 4096
         assert s["numa"] == 0 and s["slot_dir"] == str(state / "slots/lena") and len(s["spec_hash"]) == 64, s
-        assert set(s) == {"state", "state_since", "label", "file", "port", "numa", "ctx", "slots", "spec_hash",
+        assert set(s) == {"state", "state_since", "label", "file", "port", "numa", "backend", "ctx", "slots", "spec_hash",
                           "slot_dir", "detail", "model", "draft", "mmproj", "since", "restart_pending"}, sorted(s)
         for gone in ("model-path", "mode"):
             assert subprocess.run([str(BIN), "--config", str(tmp / "models.json"), gone, "lena"],

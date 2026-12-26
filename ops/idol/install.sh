@@ -125,7 +125,7 @@ if [[ $(cat /run/mag-idol.rev 2>/dev/null) != "$rev" ]] || ! systemctl is-active
   systemctl stop mag-idol-swap.service >/dev/null 2>&1 || :
   if [[ -n $health ]] && ! jq -e '.resumable == true' <<<"$health" >/dev/null 2>&1 && active; then
     echo 'mag-idol: a 3D job runs under the previous worker; the new worker takes over when it is done'
-    systemd-run --quiet --collect --unit=mag-idol-swap --property=CPUAffinity=28-55 /bin/bash -c '
+    systemd-run --quiet --collect --unit=mag-idol-swap --property=CPUAffinity="$MAG_SERVICE_CPUS" /bin/bash -c '
       for _ in $(seq 1 1080); do
         grep -lE "\"state\": *\"(running|queued)\"" /var/lib/mag-idol/jobs/*/status.json >/dev/null 2>&1 || break
         sleep 10

@@ -1,6 +1,7 @@
 // mag-modeld: the single owner of the model lifecycle.
 //
-// For the bot in models.json (one CPU llama.cpp server):
+// For the bot in models.json (one llama.cpp server, on the CPU unless the
+// host's hardware plan places it on graphics cards, ops/hardware):
 //   GGUF missing/partial  -> "downloading"; resumes with mag-model-fetch@<bot>
 //                            when no other process is writing the file
 //   size == Hugging Face  -> one SHA256 pass, then a <bot>.<kind>.ok stamp
@@ -48,6 +49,11 @@ static std::string g_systemctl = "systemctl";
 // A download counts as abandoned after this long without growth.
 static int g_quiet_s = 75;
 static bool g_auto_download = true;
+// A host that must not download has this file (tests name another one).
+static bool downloads_off() {
+  const char *marker = std::getenv("MAG_MODELD_NO_DOWNLOAD");
+  return !g_auto_download || access(marker ? marker : "/etc/mag-stack/no-model-download", F_OK) == 0;
+}
 static std::string g_state_dir = "/var/lib/mag-models";
 static std::string g_run_dir = "/run/mag-models";
 
@@ -400,7 +406,8 @@ static int health(int port) {
 
 struct Bot {
   std::string id, label, unit, spec_hash, active_spec_hash;
-  int port = 0, numa = 0, ctx = 0, slots = 1, cpu_weight = 0;
+  std::string backend = "cpu";   // where the installed spec places it: cpu, hip or cuda
+  int port = 0, numa = 0, ctx = 0, ctx_per_slot = 0, slots = 1, cpu_weight = 0;
   Artifact model, draft, mmproj; // weights; optional drafter; optional vision projector
 
   std::string state = "unknown", detail;
@@ -606,7 +613,7 @@ static void step(Bot &b) {
   // A host that must not download (a trial install: /etc/mag-stack/no-model-download)
   // leaves every model missing.
   for (Artifact *a : {&b.model, &b.draft, &b.mmproj}) {
-    if (!g_auto_download || access("/etc/mag-stack/no-model-download", F_OK) == 0) break;
+    if (downloads_off()) break;
     if (!a->configured || a->url.empty() || a->complete() || a->verify == Artifact::OK) continue;
     if (a != &b.model && b.model.verify != Artifact::OK) break;
     if (a->exists && a->expected() && a->size > a->expected()) continue; // never touch an oversized file
@@ -676,7 +683,7 @@ static void step(Bot &b) {
   if (m.verify == Artifact::RUNNING) { b.state = "verifying"; return; }
   if (m.verify != Artifact::OK) {
     // Say what is really the matter: a file nobody fetches is missing, not loading.
-    const bool fetches = g_auto_download && !m.url.empty() && access("/etc/mag-stack/no-model-download", F_OK) != 0;
+    const bool fetches = !m.url.empty() && !downloads_off();
     b.state = m.writer || (m.exists && fetches) ? "downloading" : "missing";
     if (!m.exists && !m.writer) b.detail = "Datei fehlt: " + m.path + (m.url.empty() ? " (keine Download-URL)" : fetches ? "" : " (automatischer Download ist aus)");
     else if (!m.writer && !fetches) b.detail = "Datei unvollständig, niemand lädt sie: " + m.path;
@@ -700,7 +707,10 @@ static void step(Bot &b) {
   }
   if (u.active == "failed") {
     b.state = "failed";
-    b.detail = "Start fehlgeschlagen (" + u.result + ")";
+    // The launcher says why it refused (a card that is missing, a runtime that
+    // is not built): it never starts somewhere else instead.
+    const std::string why = trim(read_file(g_state_dir + "/slots/" + b.id + "/.reason", 300));
+    b.detail = "Start fehlgeschlagen (" + (why.empty() ? u.result : why) + ")";
     // StartLimit hit or a hard error: try again every 10 minutes.
     if (b.started_once && now - b.last_start < std::chrono::minutes(10)) return;
     systemctl("reset-failed", b.unit);
@@ -774,7 +784,9 @@ static void write_status(const std::map<std::string, Bot> &bots) {
     v["file"] = file;
     v["port"] = b.port;
     v["numa"] = b.numa;
-    v["ctx"] = b.ctx / b.slots; // what every slot is sure of, whatever the others hold
+    v["backend"] = b.backend;
+    // What every slot is sure of, whatever the others hold.
+    v["ctx"] = b.ctx_per_slot > 0 ? b.ctx_per_slot : b.ctx / b.slots;
     v["slots"] = b.slots;
     v["spec_hash"] = b.active_spec_hash.empty() ? b.spec_hash : b.active_spec_hash; // active launch identity for prefix restore
     v["slot_dir"] = g_state_dir + "/slots/" + b.id;
@@ -873,6 +885,14 @@ int main(int argc, char **argv) {
       b.numa = num("numa");
       b.ctx = num("ctx");
       b.slots = std::max(1, num("slots"));
+      b.ctx_per_slot = num("ctx_per_slot");
+      if (auto p = kv.second.find("placement"); p && p->isObj())
+        if (auto where = p->find("backend")) b.backend = where->asStr("cpu");
+      if ((long long)b.ctx_per_slot * b.slots > b.ctx) {
+        std::cerr << "mag-modeld: bot " << b.id << ": " << b.slots << " slots of " << b.ctx_per_slot
+                  << " tokens do not fit into a context of " << b.ctx << "\n";
+        return 78;
+      }
       b.model = artifact_from(kv.second.find("model"), "model");
       b.draft = artifact_from(kv.second.find("draft"), "draft");
       b.mmproj = artifact_from(kv.second.find("mmproj"), "mmproj");

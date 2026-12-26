@@ -37,7 +37,7 @@ import mag_hw  # noqa: E402
 TARGET = (25, 30)          # tokens a second Chris wants, at 128K and more
 TARGET_CONTEXT = 131072
 HOT = {"mi50": 88, "m10": 88}
-KEY = "KRANICH-7391"
+NEEDLE = "KRANICH-7391"
 SOURCE = {"measured": "gemessen", "fixture": "FIXTURE", "mechanics": "Mechanikprobe (Zufallsmodell)"}
 FTYPE = {0: "F32", 1: "F16", 2: "Q4_0", 7: "Q8_0", 12: "Q3_K_M", 14: "Q4_K_S", 15: "Q4_K_M", 16: "Q5_K_S", 17: "Q5_K_M", 18: "Q6_K",
          10: "Q2_K", 19: "IQ2_XXS", 20: "IQ2_XS", 24: "IQ1_S", 28: "IQ2_S", 29: "IQ2_M", 30: "IQ4_XS", 31: "IQ1_M", 32: "BF16"}
@@ -176,7 +176,7 @@ def filled(port, tokens, seed=0):
     one fact near its start, which the last words ask for."""
     def tok(text, special=False):
         return call(port, "POST", "/tokenize", {"content": text, "add_special": special}, 300)["tokens"]
-    head = tok(f"Prüfliste {seed}. Das Kennwort der Prüfung lautet {KEY}.\n", True)
+    head = tok(f"Prüfliste {seed}. Das Kennwort der Prüfung lautet {NEEDLE}.\n", True)
     tail = tok("\nEnde der Liste. Das Kennwort der Prüfung lautet")
     room, body, i = tokens - len(head) - len(tail), [], 0
     if room < 0:
@@ -251,7 +251,7 @@ def long(server, args, result, check):
     cold = generate(port, 0, prompt, 32, args.timeout)
     occupied = cold["read"] + cold["cached"]
     result.update(prompt_tokens=want, occupied_tokens=occupied + cold["wrote"], prefill_tps=round(cold["read_tps"], 2),
-                  prefill_s=round(cold["read_ms"] / 1000, 1), key_found=KEY in cold["text"])
+                  prefill_s=round(cold["read_ms"] / 1000, 1), key_found=NEEDLE in cold["text"])
     check("Kontext wirklich belegt", cold["read"] == want, f"{cold['read']} von {want} Token gelesen, nichts gekürzt")
     if not args.random_model:
         check("Findet den Anfang wieder", result["key_found"], "Kennwort vom Anfang genannt" if result["key_found"] else "Kennwort nicht genannt")

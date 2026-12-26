@@ -9,8 +9,8 @@ const [url, shots] = process.argv.slice(2);
 async function main() {
   const browser = await chromium.launch({ executablePath: process.env.CHROME_BIN || '/usr/bin/google-chrome', args: ['--no-sandbox'] });
   const errors = [];
-  const open = async (width) => {
-    const page = await browser.newPage({ viewport: { width, height: 800 }, serviceWorkers: 'block' });
+  const open = async (width, height = 800) => {
+    const page = await browser.newPage({ viewport: { width, height }, serviceWorkers: 'block' });
     page.on('pageerror', (err) => errors.push(String(err)));
     await page.goto(url);
     await page.waitForSelector('.chip.ready');
@@ -125,7 +125,7 @@ async function main() {
     await page.fill('.video-ask textarea', 'Ein Fuchs springt.');
     await page.click('.video-ask button[type="submit"]');
     await page.waitForSelector('.m3 .head b:has-text("Ein Fuchs springt.")');
-    assert(!(await page.$('.sheet')), 'the sheet closes when it is ordered');
+    await page.waitForSelector('.sheet', { state: 'detached' });   // it closes when it is ordered (the message may be here before the answer)
     await page.waitForFunction(() => document.querySelectorAll('.m3 .video-retry').length === 2);
     await sheet(page, '#files');
     await page.click('.file-tile >> nth=0');
@@ -182,6 +182,49 @@ async function main() {
       await p.waitForFunction(() => document.querySelector('#input').value.includes('Hopp!'));
       await shot(p, 'composer-video-picture-' + width);
       if (width > 320) await row('AnfangFigur', 'Vorschlag', 'Mein Text');
+      await p.close();
+    }
+    // Above a phone's keyboard: every order in view, its words never cut, the hint and the line of a running suggestion too.
+    for (const [width, height] of [[320, 460], [360, 800], [360, 440], [390, 460], [412, 480], [740, 200], [1280, 800]]) {
+      const p = await open(width, height), at = width + 'x' + height + ': ';
+      const fits = async (what, whole = true) => {
+        const m = await p.evaluate(() => {
+          const box = (s) => document.querySelector(s).getBoundingClientRect(), field = box('.field'), input = document.querySelector('#input');
+          return { top: field.top - box('#top').bottom, bottom: innerHeight - field.bottom, page: document.documentElement.scrollHeight - innerHeight,
+            hidden: input.scrollHeight - input.clientHeight, line: input.clientHeight / parseFloat(getComputedStyle(input).lineHeight),
+            wide: [...document.querySelectorAll('#staged, #staged *, #input')].filter((n) => n.clientWidth && (n.scrollWidth > n.clientWidth + 1 || n.getBoundingClientRect().right > field.right)).map((n) => n.className || n.tagName) };
+        });
+        assert(m.top >= 0 && m.bottom >= 0 && m.page <= 0, at + what + ' stays on the page ' + JSON.stringify(m));
+        assert.deepEqual(m.wide, [], at + what + ' is not cut at the side');
+        assert(!whole || m.hidden <= 0, at + what + ': the whole hint is seen ' + JSON.stringify(m));
+        assert(Math.abs(m.line - Math.round(m.line)) < 0.06, at + what + ': whole lines ' + JSON.stringify(m));
+      };
+      for (const order of ['Foto zu 3D', 'Bild erzeugen', 'Video erzeugen']) {
+        await p.click('#attach');
+        await p.click(`.menu >> text="${order}"`);
+        await p.waitForSelector('.staged.order');
+        await fits(order);
+        await shot(p, 'phone-' + width + 'x' + height + '-' + order.replace(/ /g, '-'));
+      }
+      let answer;
+      const held = new Promise((done) => { answer = done; });
+      await p.route('**/api/video/suggest', async (route) => { await held; await route.continue(); });
+      await p.click('.staged.idea button:has-text("Vorschlag")');
+      await p.waitForSelector('.staged.idea small:has-text("Schreibt … 1 s")');
+      await fits('a running suggestion');
+      assert(await p.$eval('.staged.idea small', (n) => n.offsetHeight < 24), at + 'its line is one line');
+      await shot(p, 'phone-' + width + 'x' + height + '-suggestion');
+      await p.fill('#input', 'Eine Katze springt vom Sofa auf den Tisch. '.repeat(12));
+      await fits('a long text', false);
+      answer();
+      await p.waitForSelector('.staged.idea .back:not([hidden])', { state: 'attached' });
+      await fits('the suggestion');
+      // The keyboard goes, and comes again.
+      await p.click('.staged.idea .back');
+      await p.setViewportSize({ width, height: 800 });
+      await p.setViewportSize({ width, height });
+      await p.waitForTimeout(100);
+      await fits('the own text', false);
       await p.close();
     }
     assert.deepEqual(errors, []);

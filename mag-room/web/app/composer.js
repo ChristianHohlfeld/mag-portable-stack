@@ -16,13 +16,17 @@
   let shape = MAG.prefs.getItem('mag-image-shape') || 'square';
   let quality = MAG.prefs.getItem('mag-3d-quality') || 'normal';
 
-  // One line to about seven; beyond that the text scrolls (without a bar).
+  // One line to about seven, fewer where a keyboard leaves little to see; beyond that the text scrolls (without a bar).
   function resize() {
     const style = getComputedStyle(input);
     const frame = parseFloat(style.borderTopWidth) + parseFloat(style.borderBottomWidth);
-    const max = Math.round((parseFloat(style.lineHeight) || 22) * 7 + parseFloat(style.paddingTop) + parseFloat(style.paddingBottom) + frame);
+    const line = parseFloat(style.lineHeight) || 22;
+    const lines = Math.max(2, Math.min(7, Math.floor(((window.visualViewport?.height || window.innerHeight) - 280) / line)));
+    const max = Math.round(line * lines + parseFloat(style.paddingTop) + parseFloat(style.paddingBottom) + frame);
+    const top = input.scrollTop;
     input.style.height = 'auto';
     input.style.height = Math.min(input.scrollHeight + frame, max) + 'px';
+    input.scrollTop = top;
   }
   let stops = false, sentAt = 0; // sentAt: a double tap on Senden is no Stop
   function refresh() {
@@ -63,7 +67,7 @@
       const seg = el('div', { class: 'seg', role: 'group', 'aria-label': 'Format' });
       for (const [key, label] of [['square', 'Quadrat'], ['wide', 'Quer'], ['tall', 'Hoch']])
         seg.append(el('button', { class: key === shape ? 'on' : '', text: label, onclick: () => { shape = key; MAG.prefs.setItem('mag-image-shape', key); paintStaged(); } }));
-      stagedBox.append(el('div', { class: 'staged' }, MAG.icon('image'), el('span', { text: 'Bild erzeugen' }), seg,
+      stagedBox.append(el('div', { class: 'staged order' }, MAG.icon('image'), el('span', { text: 'Bild erzeugen' }), seg,
         el('button', { class: 'x', 'aria-label': 'Bild abbrechen', html: MAG.icons.x, onclick: () => { modeImage = false; paintStaged(); } })));
     }
     if (modeVideo) {
@@ -72,7 +76,7 @@
       const picture = staged.some((s) => s.att.kind === 'image');
       const choice = MAG.videoChoice(() => paintStaged());
       videoPick = choice.pick;
-      stagedBox.append(el('div', { class: 'staged' }, MAG.icon('play'), el('span', { text: 'Video erzeugen' }), choice.box,
+      stagedBox.append(el('div', { class: 'staged order' }, MAG.icon('play'), el('span', { text: 'Video erzeugen' }), choice.box,
         el('button', { class: 'x', 'aria-label': 'Video abbrechen', html: MAG.icons.x, onclick: () => { modeVideo = false; paintStaged(); } })));
       videoIdea ||= ideaForVideo();
       stagedBox.append(el('div', { class: 'staged source idea' },
@@ -85,7 +89,7 @@
       const seg = el('div', { class: 'seg', role: 'group', 'aria-label': 'Qualität' });
       for (const [key, label] of [['fast', 'Schnell'], ['normal', 'Normal'], ['high', 'Hoch']])
         seg.append(el('button', { class: key === quality ? 'on' : '', text: label, onclick: () => { quality = key; MAG.prefs.setItem('mag-3d-quality', key); paintStaged(); } }));
-      stagedBox.append(el('div', { class: 'staged' }, MAG.icon('cube'), el('span', { text: 'Foto zu 3D' }), seg,
+      stagedBox.append(el('div', { class: 'staged order' }, MAG.icon('cube'), el('span', { text: 'Foto zu 3D' }), seg,
         el('button', { class: 'x', 'aria-label': '3D abbrechen', html: MAG.icons.x, onclick: () => { mode3d = false; paintStaged(); } })));
       // The photo comes from the gallery or straight from the camera.
       if (!staged.some((s) => s.att.kind === 'image') && !uploading)
@@ -99,6 +103,7 @@
           el('button', { class: 'pill', onclick: () => choose(photo) }, MAG.icon('cube'), el('b', { text: 'Objekt wählen' }))));
     }
     refresh();
+    resize();   // another order has another placeholder, on a phone of two lines
   }
 
   // The same "Vorschlag" as in the sheets of a video: from the picture, from the words in the field, or an idea of its own.
@@ -469,6 +474,9 @@
       { icon: 'image', label: 'Bild erzeugen', run: () => { modeImage = true; mode3d = modeVideo = false; paintStaged(); input.focus(); } },
       { icon: 'play', label: 'Video erzeugen', run: () => { modeVideo = true; mode3d = modeImage = false; paintStaged(); input.focus(); } },
     ]));
+    // The keyboard comes and goes, the phone is turned.
+    window.addEventListener('resize', resize);
+    window.visualViewport?.addEventListener('resize', resize);
     // Files dropped anywhere on the page are attachments, never a navigation.
     window.addEventListener('dragover', (e) => e.preventDefault());
     window.addEventListener('drop', (e) => { e.preventDefault(); if (e.dataTransfer?.files?.length) addFiles([...e.dataTransfer.files]); });

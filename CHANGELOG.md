@@ -8,6 +8,10 @@ hand, a minor version for new features, a patch for fixes.
 
 ## Unreleased
 
+- The composer on a phone with the keyboard open: the hint and the text are
+  never cut (the field is measured again when the order, the width or the
+  keyboard changes), it never grows out of the page, the buttons of "Video
+  erzeugen" fill one row, and a running suggestion says so in one line.
 - "Vorschlag" is also in the composer's "Video erzeugen": for a picture, for
   typed words, or an idea of its own when the field is empty. What is typed is
   worked out everywhere, and "Mein Text" brings it back. On the phone the

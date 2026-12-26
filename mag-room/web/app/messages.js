@@ -624,12 +624,12 @@
   MAG.videoIdea = ({ get, set, ask, open }) => {
     let mine = null, given = null;
     const wait = el('small', { class: 'fine' });
-    const back = el('button', { class: 'pill back', type: 'button', hidden: true, text: 'Mein Text', title: 'Den Text von vorher zurückholen', onclick: () => {
-      set(mine, true); mine = given = null; back.hidden = true; } });
+    const back = el('button', { class: 'pill back', type: 'button', hidden: true, title: 'Den Text von vorher zurückholen', onclick: () => {
+      set(mine, true); mine = given = null; back.hidden = true; } }, el('b', { text: 'Mein Text' }));
     const idea = el('button', { class: 'pill', type: 'button', title: 'Die KI schlägt vor, was geschieht', onclick: () => {
       idea.disabled = true;
       const began = Date.now();
-      const tick = () => { wait.textContent = 'Sieht sich alles an und schreibt … ' + Math.round((Date.now() - began) / 1000) + ' s (meist unter einer Minute)'; };
+      const tick = () => { wait.textContent = 'Schreibt … ' + Math.round((Date.now() - began) / 1000) + ' s (meist unter einer Minute)'; };
       const timer = setInterval(() => (wait.isConnected ? tick() : clearInterval(timer)), 1000);
       tick();
       ask(MAG.straight(get() === given ? mine : get()).trim()).then((out) => {

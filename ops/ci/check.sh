@@ -7,11 +7,11 @@ cd "$(dirname "$0")/../.."
 scripts=(ops/deploy.sh ops/rollback.sh ops/health.sh ops/build-targets.sh ops/prune-releases.sh
   ops/boot/ensure-boot.sh ops/models/*.sh ops/idol/*.sh ops/video/h3/*.sh ops/stt/*.sh ops/forma/*.sh ops/promptgraph/*.sh ops/private-access/deploy-nginx.sh
   ops/magbot-guest-run ops/magbot-agent-ctl ops/ci/check.sh
-  ops/bots/*.sh ops/release-files.sh ops/gitea-ci/bot-auth.sh ops/gitea-ci/admin-session.sh)
+  ops/hardware/*.sh ops/bots/*.sh ops/release-files.sh ops/gitea-ci/bot-auth.sh ops/gitea-ci/admin-session.sh)
 for f in "${scripts[@]}"; do bash -n "$f"; done
 bash ops/ci/test-health.sh
 python3 ops/gitea-ci/tests/test_cleanup.py
-python3 -m py_compile ops/idol/worker.py ops/idol/runner.py ops/idol/mesh.py ops/idol/objects.py ops/idol/director.py ops/idol/h3gen.py ops/forma/bridge.py
+python3 -m py_compile ops/idol/worker.py ops/idol/runner.py ops/idol/mesh.py ops/idol/objects.py ops/idol/director.py ops/idol/h3gen.py ops/forma/bridge.py ops/hardware/*.py ops/hardware/tests/*.py
 # forma runs as a program of its own (GPL), sandboxed, on loopback only, never on the models' cores.
 grep -qx 'DynamicUser=yes' ops/forma/mag-forma.service
 grep -qx 'ProtectHome=true' ops/forma/mag-forma.service
@@ -56,6 +56,14 @@ if jq -r '.bots[] | (.args + (.draft.args // []))[]' ops/models/models.json | gr
   echo 'models.json: the model runs on the CPU; no device flags' >&2; exit 1
 fi
 grep -Fq -- '--device none --n-gpu-layers 0' ops/models/run.sh
+# Another place for it is a matter of the host (its hardware plan, ops/hardware),
+# never of the repository; its four slots stay, and a card that is missing
+# never means the CPU.
+jq -e '[.bots[] | has("placement") or has("ctx_per_slot")] | any | not' ops/models/models.json >/dev/null &&
+  jq -e '.bots.lena.slots == 4' ops/models/models.json >/dev/null ||
+  { echo 'models.json: no placement, no per-slot share, four slots' >&2; exit 1; }
+grep -Fq -- '--parallel "$slots" --kv-unified' ops/models/run.sh
+grep -Fq -- '--n-gpu-layers all --split-mode layer --fit off' ops/models/run.sh
 # The bots' sites stay inside the tailnet and are read-only.
 grep -Fq 'deny all;' ops/bots/mag-bots.nginx.in
 grep -Fq 'limit_except GET { deny all; }' ops/bots/mag-bots.nginx.in

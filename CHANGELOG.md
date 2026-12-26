@@ -8,6 +8,16 @@ hand, a minor version for new features, a patch for fixes.
 
 ## Unreleased
 
+- Hardware plan (`ops/hardware`): CPU sets, NUMA nodes, cards and the context
+  per bot come from the host instead of fixed numbers; prepared for the EPYC
+  7K62 with MI50 (HIP) and Tesla M10 (CUDA). A host without a plan stays as it
+  is, command line included. `migrate.sh`, `rollback.sh` and `bench.py` for the
+  conversion (docs/EPYC.md); nothing of it has run on the new hardware yet.
+- A bot can use 128K or 256K tokens where the plan gives them: the room no
+  longer cuts a long chat at 40960, and no slot grows into another's share.
+- The supervisor names the reason of a refused start and holds a model on an
+  MI50 from 90 °C until 80 °C. `magbot pin-all` gives existing VMs the host's
+  CPUs.
 - Videos: what is spoken stands in straight marks ("…") everywhere: in
   suggestions, in the field, in stored texts and in what H3 gets. Typographic
   marks („…“, “…”, »…«, «…») are still understood and made straight.

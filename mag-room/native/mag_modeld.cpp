@@ -12,6 +12,7 @@
 // A model file is never deleted, truncated or rewritten here.
 #include "json.hpp"
 
+#include <glob.h>
 #include <arpa/inet.h>
 #include <curl/curl.h>
 #include <dirent.h>
@@ -407,6 +408,7 @@ static int health(int port) {
 struct Bot {
   std::string id, label, unit, spec_hash, active_spec_hash;
   std::string backend = "cpu";   // where the installed spec places it: cpu, hip or cuda
+  std::vector<std::string> hot_cards; // passively cooled cards it computes on (hip), by PCI address
   int port = 0, numa = 0, ctx = 0, ctx_per_slot = 0, slots = 1, cpu_weight = 0;
   Artifact model, draft, mmproj; // weights; optional drafter; optional vision projector
 
@@ -512,6 +514,37 @@ static void thaw_if_frozen(const std::string &unit) {
   if (state == "frozen" || state == "freezing") systemctl("thaw", unit);
 }
 
+// A model on an MI50 has no Idol worker beside it that watches the heat: from
+// 90 C the server is held (its state stays where it is), at 80 C it goes on;
+// the same limits as Idol's (ops/idol/worker.py), because the PCIe link of a
+// card at 96-107 C failed and took the host down. The flag is a file, so that a
+// restarted supervisor lets go only of what the heat has stopped.
+static int hottest(const Bot &b) {
+  static const char *root = std::getenv("MAG_MODELD_SYSFS");
+  int most = 0;
+  for (const auto &pci : b.hot_cards) {
+    glob_t g{};
+    if (glob((std::string(root ? root : "/sys") + "/bus/pci/devices/" + pci + "/hwmon/hwmon*/temp*_input").c_str(), 0, nullptr, &g) == 0)
+      for (size_t i = 0; i < g.gl_pathc; i++) most = std::max(most, std::atoi(read_file(g.gl_pathv[i], 32).c_str()) / 1000);
+    globfree(&g);
+  }
+  return most;
+}
+static void watch_heat(Bot &b, const Unit &u) {
+  if (b.hot_cards.empty()) return;
+  const int now = hottest(b);
+  const bool held = flag(b.id, "hot");
+  if (now >= 90 && u.freezer != "frozen" && u.freezer != "freezing") {
+    logf(b.id + ": card at " + std::to_string(now) + " C, holding the server");
+    set_flag(b.id, "hot", true);
+    systemctl("freeze", b.unit);
+  } else if (held && now > 0 && now <= 80) {
+    logf(b.id + ": card at " + std::to_string(now) + " C, going on");
+    set_flag(b.id, "hot", false);
+    thaw_if_frozen(b.unit);
+  }
+}
+
 // A room crash or a failed unlink relinquishes background priority when
 // the lease expires. Only this bot's service competes at the lower weight.
 static void update_cpu_weight(Bot &b) {
@@ -599,7 +632,7 @@ static void step(Bot &b) {
     return; // systemd still owns the stop/restart job
   }
   const bool running = u.active == "active" || u.active == "activating" || u.active == "reloading";
-  if (running) update_cpu_weight(b);
+  if (running) { update_cpu_weight(b); watch_heat(b, u); }
   else b.cpu_weight = 0;
   b.detail.clear();
   b.draft_active = false;
@@ -659,6 +692,7 @@ static void step(Bot &b) {
     b.observed_start = u.active == "active";
     if (u.freezer == "frozen") {
       b.state = "paused";
+      if (flag(b.id, "hot")) b.detail = "Karte zu heiß (" + std::to_string(hottest(b)) + " °C), weiter ab 80 °C";
     } else {
       if (u.active == "active" && health(b.port) == 200) {
         if (b.state != "ready") b.ready_since = time(nullptr);
@@ -887,7 +921,11 @@ int main(int argc, char **argv) {
       b.slots = std::max(1, num("slots"));
       b.ctx_per_slot = num("ctx_per_slot");
       if (auto p = kv.second.find("placement"); p && p->isObj())
+      {
         if (auto where = p->find("backend")) b.backend = where->asStr("cpu");
+        if (auto cards = p->find("devices"); cards && cards->isArr() && b.backend == "hip")
+          for (auto &c : cards->asArr()) b.hot_cards.push_back(c.asStr(""));
+      }
       if ((long long)b.ctx_per_slot * b.slots > b.ctx) {
         std::cerr << "mag-modeld: bot " << b.id << ": " << b.slots << " slots of " << b.ctx_per_slot
                   << " tokens do not fit into a context of " << b.ctx << "\n";

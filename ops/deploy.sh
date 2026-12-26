@@ -219,6 +219,12 @@ done
 # The backup Chris asks for (settings or chat) runs where the backup is installed.
 [[ ! -e $UNITS/mag-backup-daily.service ]] || install -m 0644 "$SOURCE/ops/backup/units/mag-backup-chat.service" \
   "$SOURCE/ops/backup/units/mag-backup-system.service" $UNITS/
+# A host with a hardware plan: the CPU sets of these units, new ones included
+# (loaded with the reload below).
+if [[ -e /etc/mag-stack/hardware.json ]]; then
+  soft python3 -I "$SOURCE/ops/hardware/units.py" apply
+  soft systemctl enable mag-hw.service
+fi
 # Load model unit updates even if an independent layer later fails or times out.
 bash "$RELEASE/ops/models/install-units.sh"
 systemctl enable mag-120.service mag-browser-webrtc.service >/dev/null 2>&1 || :

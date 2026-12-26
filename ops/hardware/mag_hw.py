@@ -328,7 +328,7 @@ def context_budget(text, slots, facts, current):
     per_slot = -(-(usable + SLOT_RESERVE) // 256) * 256
     if facts and facts["ctx_train"] and per_slot > facts["ctx_train"]:
         raise ValueError(f"{usable} nutzbare Token je Bot brauchen {per_slot} je Platz, das Modell kann {facts['ctx_train']}; "
-                         f"höchstens möglich: {facts['ctx_train'] - SLOT_RESERVE}. Es wird nichts gekürzt.")
+                         f"höchstens möglich: {max(0, facts['ctx_train'] - SLOT_RESERVE)}. Es wird nichts gekürzt.")
     return per_slot, usable, per_slot * slots, True
 
 
@@ -560,7 +560,7 @@ def power_worst(gpus, capped):
     return mi50 * (72 if capped else 300) + cards * 225 + 240 + 150
 
 
-def check(hw, expect, epyc=True):
+def check(hw, expect, epyc=True, bus_only=False):
     rows = []
 
     def row(state, name, text):
@@ -588,11 +588,14 @@ def check(hw, expect, epyc=True):
             row("WARN", "ECC-Fehler", "korrigierte Fehler: Modul und Sitz prüfen")
     for kind, label, unit in (("mi50", "MI50", 1), ("m10", "M10-Chips", 4)):
         gpus = [g for g in hw["gpus"] if g["kind"] == kind]
-        ready = [g for g in gpus if g["ready"]]
+        # Before the NVIDIA driver is there the chips can only be counted.
+        early = bus_only and kind == "m10"
+        ready = gpus if early else [g for g in gpus if g["ready"]]
         want = expect[kind]
-        need(len(ready) >= want, label, f"{len(ready)} von {want} bereit, {len(gpus)} am Bus")
+        need(len(ready) >= want, label, f"{len(ready)} von {want} am Bus (Treiber folgt)" if early
+             else f"{len(ready)} von {want} bereit, {len(gpus)} am Bus")
         for g in gpus:
-            if not g["ready"]:
+            if not g["ready"] and not early:
                 row("FAIL" if want else "WARN", f"{label} {g['pci']}", g["why"])
             l = g["link"]
             need(l["width"] >= 8, f"PCIe {g['pci']}", f"x{l['width']} (Steckplatz x{l['slot_width']} {l['slot_speed']}, Engstelle {l['limited_at']})")
@@ -612,7 +615,10 @@ def check(hw, expect, epyc=True):
     if expect["m10"]:
         text = hw["nvidia_driver"]
         good = bool(re.search(r"\b580\.\d+", text)) and "Open Kernel" not in text
-        need(good, "NVIDIA-Treiber", text or "nicht geladen; nötig ist Zweig 580, nicht 'open' (der letzte mit Maxwell)")
+        if bus_only and not text:
+            row("OPEN", "NVIDIA-Treiber", "noch nicht geladen; NVIDIA führt die M10 im Zweig 580 nicht auf, erst der geladene Treiber zeigt es")
+        else:
+            need(good, "NVIDIA-Treiber", text or "nicht geladen; nötig ist Zweig 580, nicht 'open' (der letzte mit Maxwell)")
     for u in hw["unknown_accelerators"]:
         row("WARN", "Unbekannte Karte", u)
     need(len(hw["nvme"]) >= expect["nvme"], "NVMe", f"{len(hw['nvme'])} erkannt, {expect['nvme']} erwartet"
@@ -650,6 +656,7 @@ def main():
     c = sub.add_parser("check")
     c.add_argument("--profile", choices=("epyc", "host"), default="epyc")
     c.add_argument("--json", action="store_true")
+    c.add_argument("--bus-only", action="store_true", help="count the M10 on the bus, their driver comes later")
     for name, value in (("mi50", 3), ("m10", 16), ("nvme", 1), ("cores", 48), ("ram-gib", 512)):
         c.add_argument("--" + name, type=int, default=value)
     c = sub.add_parser("plan")
@@ -669,7 +676,7 @@ def main():
     if a.verb == "detect":
         print(json.dumps(detect(), indent=2, ensure_ascii=False))
     elif a.verb == "check":
-        rows = check(detect(), {"mi50": a.mi50, "m10": a.m10, "nvme": a.nvme, "cores": a.cores, "ram_gib": a.ram_gib}, a.profile == "epyc")
+        rows = check(detect(), {"mi50": a.mi50, "m10": a.m10, "nvme": a.nvme, "cores": a.cores, "ram_gib": a.ram_gib}, a.profile == "epyc", a.bus_only)
         if a.json:
             print(json.dumps({"source": "fixture" if ROOT else "hardware", "rows": rows}, indent=2, ensure_ascii=False))
         else:

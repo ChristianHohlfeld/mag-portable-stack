@@ -2088,6 +2088,66 @@ class RoomContract(unittest.TestCase):
         self.assertEqual((bot()["vm"], bot()["enabled"]), ("agent2", True))
         self.assertEqual(((ctl / "resets").read_text().split(), (guests / "agent2").is_dir()), (["agent2"], True))
 
+    def test_a_model_restart_keeps_every_message_that_waits_for_an_answer(self):
+        """Live 2026-12-26: Chris wrote during a VM reset, restarted the model, and nothing was ever answered."""
+        ctl = pathlib.Path(tempfile.mkdtemp(prefix="magctl-"))
+        self.addCleanup(shutil.rmtree, ctl, True)
+        r = Room(MAG_ROOM_AGENT_CTL=str(HERE / "fake_agent_ctl"), FAKE_CTL=str(ctl))
+        self.addCleanup(r.close)
+        control = pathlib.Path(r.env["MAG_MODELS_CONTROL"]) / "lena"
+
+        def model(state, since=0):      # what the supervisor says
+            path = pathlib.Path(r.env["MAG_MODELS_STATUS"])
+            part = path.with_suffix(".part")
+            part.write_text(json.dumps({"updated": time.time(), "bots": {"lena": dict({"state": state}, **({"since": since} if since else {}))}}))
+            part.replace(path)
+            r.wait(lambda: r.state()["bots"][0]["model"] == json.loads(path.read_text())["bots"]["lena"], "model " + state)
+
+        def restart():
+            self.assertEqual(r.api("POST", "/api/bot/lena/model", {"action": "restart"})[0], 200)
+            self.assertEqual(control.read_text(), "restart\n")
+        answers = lambda after: [m["text"] for m in r.messages() if m["id"] > after["id"] and m["from"] == "lena"]
+        r.lena.reply = lambda body: "Ich bin da."
+        model("ready", 101)
+        r.idle()
+        # Written during a reset; the model is restarted before the reset is over.
+        (ctl / "hold").touch()
+        self.assertEqual(r.api("POST", "/api/vm/lena/reset")[0], 200)
+        r.wait(lambda: r.state()["bots"][0].get("reset", {}).get("step") == "vm", "the VM is being made anew")
+        asked, before = r.say("bist du da?"), len(r.lena.chats())
+        restart()
+        (ctl / "hold").unlink()
+        r.wait(lambda: "reset" not in r.state()["bots"][0], "reset done")
+        time.sleep(2)                   # the status still names the old server: nothing starts on it
+        self.assertEqual((len(r.lena.chats()), answers(asked)), (before, []))
+        model("loading")
+        model("ready", 102)
+        r.wait(lambda: answers(asked) == ["Ich bin da."], "the message that waited is answered")
+        r.idle()
+        self.assertEqual(answers(asked), ["Ich bin da."])
+        # Nothing of the answer could be seen yet: it is given by the new server, once.
+        go = threading.Event()
+        r.lena.reply = lambda body: (go.wait(20), "Zu spät.")[1]
+        asked, before = r.say("und jetzt?"), len(r.lena.chats())
+        r.wait(lambda: len(r.lena.chats()) == before + 1, "the bot is reading")
+        restart()
+        r.lena.reply = lambda body: "Jetzt aber."
+        go.set()
+        model("loading")
+        model("ready", 103)
+        r.wait(lambda: answers(asked) == ["Jetzt aber."], "the same question again")
+        r.idle()
+        self.assertEqual(answers(asked), ["Jetzt aber."])
+        # Stop drops what waits.
+        model("loading")
+        asked = r.say("doch nicht")
+        time.sleep(0.5)
+        self.assertEqual(r.api("POST", "/api/stop", {"bot": "lena"})[0], 200)
+        model("ready", 104)
+        time.sleep(2.5)
+        r.idle()
+        self.assertEqual(answers(asked), [])
+
     def test_disk_reserve_rejects_reset_without_erasing_bot_memory(self):
         ctl = pathlib.Path(tempfile.mkdtemp(prefix="mag-reset-reserve-"))
         self.addCleanup(shutil.rmtree, ctl, True)

@@ -7,17 +7,12 @@
 set -euo pipefail
 [[ $EUID == 0 && ${1:-} =~ ^[a-zA-Z0-9._-]+$ ]] || { echo 'Usage: sudo ops/rollback.sh RELEASE_ID' >&2; exit 1; }
 BACKUP="/var/backups/mag-stack/$1"
-UNITS=/etc/systemd/system
 [[ -f $BACKUP/previous-release ]] || { echo "no rollback snapshot for $1" >&2; exit 1; }
 previous=$(cat "$BACKUP/previous-release")
 [[ -x $previous/bin/magroom ]] || { echo "previous release $previous is gone" >&2; exit 1; }
-restore() { if [[ -e $BACKUP/$1 ]]; then rm -rf "$2"; cp -a "$BACKUP/$1" "$2"; fi; }
-restore mag-120.service $UNITS/mag-120.service
-restore mag-120.service.d $UNITS/mag-120.service.d
-restore mag-browser-webrtc.service $UNITS/mag-browser-webrtc.service
-restore mag-audit-gateway.service $UNITS/mag-audit-gateway.service
-restore mag-audit-gateway.bin /opt/mag-audit/bin/mag-audit-gateway
-restore magbot /usr/local/bin/magbot
+# shellcheck source=release-files.sh
+source "$(dirname -- "$0")/release-files.sh"
+mag_restore_release_files
 ln -sfn "$previous" /opt/mag-stack/.current-rollback
 mv -Tf /opt/mag-stack/.current-rollback /opt/mag-stack/current
 systemctl daemon-reload

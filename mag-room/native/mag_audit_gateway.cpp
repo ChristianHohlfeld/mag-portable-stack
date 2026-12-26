@@ -1,7 +1,8 @@
 // Native MAG audit gateway. One public loopback listener :8080.
-// Requests name a model; MAG_ROOM_MODEL_ID/PORTS select the single-slot
-// model server (one: Nemotron, id lena, :8191). Without that configuration it does
-// not start. The model server is never started, stopped or restarted here.
+// Requests name a model; MAG_ROOM_MODEL_ID/PORTS select the model server (one:
+// Nemotron, id lena, :8191). Every bot has a KV slot of its own in it, named
+// by X-Mag-Kv-Slot or by the path of a slot action. Without that configuration
+// it does not start. The model server is never started, stopped or restarted here.
 #include "json.hpp"
 #include <arpa/inet.h>
 #include <fcntl.h>
@@ -58,18 +59,19 @@ static int connect_loopback(int port,int timeout_s=3){
 // side connection. live_up_abort only unblocks the proxy thread that still
 // holds the completion socket. The signal path of magroom never calls this.
 static std::mutex LIVE_UP_MTX;
-static std::map<int,int> LIVE_UP;
-static void live_up_set(int port,int fd){
-  std::lock_guard<std::mutex> lk(LIVE_UP_MTX); LIVE_UP[port]=fd;
+using Lane=std::pair<int,int>; // port, slot: one bot's requests; never another's
+static std::map<Lane,int> LIVE_UP;
+static void live_up_set(Lane lane,int fd){
+  std::lock_guard<std::mutex> lk(LIVE_UP_MTX); LIVE_UP[lane]=fd;
 }
-static void live_up_clear(int port,int fd){
+static void live_up_clear(Lane lane,int fd){
   std::lock_guard<std::mutex> lk(LIVE_UP_MTX);
-  auto it=LIVE_UP.find(port);
+  auto it=LIVE_UP.find(lane);
   if(it!=LIVE_UP.end()&&it->second==fd) LIVE_UP.erase(it);
 }
-static bool live_up_abort(int port){
+static bool live_up_abort(Lane lane){
   std::lock_guard<std::mutex> lk(LIVE_UP_MTX);
-  auto it=LIVE_UP.find(port);
+  auto it=LIVE_UP.find(lane);
   if(it==LIVE_UP.end()) return false;
   shutdown(it->second,SHUT_RDWR);
   return true;
@@ -91,7 +93,8 @@ static void post_slot_cancel(int port,int slot){
 // Gateway start: a previous process is gone, so a slot that is still
 // prefilling is an orphan. An empty document is unknown and is left alone.
 // A /slots read that does not answer is the wedged prefill (/health 5–30s):
-// cancel the only slot. A quick non-array body is not llama and is skipped.
+// cancel every slot. A quick non-array body is not llama and is skipped.
+static int cfg_slots(){return std::clamp(number("MAG_ROOM_MODEL_SLOTS",1),1,16);}
 static void release_orphans(int port){
   int fd=connect_loopback(port,2);
   if(fd<0) return;
@@ -112,7 +115,7 @@ static void release_orphans(int port){
   close(fd);
   if(timed_out){
     std::cerr<<"gateway orphan port="<<port<<" slots=timeout\n";
-    post_slot_cancel(port,0);
+    for(int slot=0;slot<cfg_slots();++slot) post_slot_cancel(port,slot);
     return;
   }
   auto sep=raw.find("\r\n\r\n");
@@ -281,8 +284,20 @@ static Val sse_assemble(const std::string &wire){
 struct Http {
   std::string method,path,head,body;std::map<std::string,std::string> headers;
 };
-static bool choose_model(const Http &r,std::string &selected,int &port,int *id_slot=nullptr){
-  selected="configured"; port=0; if(id_slot)*id_slot=-1;
+// The KV slot a request is for: named in the path of a slot action, else by
+// X-Mag-Kv-Slot; 0 without either. False for anything that is no slot number.
+static bool kv_slot(const Http &r,int &slot){
+  slot=0;
+  std::string v;
+  if(r.path.rfind("/slots/",0)==0) v=r.path.substr(7,r.path.find('?')==std::string::npos?std::string::npos:r.path.find('?')-7);
+  else if(auto h=r.headers.find("x-mag-kv-slot");h!=r.headers.end()) v=h->second;
+  else return true;
+  if(v.empty()||v.size()>2||v.find_first_not_of("0123456789")!=std::string::npos)return false;
+  slot=std::stoi(v);
+  return slot<cfg_slots();
+}
+static bool choose_model(const Http &r,std::string &selected,int &port){
+  selected="configured"; port=0;
   std::string asked;
   auto header=r.headers.find("x-mag-model");
   if(header!=r.headers.end()) { asked=header->second; if(asked.empty())return false; }
@@ -290,7 +305,7 @@ static bool choose_model(const Http &r,std::string &selected,int &port,int *id_s
     Val body; if(mj::parse(r.body,body)&&body.isObj()) if(auto model=body.find("model")) asked=model->asStr();
   }
   {
-    // Persistent bot slot selects a server; NUMA is never a llama id_slot.
+    // X-Mag-Slot names a server, never a KV slot.
     size_t slot=0; auto h=r.headers.find("x-mag-slot"); const bool has=h!=r.headers.end();
     if(has){
       const std::string &v=h->second;
@@ -305,7 +320,6 @@ static bool choose_model(const Http &r,std::string &selected,int &port,int *id_s
     if (!asked.empty() && asked!=cfg.room.backends[slot].id) return false;
     if(r.path.rfind("/slots/",0)==0&&!has&&header==r.headers.end())return false;
     selected="configured"; port=cfg.room.backends[slot].port;
-    if(id_slot&&r.path.rfind("/slots/",0)==0)*id_slot=0; // every backend uses /slots/0
     return true;
   }
 }
@@ -411,19 +425,20 @@ static void proxy(int fd){
     Val listed=Val::object(); listed["object"]="list"; listed["data"]=data;
     json_response(fd,200,listed); return;
   }
-  int id_slot=-1;
-  if(!choose_model(r,selected,upstream,&id_slot)){
+  int id_slot=0;
+  if(!choose_model(r,selected,upstream)){
     json_response(fd,400,message("Modell nicht verfügbar: nur das konfigurierte Modell ist aktiv (kein Fallback)"));return;
   }
-  if(id_slot>=0&&r.path.rfind("/slots/",0)==0){
-    // The room may post /slots/0: always the bot's own llama slot, actions only.
+  if(!kv_slot(r,id_slot)){json_response(fd,400,message("invalid KV slot"));return;}
+  const Lane lane{upstream,id_slot};
+  if(r.path.rfind("/slots/",0)==0){
     auto q=r.path.find('?');
     std::string action=q==std::string::npos?"":r.path.substr(q);
     if(action=="?action=cancel"){
       // LIVE_UP is empty after a gateway restart. The POST is what stops
       // the prefill; shutting the tracked fd only unblocks this process.
-      post_slot_cancel(upstream,id_slot>=0?id_slot:0);
-      live_up_abort(upstream);
+      post_slot_cancel(upstream,id_slot);
+      live_up_abort(lane);
       Val ok=Val::object();ok["ok"]=true;json_response(fd,200,ok);return;
     }
     if(action!="?action=save"&&action!="?action=restore"&&action!="?action=erase"){
@@ -458,7 +473,7 @@ static void proxy(int fd){
   auto cancel_orphan=[&](){
     if(orphan_cancelled||!is_llm) return;
     orphan_cancelled=true;
-    post_slot_cancel(upstream,id_slot>=0?id_slot:0);
+    post_slot_cancel(upstream,id_slot);
   };
   // Preserve transparent SSE/chunked framing, request bodies, and cancellation.
   std::ostringstream request;request<<r.method<<" "<<r.path<<" HTTP/1.1\r\nHost: 127.0.0.1:"<<upstream<<"\r\n";
@@ -472,13 +487,8 @@ static void proxy(int fd){
   std::string forwarded=r.body;
   if(is_llm) {
     Val j;
-    if(selected=="configured"&&mj::parse(forwarded,j)&&j.isObj()){
-      // A dedicated server per bot: always reuse its only KV slot.
-      j["id_slot"]=0;
-      forwarded=mj::dump(j);
-    }
-    if(id_slot>=0&&mj::parse(forwarded,j)&&j.isObj()){
-      j["id_slot"]=id_slot; // shared server: each bot keeps its own KV slot
+    if(mj::parse(forwarded,j)&&j.isObj()){
+      j["id_slot"]=id_slot; // each bot keeps its own KV slot, whatever the body says
       forwarded=mj::dump(j);
     }
     // The server's own model id, for explicit and model-less chat requests alike.
@@ -488,7 +498,7 @@ static void proxy(int fd){
     }
   }
   request<<"X-Mag-Audit-Id: "<<id<<"\r\nConnection: close\r\nContent-Length: "<<forwarded.size()<<"\r\n\r\n";
-  if(is_llm) live_up_set(upstream,up);
+  if(is_llm) live_up_set(lane,up);
   bool wrote=write_all(up,request.str())&&write_all(up,forwarded);
   std::string full;full.reserve(8192);bool aborted=!wrote;size_t received=0;
   auto last_byte=std::chrono::steady_clock::now();
@@ -557,7 +567,7 @@ static void proxy(int fd){
       }
     }
   }
-  live_up_clear(upstream,up);
+  live_up_clear(lane,up);
   shutdown(up,SHUT_RDWR);close(up);
   if(!quiet){
     Val v=Val::object();v["type"]=is_llm?"llm_response":"http_response";v["id"]=id;v["caller"]=caller;v["path"]=r.path;v["model_variant"]=selected;

@@ -120,14 +120,12 @@ if systemctl cat mag-backup-deploy.service >/dev/null 2>&1; then
 else
   warn 'backup not installed (ops/backup/install.sh)'
 fi
-snapshot() { [[ ! -e $1 ]] || cp -a "$1" "$BACKUP/$2"; }
-snapshot $UNITS/mag-120.service mag-120.service
-snapshot $UNITS/mag-120.service.d mag-120.service.d
-snapshot $UNITS/mag-browser-webrtc.service mag-browser-webrtc.service
-snapshot $UNITS/mag-audit-gateway.service mag-audit-gateway.service
-snapshot /opt/mag-audit/bin/mag-audit-gateway mag-audit-gateway.bin
-snapshot /usr/local/bin/magbot magbot
-snapshot "$STATE" room
+# shellcheck source=release-files.sh
+source "$SOURCE/ops/release-files.sh"
+for entry in "${MAG_RELEASE_FILES[@]}" "$STATE room"; do
+  read -r path name <<< "$entry"
+  [[ ! -e $path ]] || cp -a "$path" "$BACKUP/$name"
+done
 [[ ! -L /opt/mag-stack/current ]] || readlink /opt/mag-stack/current > "$BACKUP/previous-release"
 install -m 0700 "$NGINX_SYNC" "$BACKUP/deploy-nginx.sh"
 
@@ -150,13 +148,7 @@ chmod -R a+rX "$RELEASE"
 rollback() {
   echo 'deploy: FAILED; restoring the previous release' >&2
   if (( phase >= 2 )); then
-    restore() { if [[ -e $BACKUP/$1 ]]; then rm -rf "$2"; cp -a "$BACKUP/$1" "$2"; fi; }
-    restore mag-120.service $UNITS/mag-120.service
-    restore mag-120.service.d $UNITS/mag-120.service.d
-    restore mag-browser-webrtc.service $UNITS/mag-browser-webrtc.service
-    restore mag-audit-gateway.service $UNITS/mag-audit-gateway.service
-    restore mag-audit-gateway.bin /opt/mag-audit/bin/mag-audit-gateway
-    restore magbot /usr/local/bin/magbot
+    mag_restore_release_files
     if [[ -f $BACKUP/previous-release ]]; then
       ln -sfn "$(cat "$BACKUP/previous-release")" /opt/mag-stack/.current-rollback
       mv -Tf /opt/mag-stack/.current-rollback /opt/mag-stack/current
@@ -208,9 +200,6 @@ if ! cmp -s "$SOURCE/build/mag-audit-gateway" /opt/mag-audit/bin/mag-audit-gatew
   install -m 0644 "$SOURCE/ops/audit/systemd/mag-audit-gateway.service" $UNITS/mag-audit-gateway.service
 fi
 install -m 0644 "$SOURCE/ops/boot/mag-cpu-tune.service" $UNITS/
-# Half-created bot VMs that no bot refers to are removed (archived) every quarter hour.
-install -m 0755 "$SOURCE/ops/agent-drift.sh" /usr/local/sbin/mag-agent-drift
-install -m 0644 "$SOURCE/ops/mag-agent-drift.service" "$SOURCE/ops/mag-agent-drift.timer" $UNITS/
 # nginx comes back by itself after a crash or a failed bind at boot.
 install -D -m 0644 "$SOURCE/ops/nginx/nginx-restart.conf" $UNITS/nginx.service.d/mag-restart.conf
 # Gitea's Funnel retry (made by ops/tailscale/apply-gitea-funnel.sh) runs the release.
@@ -264,6 +253,16 @@ if [[ -e $UNITS/mag-scene.service ]]; then
   rm -rf -- "$UNITS/mag-scene.service" /opt/mag-scene /run/mag-scene.rev
   soft systemctl daemon-reload
 fi
+# The room itself takes back a VM that was not finished; no timer deletes VMs.
+if [[ -e $UNITS/mag-agent-drift.timer ]]; then
+  soft systemctl disable --now mag-agent-drift.timer
+  rm -f -- "$UNITS/mag-agent-drift.timer" "$UNITS/mag-agent-drift.service" /usr/local/sbin/mag-agent-drift
+  soft systemctl daemon-reload
+fi
+# No bot's VM reaches another one's (magbot isolate; a running VM keeps running).
+while read -r id; do
+  soft magbot isolate "$id" </dev/null
+done < <(jq -r '.[] | .vm // "" | select(test("^[a-z][a-z0-9-]*$"))' "$STATE/bots.json" 2>/dev/null)
 # forma (mag-forma): the pinned forma build and its MCP bridge for the room's
 # plugins on 127.0.0.1:8797. Off until ops/forma/bootstrap.sh has built it.
 check_training

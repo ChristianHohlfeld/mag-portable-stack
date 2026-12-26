@@ -2,7 +2,7 @@
 # Public ISRG roots (X1, X2, and Generation Y Root YE / Root YR) into the host
 # trust store, plus the guest package magbot audit-proxy reads. Idempotent.
 # The read-only golden VM image is not mounted or changed. Guest copies live
-# only on the bot overlay and disappear when that VM is despawned.
+# only on the bot overlay and disappear when that VM is purged.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 [[ $EUID -eq 0 ]] || { echo 'install-trust: run as root' >&2; exit 1; }

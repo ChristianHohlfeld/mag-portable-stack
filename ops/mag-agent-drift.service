@@ -1,9 +1,0 @@
-[Unit]
-Description=Remove unreferenced half-created MAG bot VMs
-After=libvirtd.service
-
-[Service]
-Type=oneshot
-ExecStart=/usr/local/sbin/mag-agent-drift
-Nice=10
-NoNewPrivileges=yes

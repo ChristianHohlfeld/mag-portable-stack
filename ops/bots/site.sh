@@ -127,34 +127,8 @@ assign_site() {
   echo "site https://${id}.${zone}"
 }
 
+# What the bot published and the token it published with: gone for good.
 remove_site() {
-  local id=$1 dest token real
-  dest=$(www_dir "$id")
-  token=$(token_file "$id")
-  if [[ -e $dest ]]; then
-    real=$(realpath "$dest")
-    [[ $real == "$dest" ]] || die "Refusing to remove $dest"
-    # Delete nothing: unpublish by moving the site out of www into a
-    # root-only archive (never purged automatically). Re-assign starts fresh.
-    install -d -m 0700 "$root/archive"
-    [[ ! -L $root/archive ]] || die "Unsafe bot site symlink"
-    local keep
-    keep="$root/archive/$id-$(date -u +%Y%m%dT%H%M%SZ)"
-    while [[ -e $keep ]]; do keep="$keep-1"; done
-    mv -T -- "$dest" "$keep"
-    echo "archived ${id} site to $keep"
-  fi
-  if [[ -e $token ]]; then
-    real=$(realpath "$token")
-    [[ $real == "$token" ]] || die "Refusing to remove $token"
-    rm -f -- "$token"
-  fi
-  echo "removed ${id}.${zone}"
-}
-
-# The owner reset the bot: what it published is gone (deleted, not archived)
-# and the site starts again with its first page. Name and address stay.
-reset_site() {
   local id=$1 dest token real
   dest=$(www_dir "$id")
   token=$(token_file "$id")
@@ -168,7 +142,14 @@ reset_site() {
     [[ $real == "$token" ]] || die "Refusing to remove $token"
     rm -f -- "$token"
   fi
-  assign_site "$id"
+  echo "removed ${id}.${zone}"
+}
+
+# A fresh VM (a new bot, or the owner's reset): the site starts again with its
+# first page and a new token. Name and address stay.
+reset_site() {
+  remove_site "$1"
+  assign_site "$1"
 }
 
 backfill() {

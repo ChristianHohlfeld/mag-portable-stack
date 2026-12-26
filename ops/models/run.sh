@@ -14,7 +14,7 @@ STATE=$(jq -r '.state_dir' "$CONF")
 REV=$(jq -r '.runtime.rev' "$CONF")
 BIN="$(jq -r '.runtime.dir' "$CONF")/$REV/bin/llama-server"
 [[ $REV =~ ^[a-f0-9]{40}$ && -x $BIN ]] || { echo "model $bot: runtime $REV missing (ops/models/build-runtime.sh)" >&2; exit 78; }
-node=$(q .numa); cpus=$(q .cpus); threads=$(q .threads); port=$(q .port); ctx=$(q .ctx)
+node=$(q .numa); cpus=$(q .cpus); threads=$(q .threads); port=$(q .port); ctx=$(q .ctx); slots=$(q '.slots // 1')
 model=$(q .model.path)
 
 # stamp: "<size> <mtime> <sha256>" written by mag-modeld after verification.
@@ -55,8 +55,11 @@ printf '%s draft=%s mmproj=%s\n' "$("$(dirname "$CONF")/mag-modeld" --config "$C
 # The socket is the second one (node 1, cores 14-27): all four of its memory
 # channels hold DIMMs, the first socket has two (A and B), and generation is
 # bound by memory bandwidth (measured 2026-12-24: about 1.5 times as fast).
-# One slot, no host prompt cache: the slot holds exactly the room's prompt
-# log. The model is a hybrid (state-space layers beside attention): its state
+# One slot per bot (the spec's "slots"), no host prompt cache: a slot holds
+# exactly that bot's prompt log. The slots share one pool (--kv-unified) that is
+# large enough for all of them ("ctx" is the pool, a bot plans with its share);
+# only the few attention layers need it, about 2 GB for the whole.
+# The model is a hybrid (state-space layers beside attention): its state
 # cannot be cut back token by token, so the server keeps context checkpoints
 # (its default) and goes back to one when the log's tail changed. No
 # --cache-reuse: shifting a kept tail is not possible with such a state, and
@@ -64,7 +67,7 @@ printf '%s draft=%s mmproj=%s\n' "$("$(dirname "$CONF")/mag-modeld" --config "$C
 # Stop responsive during a long prompt evaluation.
 exec numactl --physcpubind="$cpus" --membind="$node" "$BIN" \
   --model "$model" --alias "$bot" --host 127.0.0.1 --port "$port" \
-  --ctx-size "$ctx" --parallel 1 --threads "$threads" --threads-batch "$threads" --numa numactl \
+  --ctx-size "$ctx" --parallel "$slots" --kv-unified --threads "$threads" --threads-batch "$threads" --numa numactl \
   --load-mode mlock --lazy-mode off --device none --n-gpu-layers 0 \
   --jinja --reasoning-format auto \
   --cache-ram 0 \

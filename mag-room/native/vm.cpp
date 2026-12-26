@@ -30,10 +30,13 @@ static std::string virsh(const std::vector<std::string> &a, int t = 30) {
   v.insert(v.end(), a.begin(), a.end());
   return checked(v, t);
 }
+// Is the domain defined? An error of libvirt is an error here, never a "no":
+// disks are deleted on this answer.
 static bool exists(const std::string &n) {
-  auto r =
-      run({"/usr/bin/virsh", "-c", "qemu:///system", "dominfo", domain(n)}, 10);
-  return r.code == 0;
+  std::istringstream names(virsh({"list", "--all", "--name"}, 20));
+  for (std::string line; std::getline(names, line);)
+    if (trim(line) == domain(n)) return true;
+  return false;
 }
 static Val marker(const std::string &n) {
   auto v = json(read(dir(n) / "metadata.json"));
@@ -570,32 +573,31 @@ static void undefine_domain(const std::string &n) {
   if (exists(n))
     throw std::runtime_error("VM remains defined; refusing disk deletion");
 }
-// Room delete/orphan cleanup moves the VM directory (overlay disk = the bot's
-// workspace, metadata) here instead of deleting it. Same filesystem as root by
-// default, so this is a rename. Never purged automatically.
-static fs::path archive_root =
-    env("MAGBOT_ARCHIVE", (root / "archive").string());
-static void teardown(const std::string &n, bool archive = false) {
+static fs::path unit_of(const std::string &n) {
+  return fs::path("/etc/systemd/system") / (domain(n) + ".service");
+}
+// A record that was cut off or damaged must not keep a broken VM alive: the
+// directory is this VM's by its name, the record goes. One that can be read
+// and names another VM is someone else's: refused.
+static void settle_record(const std::string &n) {
+  const auto p = dir(n) / "metadata.json";
+  if (!fs::exists(p)) return;
+  const std::string text = read(p);
+  Val v;
+  try { v = json(text); } catch (const std::exception &) {}
+  if (v.isObj()) (void)marker(n);
+  else fs::remove(p);
+}
+// The VM itself: unit, domain and its directory with the disk. Nothing of it
+// is kept. A directory with another VM's record is refused (marker).
+static void teardown(const std::string &n) {
   auto d = dir(n);
-  // All callers (room delete and drift) stop the loaded service before
-  // removing its domain/disk. Refuse teardown if stop fails.
   if (fs::exists(d / "metadata.json")) marker(n);
-  const fs::path unit = fs::path("/etc/systemd/system") / (domain(n) + ".service");
+  // Stop the loaded service before removing its domain/disk. Refuse if that fails.
+  const fs::path unit = unit_of(n);
   if (fs::is_regular_file(unit) && !fs::is_symlink(unit))
     checked({"systemctl", "disable", "--now", domain(n) + ".service"});
-  // A domain without a directory is the half-created case: remove the
-  // domain and leave nothing behind.
-  if (!fs::exists(d)) {
-    undefine_domain(n);
-    // Continue to remove/reload any stopped orphan unit as well.
-  }
-  if (exists(n)) {
-    // Ownership is checked only when a marker exists. A directory with a
-    // mismatched marker is someone else's and is kept.
-    if (fs::exists(d / "metadata.json"))
-      marker(n);
-    undefine_domain(n);
-  }
+  undefine_domain(n);
   std::string git_user;
   if (fs::exists(d / "metadata.json")) {
     auto owned = marker(n);
@@ -604,28 +606,15 @@ static void teardown(const std::string &n, bool archive = false) {
       throw std::runtime_error("Gitea ownership mismatch");
   }
   if (!git_user.empty()) {
-    // Never delete the account or its repos (owner decides). Lock it: the
-    // only credential (in the archived disk) stops working.
+    // The credential on this disk stops working. The account itself stays for
+    // the same bot's next VM (a reset); only a purge deletes it.
     if (!gitea_lock(git_user))
       throw std::runtime_error(
           "Could not revoke bot Git credential; registry retained");
   }
   // Guest trust anchors live only on this overlay. remove_all drops them
   // with the disk; the read-only golden image is never modified.
-  if (archive && fs::exists(d)) {
-    char stamp[32];
-    const std::time_t now = std::time(nullptr);
-    std::strftime(stamp, sizeof stamp, "%Y%m%dT%H%M%SZ", std::gmtime(&now));
-    fs::create_directories(archive_root);
-    fs::permissions(archive_root, fs::perms::owner_all, fs::perm_options::replace);
-    fs::path keep = archive_root / (n + "-" + stamp);
-    for (int i = 1; fs::exists(keep); ++i)
-      keep = archive_root / (n + "-" + stamp + "-" + std::to_string(i));
-    fs::rename(d, keep); // throws (registry retained) instead of deleting
-    std::cout << "Archived " << n << " workspace to " << keep.string() << '\n';
-  } else {
-    fs::remove_all(d);
-  }
+  fs::remove_all(d);
   std::error_code ec;
   if (fs::is_regular_file(unit) && !fs::is_symlink(unit)) {
     fs::remove(unit, ec);
@@ -781,6 +770,40 @@ printf %s "$sum" > /var/lib/magbot/audit-proxy.sum
                                               : 0));
   return trim(r.out);
 }
+// No VM reaches another one. The host's firewall keeps them from each other
+// on the way through the host; on the bridge itself isolated ports do: such a
+// port talks to the gateway only. New VMs are made that way (spawn); this puts
+// it on one from before, in its definition and on the running port.
+static void isolate(const std::string &n) {
+  marker(n);
+  std::string xml = virsh({"dumpxml", domain(n), "--inactive"});
+  bool changed = false;
+  for (size_t at = 0; (at = xml.find("<interface ", at)) != std::string::npos;) {
+    const size_t end = xml.find("</interface>", at);
+    if (end == std::string::npos) throw std::runtime_error("Unreadable VM definition");
+    if (xml.substr(at, end - at).find("<port isolated=") == std::string::npos) {
+      xml.insert(end, "<port isolated='yes'/>");
+      changed = true;
+    }
+    at = xml.find("</interface>", at) + 1;
+  }
+  if (changed) {
+    const auto file = dir(n) / "domain.xml";
+    write(file, xml);
+    virsh({"define", file.string()});
+    fs::remove(file);
+  }
+  if (trim(virsh({"domstate", domain(n)})) == "running") {
+    std::istringstream rows(virsh({"domiflist", domain(n)}));
+    for (std::string line; std::getline(rows, line);) {
+      std::istringstream in(line);
+      std::string port;
+      if (in >> port && std::regex_match(port, std::regex("vnet[0-9]+")))
+        checked({"/usr/sbin/bridge", "link", "set", "dev", port, "isolated", "on"}, 10);
+    }
+  }
+  std::cout << n << (changed ? ": isolated now\n" : ": isolated\n");
+}
 // Checks only. Creates nothing: no domain, directory, unit or room entry.
 static void preflight(const Val &c) {
   if (!fs::exists("/dev/kvm"))
@@ -818,8 +841,6 @@ static void spawn(const std::string &n, int cpu, int ram, int disk,
   if (fs::exists(d) || exists(n))
     throw std::runtime_error("Bot already exists");
   auto rows = registry();
-  // Unreferenced domains are removed by ops/agent-drift.sh. Refusing the
-  // spawn here left the new bot uncreated and the old orphan in place.
   admission(c, rows, cpu, ram, disk);
   auto golden = root / "base/golden.qcow2";
   if (!fs::is_regular_file(golden) || fs::is_symlink(golden) ||
@@ -890,7 +911,8 @@ static void spawn(const std::string &n, int cpu, int ram, int disk,
              "--graphics",
              "none",
              "--network",
-             "network=" + network + ",model=virtio",
+             // An isolated port of the bridge (see isolate).
+             "network=" + network + ",model=virtio,xpath0.set=./port/@isolated,xpath0.value=yes",
              "--disk",
              "path=" + (d / "root.qcow2").string() + ",format=qcow2,bus=virtio",
              "--disk",
@@ -954,7 +976,34 @@ static fs::path saves_root = root / "saves";
 static fs::path saves_of(const std::string &n) { return saves_root / valid(n); }
 static fs::path golden_path() { return root / "base/golden.qcow2"; }
 static fs::path side_overlay(const std::string &n) { return dir(n) / "root.save-overlay.qcow2"; }
-// One save or restore of one bot at a time; reset and despawn wait for it.
+static fs::path room_state() { return env("MAG_ROOM_STATE", "/var/lib/magbot/room"); }
+// Whose is this VM? The room's bots.json decides, read under the lifecycle
+// lock. A VM a bot is bound to or being reset with is purged only while that
+// bot is being removed; a registry that cannot be read refuses everything.
+static void may_purge(const std::string &n) {
+  const auto bots = json(read(room_state() / "bots.json"));
+  if (!bots.isArr() || bots.asArr().empty()) throw std::runtime_error("Invalid room registry; nothing removed");
+  for (const auto &bot : bots.asArr()) {
+    if (!bot.isObj() || str(bot, "id").empty()) throw std::runtime_error("Invalid bot record; nothing removed");
+    const Val *reset = bot.find("reset");
+    if ((str(bot, "vm") == n || (reset && str(*reset, "vm") == n)) && !bot.find("removing"))
+      throw std::runtime_error("VM " + n + " belongs to bot " + str(bot, "id") + "; nothing removed");
+  }
+}
+// Everything the host has under this VM's name, for good: the VM, its Git
+// account with its repositories, its saves and the key of its live picture.
+// (Its site is ops/bots/site.sh, called by magbot-agent-ctl.) Each step can be
+// done again; nothing there is success.
+static void purge(const std::string &n) {
+  may_purge(n);
+  settle_record(n);
+  teardown(n);
+  if (!gitea_delete(domain(n))) throw std::runtime_error("Git account of " + n + " could not be deleted");
+  fs::remove_all(saves_of(n));
+  fs::remove(room_state() / "browser-udp-keys" / (n + ".key"));
+  std::cout << "Removed " << domain(n) << " and everything it had\n";
+}
+// One save or restore of one bot at a time; reset and purge wait for it.
 static int bot_lock(const std::string &n) {
   int fd = open(("/run/lock/magbot-" + valid(n) + ".lock").c_str(), O_CREAT | O_WRONLY | O_CLOEXEC, 0600);
   if (fd < 0 || flock(fd, LOCK_EX)) throw std::runtime_error("Bot lock failed");
@@ -1063,8 +1112,10 @@ static std::string save(const std::string &n, const std::string &kind) {
     std::vector<std::string> quiet{"/usr/bin/virsh", "-c", "qemu:///system"};
     quiet.insert(quiet.end(), snap.begin(), snap.end());
     quiet.push_back("--quiesce");
-    // Frozen file systems where the guest agent answers, else as after a power cut.
-    if (run(quiet, 120).code) {
+    // Frozen file systems where the guest agent answers, else as after a power
+    // cut. One that failed late may have switched the disk all the same: the
+    // side overlay then holds what the VM writes and is not touched.
+    if (run(quiet, 120).code && disk_source(n) == own.string()) {
       std::error_code ec;
       fs::remove(side_overlay(n), ec);
       virsh(snap, 120);
@@ -1106,45 +1157,73 @@ static void shut_off(const std::string &n) {
   for (int i = 0; i < 60 && trim(virsh({"domstate", domain(n)})) != "shut off"; ++i) sleep(1);
   if (trim(virsh({"domstate", domain(n)})) != "shut off") virsh({"destroy", domain(n)});
 }
-// Puts save <id> in place of the bot's disk. <token> names this restore: a
-// restore that already went through with it is not done again (the room
-// repeats an order that a restart cut off).
+// The disk a restore replaced becomes a save of its own (a rename, no copy).
+static void keep_replaced(const std::string &n) {
+  const auto old = dir(n) / "root.qcow2.before";
+  if (!fs::is_regular_file(old)) return;
+  fs::create_directories(saves_of(n));
+  const auto to = saves_of(n) / (stamp_now() + "-vor-wiederherstellung");
+  const auto part = saves_of(n) / ("." + to.filename().string());
+  fs::create_directories(part);
+  fs::rename(old, part / "root.qcow2");
+  write_meta(part, n, "vor-wiederherstellung");
+  fs::rename(part, to);
+}
+// Puts save <id> in place of the bot's disk. The new disk is made and checked
+// while the VM still runs on its old one; only then it is switched off, and
+// it goes back to the old disk when it does not start with the new one.
+// <token> names this restore: one that already went through with it is not
+// done again (the room repeats an order that a restart cut off).
 static void restore(const std::string &n, const std::string &id, const std::string &token) {
   marker(n);
   if (!std::regex_match(id, std::regex("[0-9]{8}T[0-9]{6}Z-[a-z-]{1,24}")) ||
       !std::regex_match(token, std::regex("[a-f0-9]{8,64}")))
     throw std::runtime_error("Invalid save");
-  const auto from = saves_of(n) / id / "root.qcow2";
-  if (!fs::is_regular_file(from) || fs::is_symlink(from)) throw std::runtime_error("No such save");
-  const auto done = dir(n) / "RESTORED";
-  if (fs::exists(done) && trim(read(done)) == token) {
+  const auto done = dir(n) / "RESTORED", swapping = dir(n) / "RESTORING";
+  const auto own = dir(n) / "root.qcow2", old = dir(n) / "root.qcow2.before", fresh = dir(n) / "root.qcow2.new";
+  const auto word = [](const fs::path &p) { return fs::exists(p) ? trim(read(p)) : std::string(); };
+  if (fs::exists(old)) {
+    // An earlier restore was cut off: it had gone through and only its last
+    // step is missing, or the old disk goes back to its place.
+    if (!word(swapping).empty() && word(swapping) == word(done)) {
+      keep_replaced(n);
+    } else {
+      shut_off(n);
+      fs::rename(old, own);
+      virsh({"start", domain(n)}, 60);
+    }
+  }
+  if (word(done) == token) {
     std::cout << "Restore " << token << " already done\n";
     return;
   }
-  const auto own = dir(n) / "root.qcow2";
+  const auto from = saves_of(n) / id / "root.qcow2";
+  if (!fs::is_regular_file(from) || fs::is_symlink(from)) throw std::runtime_error("No such save");
   need_space(from);
   settle_disk(n);
-  shut_off(n);
-  // The disk it has now becomes a save of its own (a rename, no copy).
-  if (fs::is_regular_file(own)) {
-    fs::create_directories(saves_of(n));
-    const auto before = saves_of(n) / (stamp_now() + "-vor-wiederherstellung");
-    const auto part = saves_of(n) / ("." + before.filename().string());
-    fs::create_directories(part);
-    fs::rename(own, part / "root.qcow2");
-    write_meta(part, n, "vor-wiederherstellung");
-    fs::rename(part, before);
-  }
-  const auto fresh = dir(n) / "root.qcow2.new";
   std::error_code ec;
   fs::remove(fresh, ec);
   copy_overlay(from, fresh, false);
   auto g = getgrnam("kvm");
   if (!g || chown(fresh.c_str(), 0, g->gr_gid) || chmod(fresh.c_str(), 0660))
     throw std::runtime_error("Disk permissions failed");
-  fs::rename(fresh, own);
-  virsh({"start", domain(n)}, 60);
+  checked({"/usr/bin/qemu-img", "check", "-q", fresh.string()}, 1800);
+  shut_off(n);
+  write(swapping, token);
+  if (fs::is_regular_file(own)) fs::rename(own, old);
+  try {
+    fs::rename(fresh, own);
+    virsh({"start", domain(n)}, 60);
+  } catch (...) {
+    if (fs::is_regular_file(old)) {
+      shut_off(n);
+      fs::rename(old, own);
+      virsh({"start", domain(n)}, 60);
+    }
+    throw;
+  }
   write(done, token);
+  keep_replaced(n);
   // Its Git credential, browser sandbox and proxy are those of today.
   try {
     provision_git(n);
@@ -1172,7 +1251,7 @@ int main(int argc, char **argv) {
       throw std::runtime_error("Run with sudo");
     if (argc < 2)
       throw std::runtime_error(
-          "Usage: magbot status|inspect|exec|spawn|despawn|reset|doctor|preflight|audit-proxy|"
+          "Usage: magbot status|inspect|exec|spawn|purge|reset|isolate|doctor|preflight|audit-proxy|"
           "save|saves|restore [ID]; magbot save-all KIND");
     auto c = cfg();
     std::string action = argv[1], n = argc > 2 ? argv[2] : "";
@@ -1320,11 +1399,14 @@ int main(int argc, char **argv) {
     }
     if (action == "verify") {
       // Read-only ownership check for stale persisted room references.
-      // Exit 3 ONLY when the VM's own registry metadata is definitely
-      // absent. Inaccessible disks, malformed metadata and libvirt errors
-      // must NOT trigger automatic recovery/deletion.
+      // Exit 3 ONLY when nothing of the VM is there: no record, no directory,
+      // no domain and no unit. Then its name is free. Anything in between, a
+      // damaged record and errors of libvirt are errors: they must not
+      // trigger automatic recovery or deletion.
       const auto p = dir(n) / "metadata.json";
       if (!fs::exists(p)) {
+        if (fs::exists(dir(n)) || fs::exists(unit_of(n)) || exists(n))
+          throw std::runtime_error("VM " + n + " is there without its record");
         std::cerr << "MAG_VM_METADATA_MISSING " << n << '\n';
         return 3;
       }
@@ -1347,23 +1429,10 @@ int main(int argc, char **argv) {
       throw std::runtime_error("Lifecycle lock failed");
     // A save or restore of this bot that is under way ends first.
     const int own_lock = bot_lock(n);
-    if (action == "despawn" || action == "despawn-orphan") {
-      if (action == "despawn-orphan") {
-        // Recheck after acquiring the same lock as spawn. The timer's
-        // earlier agents.json snapshot can be stale by now.
-        const auto agents = json(read(fs::path(env("MAG_ROOM_STATE", "/var/lib/magbot/room")) / "agents.json"));
-        if (!agents.isArr()) throw std::runtime_error("Invalid room registry; cleanup refused");
-        for (const auto &agent : agents.asArr()) {
-          if (!agent.isObj()) throw std::runtime_error("Invalid bot record; cleanup refused");
-          if (str(agent, "vm") == n || str(agent, "pending_vm") == n ||
-              str(agent, "unavailable_vm") == n) {
-            std::cout << "Kept referenced bot " << n << '\n';
-            return 3;
-          }
-        }
-      }
-      teardown(n, true);
-      std::cout << "Removed only target bot VM; workspace archived\n";
+    if (action == "purge") {
+      purge(n);
+    } else if (action == "isolate") {
+      isolate(n);
     } else if (action == "reset") {
       // The owner's reset of one bot: its VM as it was on its first day. The
       // overlay (everything the bot ever did in it) is deleted, not kept, and
@@ -1374,19 +1443,13 @@ int main(int argc, char **argv) {
       // was interrupted is simply run again.
       int cpu = num(c, "default_vcpus"), ram = num(c, "default_ram_gib"),
           disk = num(c, "default_disk_gib");
+      settle_record(n); // without a readable record the VM gets the default size
       if (fs::exists(dir(n) / "metadata.json")) {
-        try {
-          const auto owned = marker(n);
-          if (num(owned, "vcpus") > 0 && num(owned, "ram_gib") > 0 && num(owned, "disk_gib") > 0) {
-            cpu = num(owned, "vcpus");
-            ram = num(owned, "ram_gib");
-            disk = num(owned, "disk_gib");
-          }
-        } catch (const std::exception &) {
-          // A record that cannot be read (cut off, damaged) must not keep a
-          // broken VM alive: the directory is this bot's by its name, the
-          // record goes and the VM gets the default size.
-          fs::remove(dir(n) / "metadata.json");
+        const auto owned = marker(n);
+        if (num(owned, "vcpus") > 0 && num(owned, "ram_gib") > 0 && num(owned, "disk_gib") > 0) {
+          cpu = num(owned, "vcpus");
+          ram = num(owned, "ram_gib");
+          disk = num(owned, "disk_gib");
         }
       }
       // Would the host take the new VM? Asked before the old one goes, so a
@@ -1397,7 +1460,7 @@ int main(int argc, char **argv) {
         others.erase(std::remove_if(others.begin(), others.end(), [&](const Val &r) { return str(r, "id") == n; }), others.end());
         admission(c, others, cpu, ram, disk, !exists(n));
       }
-      teardown(n, false);
+      teardown(n);
       spawn(n, cpu, ram, disk, c);
       std::cout << "Reset " << domain(n) << ": fresh overlay on the golden image\n";
     } else if (action == "spawn") {

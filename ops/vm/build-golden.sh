@@ -64,8 +64,9 @@ if [[ -e $GOLDEN && $FORCE == 0 ]]; then
 fi
 if [[ -e $GOLDEN ]]; then
   # Overlays reference golden.qcow2 by path; new content under them corrupts them.
-  if compgen -G "$MAGBOT_ROOT/bots/*/root.qcow2" >/dev/null; then
-    echo "golden: bot overlays exist under $MAGBOT_ROOT/bots; refusing to replace their backing image" >&2
+  # A save is such an overlay too: it needs this image to be restored.
+  if compgen -G "$MAGBOT_ROOT/bots/*/root*.qcow2*" >/dev/null || compgen -G "$MAGBOT_ROOT/saves/*/*/root.qcow2" >/dev/null; then
+    echo "golden: bot overlays or saves exist under $MAGBOT_ROOT; refusing to replace their backing image" >&2
     exit 1
   fi
 fi

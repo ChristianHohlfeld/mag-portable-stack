@@ -30,6 +30,55 @@ func TestAuthenticatedDatagram(t *testing.T) {
 		t.Fatal("wrong HMAC key accepted")
 	}
 }
+func TestKeyOfARemovedVMIsForgotten(t *testing.T) {
+	state := t.TempDir()
+	t.Setenv("MAG_ROOM_STATE", state)
+	write := func(vm, key string) {
+		if err := os.MkdirAll(state+"/browser-udp-keys", 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(keyFile(vm), []byte(key), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first, second := strings.Repeat("a", 64), strings.Repeat("b", 64)
+	write("agent1", first)
+	write("agent2", first)
+	r := &relay{bots: make(map[string]*bot), addresses: make(map[string]string)}
+	var conns []*webrtc.PeerConnection
+	for i, vm := range []string{"agent1", "agent2"} {
+		if _, ok := r.key(vm); !ok {
+			t.Fatal("key not read")
+		}
+		pc, err := webrtc.NewPeerConnection(webrtc.Configuration{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer pc.Close()
+		conns = append(conns, pc)
+		addr := &net.UDPAddr{IP: net.IPv4(192, 168, 122, byte(10+i))}
+		r.bots[vm] = &bot{vm: vm, addr: addr, peers: map[*peer]struct{}{{conn: pc}: {}}}
+		r.addresses[addr.IP.String()] = vm
+	}
+	if err := os.Remove(keyFile("agent1")); err != nil {
+		t.Fatal(err)
+	}
+	r.checkKeys()
+	if _, ok := r.key("agent1"); ok || r.bots["agent1"] != nil || len(r.addresses) != 1 {
+		t.Fatal("the removed VM is still known")
+	}
+	if conns[0].ConnectionState() != webrtc.PeerConnectionStateClosed || conns[1].ConnectionState() == webrtc.PeerConnectionStateClosed {
+		t.Fatal("exactly the viewers of the removed VM are disconnected")
+	}
+	if r.bots["agent2"] == nil {
+		t.Fatal("the other VM was touched")
+	}
+	write("agent2", second)
+	r.checkKeys()
+	if key, ok := r.key("agent2"); !ok || string(key) != second {
+		t.Fatal("a VM made anew needs its new key")
+	}
+}
 func TestTailnetIPv4(t *testing.T) {
 	if !tailnetIPv4(net.ParseIP("100.64.0.1")) || !tailnetIPv4(net.ParseIP("100.127.255.255")) || !tailnetIPv4(net.ParseIP("100.123.114.16")) {
 		t.Fatal("tailnet range")

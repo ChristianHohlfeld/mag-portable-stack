@@ -20,6 +20,7 @@ Environment=MAG_AUDIT_UPSTREAM_HOST=127.0.0.1
 Environment=MAG_ROOM_MODEL_ID=lena
 Environment=MAG_ROOM_MODEL_PORTS=8191:0
 Environment=MAG_ROOM_MODEL_ID_0=lena
+Environment=MAG_ROOM_MODEL_SLOTS=4
 Environment="MAG_ROOM_MODEL_LABEL_0=Nemotron 3.5 Lightning"
 Environment=MAG_ROOM_BOTS_FILE=/var/lib/magbot/room/bots.json
 Environment=MAG_MODELS_STATUS_FILE=/run/mag-models/status.json

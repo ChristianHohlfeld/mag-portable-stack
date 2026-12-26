@@ -92,10 +92,11 @@ func newRelay()(*relay,error) {
  r.seq.Store(uint32(time.Now().UnixNano()))
  return r,nil
 }
+func keyFile(vm string)string{return os.Getenv("MAG_ROOM_STATE")+"/browser-udp-keys/"+vm+".key"}
 func (r *relay) key(vm string)([]byte,bool){
  if len(vm)<1||len(vm)>32||strings.ContainsAny(vm,"/\\ \n\r\t"){return nil,false}
  if value,ok:=r.keys.Load(vm);ok{return value.([]byte),true}
- raw,err:=os.ReadFile(os.Getenv("MAG_ROOM_STATE")+"/browser-udp-keys/"+vm+".key")
+ raw,err:=os.ReadFile(keyFile(vm))
  if err!=nil{return nil,false}
  secret:=[]byte(strings.TrimSpace(string(raw)))
  if len(secret)!=64{return nil,false}
@@ -216,11 +217,34 @@ func (r *relay) receive() {
   }
  }
 }
+// A removed VM's key file is gone, a VM made anew under the same name has
+// another one: the old key counts for nothing then, and who still watches with
+// it is disconnected (the page connects again if there is something to see).
+func (r *relay) checkKeys() {
+ r.keys.Range(func(name,known any)bool{
+  vm:=name.(string)
+  raw,err:=os.ReadFile(keyFile(vm))
+  if err!=nil&&!errors.Is(err,os.ErrNotExist){return true}
+  if err==nil&&strings.TrimSpace(string(raw))==string(known.([]byte)){return true}
+  r.keys.Delete(vm)
+  r.mu.Lock()
+  var watchers []*peer
+  if b:=r.bots[vm];b!=nil{
+   for viewer:=range b.peers {watchers=append(watchers,viewer)}
+   if b.addr!=nil{delete(r.addresses,b.addr.IP.String())}
+   delete(r.bots,vm)
+  }
+  r.mu.Unlock()
+  for _,viewer:=range watchers {_ =viewer.conn.Close()}
+  return true
+ })
+}
 // Bound relay memory even when the sender disappears mid-frame.
 func (r *relay) reap() {
  ticker:=time.NewTicker(5*time.Second)
  defer ticker.Stop()
  for range ticker.C {
+  r.checkKeys()
   r.mu.Lock()
   now:=time.Now()
   for vm,b:=range r.bots {

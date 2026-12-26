@@ -275,7 +275,7 @@ esac
         # What the room reads about the model, and nothing else.
         s = status("lena")
         assert s["numa"] == 0 and s["slot_dir"] == str(state / "slots/lena") and len(s["spec_hash"]) == 64, s
-        assert set(s) == {"state", "state_since", "label", "thinking_control", "file", "port", "numa", "ctx", "spec_hash",
+        assert set(s) == {"state", "state_since", "label", "file", "port", "numa", "ctx", "slots", "spec_hash",
                           "slot_dir", "detail", "model", "draft", "mmproj", "since", "restart_pending"}, sorted(s)
         for gone in ("model-path", "mode"):
             assert subprocess.run([str(BIN), "--config", str(tmp / "models.json"), gone, "lena"],

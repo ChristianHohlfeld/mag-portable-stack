@@ -185,11 +185,27 @@ esac
                        FAKE_GUEST=str(guest))
             subprocess.run(["bash", str(ROOT / "ops/magbot-agent-ctl"), "spawn", "agent1"],
                            check=True, env=env, capture_output=True, text=True)
-            [archived] = (root / "archive").glob("agent1-*/index.html")
-            self.assertEqual(archived.read_text(), "previous owner's page")
+            self.assertFalse((root / "archive").exists(), "nothing is archived")
+            self.assertNotIn("previous owner", (site / "index.html").read_text())
             self.assertNotEqual(token.read_text(), TOKEN + "\n")
             self.assertEqual((guest / ".site-token").read_text(), token.read_text())
             self.assertEqual((guest / "www" / "index.html").read_text(), (site / "index.html").read_text())
+
+            # Removing the bot takes the site and its token along, no other bot's.
+            other = root / "www" / "agent2"
+            other.mkdir()
+            magbot.write_text('#!/bin/bash\n[[ $1 == purge && $2 == agent1 ]]\n')
+            for _ in range(2):  # done again it is success too
+                subprocess.run(["bash", str(ROOT / "ops/magbot-agent-ctl"), "purge", "agent1"],
+                               check=True, env=env, capture_output=True, text=True)
+            self.assertFalse(site.exists() or token.exists() or (root / "archive").exists())
+            self.assertTrue(other.exists())
+            # The host refused (the VM belongs to a bot): the site stays.
+            site.mkdir()
+            magbot.write_text("#!/bin/bash\nexit 1\n")
+            refused = subprocess.run(["bash", str(ROOT / "ops/magbot-agent-ctl"), "purge", "agent1"], env=env, capture_output=True)
+            self.assertNotEqual(refused.returncode, 0)
+            self.assertTrue(site.exists())
 
 
 if __name__ == "__main__":

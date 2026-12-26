@@ -12,8 +12,8 @@
       "cpus": "14-27",
       "threads": 14,
       "port": 8191,
-      "ctx": 65536,
-      "thinking_control": "toggle",
+      "ctx": 262144,
+      "slots": 4,
       "model": {
         "path": "/home/chris/models/nemotron35/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-Q4_K_M.gguf",
         "url": "https://huggingface.co/bartowski/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF/resolve/main/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-Q4_K_M.gguf",

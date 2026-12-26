@@ -7,7 +7,7 @@ cd "$(dirname "$0")/../.."
 scripts=(ops/deploy.sh ops/rollback.sh ops/health.sh ops/build-targets.sh ops/prune-releases.sh
   ops/boot/ensure-boot.sh ops/models/*.sh ops/idol/*.sh ops/video/h3/*.sh ops/stt/*.sh ops/forma/*.sh ops/promptgraph/*.sh ops/private-access/deploy-nginx.sh
   ops/magbot-guest-run ops/magbot-agent-ctl ops/ci/check.sh
-  ops/agent-drift.sh ops/gitea-ci/bot-auth.sh ops/gitea-ci/admin-session.sh)
+  ops/bots/*.sh ops/release-files.sh ops/gitea-ci/bot-auth.sh ops/gitea-ci/admin-session.sh)
 for f in "${scripts[@]}"; do bash -n "$f"; done
 bash ops/ci/test-health.sh
 python3 ops/gitea-ci/tests/test_cleanup.py
@@ -31,18 +31,19 @@ grep -Eq '^# commit [0-9a-f]{40}$' ops/promptgraph/promptgraph.lock
 grep -Fq 'proxy_pass http://127.0.0.1:18791;' ops/gitea-ci/public.nginx.in
 # A restart of the Idol worker must leave a running stage alone.
 grep -qx 'KillMode=process' ops/idol/mag-idol.service
-# One model: the repository declares exactly one bot, a CPU llama.cpp server
-# with a pinned GGUF, and no catalog of alternatives; the installer, the audit
-# gateway and the room follow it.
+# One model for all bots: the repository declares exactly one CPU llama.cpp
+# server with a pinned GGUF and no catalog of alternatives; each bot has a slot
+# of its own on it. The installer, the audit gateway and the room follow it.
 jq -e '(.bots | length) == 1 and (has("catalog") | not)' ops/models/models.json >/dev/null ||
-  { echo 'models.json: one model, one bot (no second bot, no catalog)' >&2; exit 1; }
+  { echo 'models.json: one model server (no second one, no catalog)' >&2; exit 1; }
 jq -e '.bots[] | .port and .cpus and .threads and (.numa == 0 or .numa == 1) and
        (.model | .path and (.url | startswith("https://")) and (.sha256 | test("^[0-9a-f]{64}$"))) and
        (has("gpu") or has("gpu_runtime_variant") or has("hardware_profiles") or has("maya") | not)' \
-  ops/models/models.json >/dev/null || { echo 'models.json: the bot is one CPU server with a pinned GGUF' >&2; exit 1; }
+  ops/models/models.json >/dev/null || { echo 'models.json: the model is one CPU server with a pinned GGUF' >&2; exit 1; }
 only=$(jq -r '.bots | keys[0]' ops/models/models.json); port=$(jq -r '.bots[].port' ops/models/models.json)
 grep -qx "Environment=MAG_ROOM_MODEL_PORTS=$port:0" ops/audit/systemd/mag-audit-gateway.service
 grep -qx "Environment=MAG_ROOM_MODEL_ID_0=$only" ops/audit/systemd/mag-audit-gateway.service
+grep -qx "Environment=MAG_ROOM_MODEL_SLOTS=$(jq -r '.bots[].slots // 1' ops/models/models.json)" ops/audit/systemd/mag-audit-gateway.service
 ! grep -q 'MAG_ROOM_MODEL_ID_1' ops/audit/systemd/mag-audit-gateway.service
 [[ -f ops/models/mag-model-$only.conf ]]
 # No launcher, unit, script or supervisor path of a second or a GPU model.

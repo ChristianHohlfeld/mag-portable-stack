@@ -12,6 +12,12 @@ hand, a minor version for new features, a patch for fixes.
   never cut (the field is measured again when the order, the width or the
   keyboard changes), it never grows out of the page, the buttons of "Video
   erzeugen" fill one row, and a running suggestion says so in one line.
+- "Vorschlag" is written by a far better model: Gemma 4 26B-A4B (Google's
+  QAT Q4_0, Apache-2.0) in place of Qwen3-VL-4B, at once in German instead of
+  translated, with the place, the light and the camera, a real turn and sounds
+  in its own words. Still only on the CPU and only for that moment. By hand on
+  a host with H3: `ops/video/h3/fetch-director.sh` once (15.6 GB) before the
+  deploy; `weights/director` of the old model is no longer read.
 - "Vorschlag" is also in the composer's "Video erzeugen": for a picture, for
   typed words, or an idea of its own when the field is empty. What is typed is
   worked out everywhere, and "Mein Text" brings it back. On the phone the

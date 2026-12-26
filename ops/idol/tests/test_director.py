@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """A suggestion's promise (director.py): whatever is spoken stands in straight marks ("…") and
-is read by H3's stage as exactly that speech, however the small model
+is read by H3's stage as exactly that speech, however the model
 misbehaves. The model is scripted; this proves the code around it."""
 import json
 import pathlib
@@ -11,99 +11,99 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 import director  # noqa: E402
 import h3gen  # noqa: E402
 
-ACTION = "The cat jumps up. The dog's tail wags."
-WORDS = {ACTION: "Die Katze springt auf. Der Schwanz des Hundes wedelt.", "The cat says:": "Die Katze sagt:",
-         "A voice says:": "Eine Stimme sagt:", "Come on, let's go!": "Komm, wir gehen!"}
-
-
+ACTION = "Die Katze springt auf. Der Schwanz des Hundes wedelt."
 LOW = re.compile("[„“”‟«»‚‘‹›]")
-marked = lambda left, right: lambda t: re.sub('"([^"]*)"', left + r"\1" + right, t)
 
 
-def run(ideas, whole=None, words=WORDS, **asked):
-    """One suggestion: the ideas in turn, and how the whole text comes back translated."""
-    ideas, calls = [dict({"sounds": ["wind"]}, **one) for one in ideas], []
+def run(ideas, proof=lambda t: t, **asked):
+    """One suggestion from the ideas in turn, how it comes back proofread, and how many ideas were asked for."""
+    ideas, calls = [dict({"geräusche": ["Wind"]}, **one) for one in ideas], []
 
     def ask(messages, limit, **options):
-        text = messages[-1]["content"]
-        if "response_format" in options:
-            calls.append("idea")
-            return json.dumps(ideas.pop(0))
-        calls.append(text)
-        if text in words:
-            return words[text]
-        action, _, speech = text.partition("\n")
-        who, _, line = speech.partition(" says: ")
-        good = "%s\n%s sagt: %s" % (words[action], words[who + " says:"].removesuffix(" sagt:"), '"%s"' % words.get(line.strip('"'), "Los!"))
         assert not LOW.search(json.dumps(messages, ensure_ascii=False)), messages   # nor is the model shown any
-        return whole(good) if whole else good
+        if "response_format" not in options:
+            return proof(messages[-1]["content"])
+        fields = options["response_format"]["json_schema"]["schema"]["properties"]
+        assert set(ideas[0]) <= set(fields) | {"szene", "kamera"}, fields
+        calls.append(fields)
+        return json.dumps(ideas.pop(0))
     text = director.write(dict({"mode": "words", "seconds": 5}, **asked), [], 0, ask)
     assert text and not LOW.search(text), text
     return text, calls
 
 
 def main():
-    idea = {"action": ACTION, "speaker": "the cat", "line": "Come on, let's go!"}
-    good = 'Die Katze springt auf. Der Schwanz des Hundes wedelt. Die Katze sagt: "Komm, wir gehen!" Geräusche: Wind.'
+    idea = {"handlung": ACTION, "sprecher": "die Katze", "satz": "Komm, wir gehen!"}
+    good = ACTION + ' Die Katze sagt: "Komm, wir gehen!" Geräusche: Wind.'
     text, calls = run([idea])
-    assert text == good and len(calls) == 2, (text, calls)
+    assert text == good and len(calls) == 1, (text, calls)
     assert h3gen.spoken_lines(text) == ["Komm, wir gehen!"]
-    # However the translation treats the marks, they are there in the end.
-    for name, whole in {"lost": marked("", ""), "low": marked("„", "“"), "high": marked("“", "”"), "mixed": marked("„", '"'),
-                        "guillemets": marked("»", "«"), "french": marked("«", "»"), "single": marked("‚", "‘"), "one missing": marked('"', ""), "indirect": lambda t: t.split("\n")[0] + " Die Katze sagt, dass sie gehen.",
-                        "gone": lambda t: t.split("\n")[0], "twice": lambda t: t + '\nDer Hund sagt: "Wuff!"',
-                        "one line": lambda t: t.replace("\n", " "), "words after": lambda t: t + " Komm schon!"}.items():
-        assert run([idea], whole)[0] == good, (name, run([idea], whole))
     # The model puts marks of its own around or into the line, or names nobody.
-    for line in ('"Come on, let\'s go!"', "'Come on, let's go!'", "„Come on, let's go!“", "Come “on”, let's go!"):
-        assert run([dict(idea, line=line)])[0] == good, line
-    for speaker in ("", "none", "nobody"):
-        assert 'Eine Stimme sagt: "Komm, wir gehen!"' in run([dict(idea, speaker=speaker)])[0]
+    for line in ('"Komm, wir gehen!"', "'Komm, wir gehen!'", "„Komm, wir gehen!“", "»Komm, wir gehen!«", "‚Komm, wir gehen!‘", "Komm, “wir” gehen!"):
+        assert run([dict(idea, satz=line)])[0] == good, line
+    for speaker in ("", "niemand", "None"):
+        assert 'Eine Stimme sagt: "Komm, wir gehen!"' in run([dict(idea, sprecher=speaker)])[0]
+    for speaker in ("Die Katze sagt:", "die Katze:", "„die Katze“"):
+        assert run([dict(idea, sprecher=speaker)])[0] == good, speaker
+    # A slip is mended; an answer that is no correction changes nothing, and marks or speech never come in by it.
+    slip = dict(idea, handlung=ACTION.replace("Der Schwanz", "Das Schwanz"))
+    assert run([slip], lambda t: t.replace("Das Schwanz", "Der Schwanz"))[0] == good
+    for name, proof in {"nothing": lambda t: "", "talk": lambda t: "Hier ist der Text:\n" + t, "one line": lambda t: t.replace("\n", " "), "longer": lambda t: t.replace("springt auf.", "springt auf. Und dann läuft sie über den Hof."),
+                        "speech": lambda t: t.replace("springt auf", "ruft: „Los!“"), "marks": lambda t: t.replace("Komm, wir gehen!", "„Komm, wir gehen!“")}.items():
+        assert run([idea], proof)[0] == good, (name, run([idea], proof))
+    assert '"Mir is kalt!"' in run([idea], lambda t: t.replace("Mir is", "Mir ist"), wish='Katze sagt: "Mir is kalt!"')[0]   # the owner's own words are his
     # Speech in the action: another idea is asked for, three times at most, then that part goes.
-    for bad in ("The cat jumps up. It says hello there.", 'The cat jumps up. It nods: "Stop! Go away."', "The cat jumps up. It mouths 'stop it' twice.",
-                "The cat jumps up. She whispers come here. Then you follow me."):
-        text, calls = run([dict(idea, action=bad), idea])
-        assert text == good and calls.count("idea") == 2, (bad, text)
-        text, calls = run([dict(idea, action=bad)] * 3, words=dict(WORDS, **{"The cat jumps up.": "Die Katze springt auf."}))
-        assert text == 'Die Katze springt auf. Die Katze sagt: "Komm, wir gehen!" Geräusche: Wind.' and calls.count("idea") == 3, (bad, text)
-    # Nobody speaks: no marks and nothing that H3 would take for speech, also when the translation adds some.
-    silent = "Die Katze springt auf. Der Schwanz des Hundes wedelt. Geräusche: Wind."
-    for line in ("", "none", "...", "Nothing."):
-        text = run([dict(idea, line=line)], words=dict(WORDS, **{ACTION: WORDS[ACTION] + " Sie ruft: „Hopp!“"}))[0]
+    for bad in ("Die Katze springt auf. Sie sagt hallo.", "Die Katze springt auf. Sie nickt: „Halt! Geh weg!“", "Die Katze springt auf. Sie formt 'Lass das' mit dem Maul.",
+                "Die Katze springt auf. Sie flüstert etwas. Dann läuft sie los."):
+        text, calls = run([dict(idea, handlung=bad), idea])
+        assert text == good and len(calls) == 2, (bad, text)
+        text, calls = run([dict(idea, handlung=bad)] * 3)
+        assert text == 'Die Katze springt auf. Die Katze sagt: "Komm, wir gehen!" Geräusche: Wind.' and len(calls) == 3, (bad, text)
+    # Nobody speaks: no marks and nothing that H3 would take for speech.
+    silent = ACTION + " Geräusche: Wind."
+    for line in ("", "niemand", "...", "Nichts."):
+        text = run([dict(idea, satz=line)])[0]
         assert text == silent and h3gen.spoken_lines(text) == [], text
     # Another version of a text: its own words stay, however they were marked, also when the model leaves the line out.
     for instead in ("Er sagt: „Ist das kalt heute!“", 'Er sagt: "Ist das kalt heute!"', "Er sagt »Ist das kalt heute!«", "Er sagt: «Ist das kalt heute!»", "Er sagt: “Ist das kalt heute!”", "Er sagt: Ist das kalt heute!",
                     "The man (S1) says: <d>[German] Ist das kalt heute!</d>"):
-        for one in (idea, dict(idea, line="", speaker="")):
+        for one in (idea, dict(idea, satz="", sprecher="")):
             text = run([one], instead=instead)[0]
             assert h3gen.spoken_lines(text) == ["Ist das kalt heute!"] and 'sagt: "Ist das kalt heute!"' in text, (instead, text)
     assert director.own_speech("Die Katze schreit laut.") == ""
-    assert run([dict(idea, line="", sounds=["a scream", "murmuring"])])[0].endswith("wedelt. Geräusche: ein Schrei, Gemurmel.")
-    # From words alone the text says who and what is there; what the owner typed is worked out, its spoken words word for word.
-    seen = dict(WORDS, **{"A black cat sits on a wall. " + ACTION: "Eine schwarze Katze sitzt auf einer Mauer. " + WORDS[ACTION]})
-    text = run([dict(idea, scene="A black cat sits on a wall")], words=seen)[0]
-    assert text == "Eine schwarze Katze sitzt auf einer Mauer. " + good, text
-    # Words shown in the scene are no scene: asked for again, and at last left out, never the whole idea.
-    sign = dict(idea, scene="A sign reads 'My place!' on a wall.")
-    text, calls = run([sign, dict(idea, scene="A black cat sits on a wall.")], words=seen)
-    assert calls.count("idea") == 2 and text.startswith("Eine schwarze Katze"), (text, calls)
+    # Sounds are the model's own words, but never speech, marks or a second list.
+    text = run([dict(idea, satz="", **{"geräusche": ["das Knarren der Dielen.", "Sie ruft: „Hopp!“", "das Knarren der Dielen"]})])[0]
+    assert text == ACTION + " Geräusche: das Knarren der Dielen.", text
+    # A field cut off at its limit loses the half sentence, never the whole ones.
+    assert run([dict(idea, handlung=ACTION + " Dann läuft sie zur")])[0] == good
+    # The scene comes first and the camera after the action; words shown or spoken there are asked for again and at last left out.
+    whole = dict(idea, szene="Eine schwarze Katze sitzt auf einer Mauer", kamera="Die Kamera gleitet näher.")
+    text = run([whole])[0]
+    assert text == "Eine schwarze Katze sitzt auf einer Mauer. " + ACTION + ' Die Kamera gleitet näher. Die Katze sagt: "Komm, wir gehen!" Geräusche: Wind.', text
+    sign = dict(idea, szene="Auf einem Schild steht 'Mein Platz!' an der Mauer.")
+    text, calls = run([sign, whole])
+    assert len(calls) == 2 and text.startswith("Eine schwarze Katze"), (text, calls)
     assert run([sign] * 3)[0] == good
+    # From words alone somebody has to say who is there; a part that goes on keeps its camera and its story.
+    fields = {mode: set(run([idea], mode=mode)[1][0]) for mode in ("words", "picture", "continue")}
+    assert "szene" in fields["words"] and "szene" not in fields["picture"] | fields["continue"], fields
+    assert "kamera" in fields["words"] & fields["picture"] and "kamera" not in fields["continue"] and "wendung" in fields["continue"], fields
+    # What the owner typed is worked out, its spoken words word for word.
     for wish in ("Katze sagt: „Mir ist kalt!“", 'Katze sagt: "Mir ist kalt!"', "Katze sagt »Mir ist kalt!«"):
         for mode in ("words", "picture", "continue"):
-            text = run([dict(idea, line="", speaker="")], wish=wish, mode=mode)[0]
+            text = run([dict(idea, satz="", sprecher="")], wish=wish, mode=mode)[0]
             assert h3gen.spoken_lines(text) == ["Mir ist kalt!"] and '"Mir ist kalt!"' in text, (wish, text)
             told = director.question({"mode": mode, "wish": wish}, 1)
             assert 'Katze sagt' in told and '"Mir ist kalt!"' in told and not LOW.search(told), told
-    assert "Invent" in director.question({"mode": "words"}, 0) and "Invent" not in director.question({"mode": "words", "wish": "Schnee"}, 0)
+    assert "Erfinde" in director.question({"mode": "words"}, 0) and "Erfinde" not in director.question({"mode": "words", "wish": "Schnee"}, 0)
     # The last gate: a text with speech outside the marks is no suggestion.
     assert director.quoted(good) and director.quoted(silent)
     for bad in ("Die Katze sagt: Hopp!", "Sie ruft hallo.", 'Sie sagt: "Hopp!" und fragt: Wer da?', 'Sie sagt: "Hopp!', "Sie sagt: „Hopp!“", "Sie sagt: “Hopp!”",
                 "Sie sagt: »Hopp!«", "Sie sagt: «Hopp!»", 'Sie sagt: „Hopp!"', 'Sie sagt: "„Hopp!“"'):
         assert not director.quoted(bad), bad
-    # A part that goes on shows something happening, not what it looks "as if": such an idea is asked for again.
-    vague = "She holds the bottle as if she could read it."
-    text, calls = run([{"action": vague, "speaker": "", "line": ""}, {"action": ACTION, "speaker": "", "line": ""}], mode="continue", earlier=["Eine Katze sitzt da. Sie sagt: „Na?“"])
-    assert calls.count("idea") == 2 and text.startswith(WORDS[ACTION]), (text, calls)
+    # Something happens, not what it looks "as if": such an idea is asked for again.
+    text, calls = run([dict(idea, handlung="Sie hält die Flasche, als ob sie lesen könnte."), idea], mode="continue", earlier=["Eine Katze sitzt da. Sie sagt: „Na?“"])
+    assert len(calls) == 2 and text == good, (text, calls)
     print("ok")
 
 

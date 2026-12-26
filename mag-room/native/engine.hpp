@@ -2607,8 +2607,9 @@ private:
         // wrote a call as text, said nothing, or only announced its next step.
         const bool silent = trim(reply::strip_speaker_tags(res.content)).empty() || reply::name_only(res.content, names());
         const std::string claim = reminded || !offered.count("web_search") ? "" : unproven(res.content, given(b.wire["messages"]), t.steps > 0);
-        const bool skipped = claim.empty() && !t.steps && !reminded && !silent && offered.count("shell") && ordered_to_look(question(b.wire["messages"]));
-        if (!claim.empty() || skipped || (!t.steps && !reminded && offered.count("shell") && denies(res.content))) {
+        const bool could = claim.empty() && !t.steps && !reminded && offered.count("shell"), denied = could && denies(res.content);
+        const bool skipped = could && !denied && !silent && ordered_to_look(question(b.wire["messages"]));
+        if (!claim.empty() || denied || skipped) {
           reminded = t.must_call = true;
           t.again = question(b.wire["messages"]);
           logf("engine: " + b.id + " showed something it had not looked up; sent to look");

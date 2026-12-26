@@ -244,8 +244,9 @@ stage ("Noch einmal").
   that runs by itself, and every H3 video is marked "KI-generiert · MiniMax H3".
 
 - "Vorschlag" at a video's text, in every sheet and in the composer (from a
-  picture, from typed words or from nothing): Qwen3-VL-4B (Apache-2.0) for some seconds on
-  CPUs 28-55 (`ops/idol/director.py`). It fills the field and orders nothing;
+  picture, from typed words or from nothing): Gemma 4 26B-A4B (Apache-2.0; since
+  2026-12-26, on Chris's order, in place of a 4B model) for about a minute on
+  CPUs 28-55 (`ops/idol/director.py`), a process of its own for that time only. It fills the field and orders nothing;
   what is spoken in a video always stands in straight marks, "…", never „…“ or
   »…« (H3 misses speech after a low mark; Chris, 2026-12-26): set and checked by
   code, and whatever is typed is made straight (`straight`);

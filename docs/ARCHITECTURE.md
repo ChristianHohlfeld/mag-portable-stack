@@ -906,22 +906,23 @@ the composer have the same "Vorschlag" (`MAG.videoIdea`,
 not sent yet), or the video and the texts of up to six parts before, and what
 is typed already, which is worked out; from words alone the text also says who
 is there and where, and with nothing typed chance names both. Then the worker (`/api/idol/suggest`)
-runs `director.py` for these seconds: Qwen3-VL-4B-Instruct (Apache-2.0,
-`ops/video/h3/fetch-director.sh`, an own copy, not the phone's service) with
+runs `director.py` for that time: Gemma 4 26B-A4B-it (Apache-2.0, Google's
+own QAT Q4_0, `ops/video/h3/fetch-director.sh`, 15.6 GB) with
 the model server's llama.cpp on CPUs 28-55, one at a time, never the graphics
 card, never the bot's server. It looks at three pictures of the last eight
 seconds and the very last frame, of a chain also at how it began, knows the
-texts of the parts before in order, and fills in fixed fields (who, now, story,
-turn, action, speaker, line, sound) in English: what happens next, not what already
-did, with the same names; and in a second call puts the text into
-German; free text and German at once were tried and lost the picture or the
-language. Sounds come from a fixed list with their German names. It takes 25-60 s and only fills the field: nothing is ordered, what
+texts of the parts before in order, and fills in fixed fields (who, scene or story
+and turn, action, camera, speaker, line, sounds) at once in German: what happens next, not what already
+did, with the same names. A second look mends slips of grammar and is dropped
+where it is more than a correction. It takes about a minute (measured on the
+reference host: 51-71 s, some 15 of them loading; 11 tokens a second). Until
+2026-12-26 a 4B model (Qwen3-VL) wrote in English and translated itself: thin
+texts in broken German. It only fills the field: nothing is ordered, what
 was typed comes back with "Mein Text", and in another version of a part its
 spoken line stays word for word. What is spoken always stands in straight marks, "…":
 the room, the page and the worker make every typed „…“, “…” or »…« straight, the code
 sets the marks, not the model; an idea with speech in its action is asked for
-again (three times, then that part goes), a translation that loses the marks is
-done part by part, and a text whose speech H3's stage would read differently is
+again (three times, then that part goes), and a text whose speech H3's stage would read differently is
 no suggestion (`test_director.py`). A clip is resumable like every job of the line: the sampler writes its state
 after every step into the job's `h3state` (`sample-state.patch`; sd-cli is
 told by `SD_STATE_DIR`, h3d by the file `jobs/.h3d-state-dir` that the stage

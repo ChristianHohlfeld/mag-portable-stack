@@ -1154,7 +1154,7 @@ def select(data, query):
 
 
 def suggest(data, asked):
-    """What could happen in a video (director.py: a small model on the CPU,
+    """What could happen in a video (director.py: a model of its own on the CPU,
     never the MI50 and never the chat's): after the video in `data`, with the
     picture in it, or from the words alone. Returns (status, answer)."""
     if not directing.acquire(timeout=60):
@@ -1262,7 +1262,7 @@ class API(BaseHTTPRequestHandler):
                     return self.reply(415, {"error": "Dieses Bild- oder Videoformat geht nicht"})
             return self.reply(*suggest(data, {
                 "mode": mode, "seconds": seconds, "use": "ref" if asked.get("use", ["first"])[0] == "ref" else "first",
-                "earlier": [t.strip()[:800] for t in asked.get("earlier", [])[-6:]], "instead": instead, "wish": wish}))
+                "earlier": [t.strip()[:1500] for t in asked.get("earlier", [])[-6:]], "instead": instead, "wish": wish}))
         if path == "/api/idol/images":
             # A picture from words: {"prompt", "width", "height", "seed"}.
             try:
@@ -1309,7 +1309,7 @@ class API(BaseHTTPRequestHandler):
                 return self.reply(400, {"error": "Was soll im Video geschehen?"})
             data = b""
             going_on = asked.get("continue", ["0"])[0] == "1"
-            earlier = [t.strip()[:800] for t in asked.get("earlier", [])[-6:]]
+            earlier = [t.strip()[:1500] for t in asked.get("earlier", [])[-6:]]
             if going_on:
                 if not 8 <= length <= MAX_VIDEO_UPLOAD:
                     return self.reply(413, {"error": "Das Video zum Fortsetzen fehlt oder ist größer als 500 MB"})

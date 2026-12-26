@@ -183,7 +183,7 @@ public:
   }
 
   // A suggestion for what happens in a video, for the owner to change before
-  // he orders it (the worker's director.py, a small model on the CPU): what
+  // he orders it (the worker's director.py, a model of its own on the CPU): what
   // comes after a video of the chat (`message_id`, `video`: which of its
   // files), another version of a part (`again`), or what a picture (`image`)
   // could do; without any of them a video from words alone. It sees the end of
@@ -452,7 +452,7 @@ private:
   static std::string earlier(const std::vector<std::string> &told) {
     std::string ask;
     for (size_t i = 0; i < told.size(); ++i)
-      if (i == 0 || i + 5 >= told.size()) ask += "&earlier=" + url_encode(clip(told[i], 800, ""));
+      if (i == 0 || i + 5 >= told.size()) ask += "&earlier=" + url_encode(clip(told[i], 1500, ""));
     return ask;
   }
   // How long a video is, in seconds: what its message says, else its file.

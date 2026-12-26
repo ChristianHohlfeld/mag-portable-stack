@@ -616,7 +616,7 @@
     + 'Gesprochenes in Anführungszeichen ("…") wird wörtlich gesprochen, nicht übersetzt. '
     + (pick.seconds > 5 ? 'Dauert etwa dreimal so lange wie 5 s.' : 'Läuft auf der Grafikkarte, wenn sie frei ist.');
   // "Vorschlag", the same wherever a video's words are written (the sheets
-  // below and the composer). It comes from a small model on the server that has
+  // below and the composer). It comes from a model on the server that has
   // seen the picture or the video's end and read the texts so far, and that
   // works out what is already in the field; it only fills the field, and what
   // was written there before comes back with a tap. `ask(words)` orders it,
@@ -629,7 +629,7 @@
     const idea = el('button', { class: 'pill', type: 'button', title: 'Die KI schlägt vor, was geschieht', onclick: () => {
       idea.disabled = true;
       const began = Date.now();
-      const tick = () => { wait.textContent = 'Schreibt … ' + Math.round((Date.now() - began) / 1000) + ' s (meist unter einer Minute)'; };
+      const tick = () => { wait.textContent = 'Schreibt … ' + Math.round((Date.now() - began) / 1000) + ' s (etwa eine Minute)'; };
       const timer = setInterval(() => (wait.isConnected ? tick() : clearInterval(timer)), 1000);
       tick();
       ask(MAG.straight(get() === given ? mine : get()).trim()).then((out) => {

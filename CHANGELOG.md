@@ -8,6 +8,19 @@ hand, a minor version for new features, a patch for fixes.
 
 ## Unreleased
 
+- Several bots on the one model: "Bot hinzufügen" and "Bot entfernen" on the
+  page. Each bot has its own chat, prompt log, memories, jobs, slot of the model
+  server and VM (disk, browser, terminal, live key, site, Git account). A
+  removal deletes all of it without an archive, goes on after a restart and
+  shows what failed. VMs cannot reach each other (isolated bridge ports). The
+  timer that removed unreferenced VMs is gone: only a removal deletes.
+- Every video can be continued, also an uploaded one and one that was continued
+  before, from the chat and from the files. The suggestion and the prompt know
+  the story so far.
+- Robustness: a registry or message file that cannot be read stops the start
+  instead of counting as empty; save and restore of a VM never delete the last
+  good disk; rollback restores the same list of files a deploy installs; owner
+  changes in `access.json` count at once; the relay forgets a removed VM's key.
 - The page is a workspace: the bot on the left, the chat in the middle, the
   bot's computer (live browser, terminal, files, steps, "Verwalten") on the
   right from 900 px on, all as sheets on the phone. The steps of a task show

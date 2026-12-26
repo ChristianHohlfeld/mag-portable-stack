@@ -90,8 +90,10 @@ sudo /usr/local/lib/mag-models/mag-modeld ctl lena restart  # start | stop | res
 ### One model
 
 `ops/models/models.json` declares the one model (Nemotron 3.5 Lightning, internal ID `lena`,
-:8191), and a deploy keeps its installed spec. The room has one bot and no
-addressing; the supervisor knows one kind of server, llama.cpp on the CPU.
+:8191), and a deploy keeps its installed spec. All bots share this server, each
+in its own slot (`slots`, the same number as `MAG_ROOM_MODEL_SLOTS` of the audit
+gateway; `ops/ci/check.sh` compares them); the supervisor knows one kind of
+server, llama.cpp on the CPU.
 
 What was there before (2026-12-23: Noah/DaisyRose, Ultron/Qwen, the Qwen4
 catalog, the GLM/Maya switch, the room's talk between bots) is gone from the
@@ -101,7 +103,7 @@ layers, and the VMs of the retired bots with their saves are deleted.
 
 To run a different model, replace the spec of `lena` in the repository and
 install it with `MAG_REPLACE_MODEL_CONFIG=lena` (stop the model first with
-`mag-modeld ctl lena stop`, start it after). Do not add a second bot.
+`mag-modeld ctl lena stop`, start it after). Do not add a second model.
 
 ## Bot VMs
 
@@ -116,7 +118,19 @@ sudo magbot save agent1                     # a save now (kind manual); the VM k
 sudo magbot save-all manual                 # a save of every VM
 sudo magbot restore agent1 <SAVE_ID> <TOKEN>
 sudo magbot doctor                          # KVM present, number of bots
+sudo magbot-agent-ctl purge agent4          # everything of a VM no bot has any more
 ```
+
+- **Adding and removing a bot** is done on the page ("Bot hinzufügen" below the
+  bots; "Bot entfernen" in "Verwalten"). A removal deletes the chat with its
+  files and jobs, memories, the VM with its disk and saves, live key, site and
+  Gitea account; nothing is archived. It goes on after a restart, and one that
+  failed says why and offers "Noch einmal". `magbot-agent-ctl purge` is the same
+  for a VM name that is left over from before; it refuses one that belongs to a
+  bot. The limits are `slots` (models.json) and `/etc/magbot/config.json`
+  (`max_bots`, `max_total_vcpus`, `max_total_ram_gib`).
+- A new golden image (`ops/vm/build-golden.sh`) is refused while any VM disk or
+  save stands on the present one.
 
 - **Saves** are written to
   `/var/lib/libvirt/images/magbot/saves/<vm>/<stamp>-<kind>/` (compressed

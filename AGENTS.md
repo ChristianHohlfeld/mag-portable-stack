@@ -1,8 +1,10 @@
 # MAG stack
 
 One home server, one user (Chris, phone and desktop), one room, one model
-(since 2026-12-24: Nemotron 3.5 Lightning, one bot; no second bot and no second model).
-It is a chat with one capable assistant, and nothing else: since 2026-12-25, on
+(since 2026-12-24: Nemotron 3.5 Lightning) and one or more bots on it: since
+2026-12-26, on Chris's order, bots are added and removed on the page, each with
+its own chat and its own VM. No second model.
+It is a chat with capable assistants, and nothing else: since 2026-12-25, on
 Chris's order ("Stack State of the Art, Spielereien raus, Settings einfach"),
 what does not serve that is gone. See "Kept small" before adding anything.
 This repository is the only source of the room, the model layer, the VM
@@ -49,7 +51,7 @@ output; read only the configuration needed for a specific operation.
 
 ## Models
 
-One model, one bot (Chris, 2026-12-23): `ops/models/models.json` declares
+One model for all bots: `ops/models/models.json` declares
 exactly one CPU-only llama.cpp server, NVIDIA Nemotron 3.5 Lightning 30B-A3B
 Q4_K_M with its MTP drafter on NUMA1 (cores 14-27, :8191; since 2026-12-24, on
 Chris's order, in place of Gemma 4). It runs on the second socket because all
@@ -60,8 +62,8 @@ launcher keeps the server's context checkpoints and never `--cache-reuse`
 (`ops/models/run.sh` says why). The room shows it as "Nemotron"; its internal
 ID stays `lena` (unit `mag-model@lena.service`, slot, gateway model ID). Keep that ID: the root-owned hook of the Kern training
 (`/usr/local/lib/kern-lehrer/mag-exclusive.py`, not ours) freezes exactly
-`mag-model@lena.service` while a training holds the host. Do not add a second
-bot, a second model server, a catalog of alternatives or a model switch
+`mag-model@lena.service` while a training holds the host. Do not add
+a second model server, a catalog of alternatives or a model switch
 (`ops/ci/check.sh` refuses them): a different model replaces this one.
 Cores 0-13 stay free for it; nothing else moves onto the physical cores 0-27.
 
@@ -74,7 +76,7 @@ server, llama.cpp on the CPU. Their weights, state and VMs were deleted on
 what is retired goes, without an archive. Do not bring any of it back.
 
 The model layer makes no automatic replacements or downloads. Normal deploys
-preserve the installed spec of the declared bot. An explicit model change uses
+preserve the installed spec of the model. An explicit model change uses
 `MAG_REPLACE_MODEL_CONFIG=lena` with ops/models/install.sh. A drafter only
 guesses ahead, the bot's model checks every token, so it changes speed, never
 words. The MI50s belong to the Kern training and to Idol (3D, pictures,
@@ -88,11 +90,12 @@ A model file has exactly one writer: never start a second download on a file
 another process has open. Never delete a model file of the running system
 without Chris's order.
 
-Each server has one slot, no host prompt cache and no context checkpoints.
-The room keeps an append-only prompt log for the bot so the server only
-evaluates new tokens; never rewrite what was already sent. The trash button
-erases the server's slot (`/slots/0?action=erase`) and restores only the saved
-system-prefix state; no conversation is ever saved to or restored from disk.
+The server has one slot per bot (`slots`, 4; the same number stands in the audit
+gateway's unit, `ops/ci/check.sh` compares them) in one shared context and no
+host prompt cache. The room keeps an append-only prompt log per bot so the
+server only evaluates new tokens; never rewrite what was already sent, and
+never send one bot's request to another's slot. The trash button erases the
+open bot's slot and restores only the saved system-prefix state; no conversation is ever saved to or restored from disk.
 
 ## Kept small
 
@@ -112,8 +115,13 @@ of the system prompt; the prompt and all tool schemas together stay under
 
 ## Room
 
-Every message of Chris is for the bot: no addressing, no mentions. The bot's
-record is one entry of a list (`bots.json`, id `lena`). Everything in the
+Every message of Chris is for the bot whose chat is open: no addressing, no
+mentions, and no bot sees another's chat. A bot is one entry of `bots.json`
+(Chris's first one has the id `lena`) with its slot and its VM.
+"Bot hinzufügen" and "Bot entfernen" are steps kept in that record, so both go
+on after a restart; a removal deletes chat, files, jobs, memories, VM with
+saves, keys, site and Git account, keeps no archive, and never touches another
+bot. A registry that cannot be read stops the start; it never counts as empty. Everything in the
 timeline is one message type (text, the bot's work with its steps, files, 3D
 results), stored one JSON file per message. Deleting a message deletes its
 files and its Idol job.
@@ -151,9 +159,7 @@ work without asking, plugins), this device, system. On the server they are
 The bot's computer (browser, terminal, files, its steps, and "Verwalten": its
 saves, a fresh start) is one view and nowhere else: from 900 px on it stands
 beside the chat (open or closed is remembered on the device), on the phone it
-is a sheet. The bots stand on the left (a drawer on the phone). The page can
-show more than one record of `bots.json`; that is layout only, there is one
-bot and one model.
+is a sheet. The bots stand on the left (a drawer on the phone).
 
 Before sending, buying, deleting for good or publishing the bot calls
 `consent`. "Ohne Rückfrage arbeiten" allows everything but buying, which always
@@ -178,8 +184,9 @@ control daemon (`devices/s23`); nothing here starts it.
 
 ## The bot's computer
 
-One closed VM (browser, shell, files), bound to the bot's id; nothing there
-reaches outside it. Browser and terminal run over the realtime link:
+One closed VM per bot (browser, shell, files, own live key), bound to the bot's
+id; nothing there reaches outside it, and no VM reaches another (isolated
+bridge ports). Only a removal deletes a VM; no timer and no deploy does. Browser and terminal run over the realtime link:
 `mag-browser` in the VM, authenticated UDP to `mag-browser-webrtc` on the host,
 WebRTC data channels to the page. Pictures over HTTPS are only the fallback;
 never let them replace the link. The bot works its browser by numbered
@@ -214,6 +221,9 @@ stage ("Noch einmal").
 - Photo to 3D: TripoSG (MIT) for the shape, MV-Adapter (Apache-2.0, on SDXL)
   for the colours; a photo is ordered as it is, one job. In a photo with
   several things Chris can pick one (SAM 2, CPU).
+- Every video can be continued, in the chat and in the folder of files, also one
+  that was continued before or uploaded; the parts' texts go along, so a long
+  chain stays one story with the same people, place and look.
 - Videos with sound: HyperFlow H3 Flash, GGUF in stable-diffusion.cpp on HIP
   (ROCm 6.3.4, `ops/video/h3`), all three MI50 at once; from words, from a
   picture, or going on from its last frame. No Vulkan, no ComfyUI. MiniMax

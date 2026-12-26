@@ -1,8 +1,9 @@
 # MAG architecture
 
 One home server, one user (Chris, phone and desktop), one room, one model
-(Nemotron 3.5 Lightning, one bot, internal ID `lena`; since 2026-12-23 there
-is no second bot and no second model server).
+(Nemotron 3.5 Lightning, model ID `lena`) and one or more bots on it. Every bot
+has its own chat, prompt log, slot of the one model server and VM; Chris adds
+and removes them on the page.
 This document describes the processes, how a request travels, where state
 lives and what happens on a restart. Installation is in
 [INSTALL.md](INSTALL.md), day-to-day operation in
@@ -83,9 +84,9 @@ Timers: `mag-stack-check.timer` (health, every minute),
 `mag-bot-saves.timer` (VM saves, 04:15), the backup timers (see
 [Backups](#backups-opsbackup)), `mag-acme-renew.timer` (room certificate,
 twice a day), `mag-tailscale-cert.timer` (the `ts.net` certificate),
-`mag-gitea-funnel.timer` (re-asserts the Tailscale serve config),
-`mag-tailscale-egress.timer` (the nft set for `api.tailscale.com`) and
-`mag-agent-drift.timer` (removes half-created bot VMs every 15 minutes).
+`mag-gitea-funnel.timer` (re-asserts the Tailscale serve config) and
+`mag-tailscale-egress.timer` (the nft set for `api.tailscale.com`). Nothing
+removes a VM by a timer.
 
 The phone control daemon `s23ctl` (`devices/s23`, 127.0.0.1:18721) is
 Chris's own service. Nothing here installs or starts it; the room offers the
@@ -112,8 +113,9 @@ phone tools only while its token file exists.
    There are no guests. A loopback request without identity is "local": it
    may read and chat, nothing destructive.
 4. The room calls the model only through `mag-audit-gateway`
-   (127.0.0.1:8080). The gateway picks the server by the bot's slot
-   header and writes every request and answer to the audit log. The nft
+   (127.0.0.1:8080). The gateway knows one model server and its slots
+   (`MAG_ROOM_MODEL_SLOTS`); it takes the bot's slot from the request, lets one
+   request at a time into each slot, and writes every request and answer to the audit log. The nft
    table `mag_audit` rejects any other local user that tries to reach
    port 8191 directly (8192 and 8193, the retired servers' ports, stay
    closed).
@@ -134,8 +136,8 @@ answers the CORS preflight for the allowed origins, admits only the owner
 logins of `access.json` (the `Tailscale-User-Login` that tailscaled sets) and
 passes `/v1/models` and `/v1/chat/completions` to `mag-audit-gateway`, so
 they are audited like the room's. The model is named in the body (`lena`,
-the one there is). Such a request uses that model's only slot: the bot's next
-turn reads its prompt again from the start. `apply-gitea-funnel.sh` installs
+the one there is). Such a request names no slot, so the server gives it a free
+one; if that was a bot's, that bot's next turn reads its prompt again. `apply-gitea-funnel.sh` installs
 it with the Gitea Funnel.
 
 Grok (Grokbot, grok.com Connectors) only reaches public HTTPS, so
@@ -164,8 +166,8 @@ everything else runs on CPUs 28-55.
 uncore frequency fixed at its maximum, energy bias 0, C1E disabled.
 
 The model uses the CPU-only llama.cpp runtime; no bot model runs on the
-MI50. The gateway routes by the stable bot ID, and the model server exposes
-its one slot 0.
+MI50. The one model server has as many slots as there can be bots
+(`slots` in `models.json`), one per bot.
 
 The MI50 is Idol's: each GPU stage holds `/var/lib/mag-idol/gpu.lock`
 exclusively, also across worker restarts, and a stage that cannot take the
@@ -239,7 +241,7 @@ Everything the room keeps is below `/var/lib/magbot/room` (`STATE`):
 | `files/` | attachments; each belongs to exactly one message |
 | `text/<file>.txt` | text read from a document |
 | `wire/<bot>.json` | the bot's append-only prompt log |
-| `agents.json`, `bots.json` | the bots: name, VM, model, pause, plugins, reset or restore in progress |
+| `agents.json`, `bots.json` | the bots: name, VM, slot, pause, plugins, and a creation, reset, restore or removal in progress |
 | `settings.json` | the two room settings, `web` and `assist.auto`; what else an earlier version left there goes at the start |
 | `routines.json` | jobs |
 | `mcp/servers.json`, `mcp/<id>.secret` | plugins and their tokens (0600) |
@@ -289,7 +291,8 @@ answer could be seen yet, the turn runs again once the model is ready (at
 most three times for one turn). An
 answer that was cut off in view stays as it is ("Gestoppt").
 
-Each llama-server has one slot (`--parallel 1`), no host prompt cache
+The llama-server has one slot per bot (`--parallel` = `slots`, one shared pool
+of context with `--kv-unified`; a bot plans with its share), no host prompt cache
 (`--cache-ram 0`), the server's context checkpoints and no `--cache-reuse`
 (with this model's state the server then went on from a checkpoint of the
 old log). The only slot state ever written to disk is the evaluated system
@@ -509,10 +512,35 @@ projector on the CPU (`--no-mmproj-offload`).
 
 Each bot has its own KVM guest, bound to the bot's id. The VM name is
 `agentN`, the libvirt domain `magbot-agentN`; the binding never changes with
-a rename. On startup the room provisions a dedicated VM in the background
-for each roster entry with no assigned VM, including bots added from
-`models.json`. The existing guest lifecycle reserves a free name and records
-the assignment once the golden-image spawn succeeds.
+a rename. For a bot without a VM (a new one, or one whose creation a restart
+cut off) the room makes one in the background: it reserves a free name in the
+bot's record first, clears what may lie under that name, spawns from the
+golden image and records the assignment once that succeeded.
+
+### A bot is added and removed
+
+"Bot hinzufügen" (`POST /api/bots` with a name, `Engine::add_bot`) gives a new
+record in `bots.json` a free slot, its own conversation, prompt log and
+worker, and then its VM: own disk, own domain, own live key, browser,
+terminal, UDP link, site and Gitea account. The most there can be is the
+smaller of the model's slots and the host's `max_bots`; the VM is admitted by
+CPU and RAM as well, and the page says why when it is not.
+
+"Bot entfernen" (`DELETE /api/bot/<id>`, `Engine::remove_bot`) goes through
+steps that can each be done again: `stop` (the turn ends), `chat` (its
+messages, files and Idol jobs), `vm` (`magbot-agent-ctl purge agentN`), `memory`
+(prompt log, memories, jobs, its slot), `name` (the record goes last). The
+`removing` object of the record holds the step: a restart goes on, a failure
+stays visible with "Noch einmal", and the bot's name and slot are free only
+when everything is gone. The last bot cannot be removed.
+
+`magbot purge` holds the lifecycle lock and refuses a VM that `bots.json` or
+`agents.json` still gives to a bot that is not being removed; a file it cannot
+read is a refusal, never an empty list. It deletes domain, overlay, seed,
+saves, live key and keys; the wrapper then deletes site, publisher token
+and, through Gitea's own API with a proven admin session, the bot's
+repositories, organisation and user. There is no archive. The relay
+(`mag-browser-webrtc`) drops a VM whose key is gone and ends its viewers.
 
 ### Image and disks
 
@@ -531,7 +559,7 @@ updates are not pinnable; their versions are in the manifest.
 the domain with `virt-install`, pins its vCPUs and emulator thread to
 CPUs 28-55, throttles its disk I/O, sets it to autostart, gives it a Gitea
 account, prepares its browser sandbox and points it at the audit proxy.
-`mag-agent-drift.timer` removes half-created VMs that no bot refers to.
+A spawn that fails takes back what it had made.
 
 ### Isolation
 
@@ -547,6 +575,10 @@ account, prepares its browser sandbox and points it at the audit proxy.
   tailnet and link-local ranges is rejected. These rules are the table
   `inet mag_agents` in `ops/mag-agents.nft`, loaded by `ops/firewall.sh`
   from `mag-agents-network.service` on every deploy and boot.
+- A VM cannot reach another VM: every guest's bridge port is `isolated`
+  (`magbot isolate`, set at spawn, restore and by each deploy), so frames pass
+  only between a guest and the bridge itself, and the forward rules reject the
+  rest.
 - "Internet" off is `magbot-netmode offline`: a host nft table that
   leaves a VM only DHCP, the room bridge, the publisher and the live link.
 
@@ -821,12 +853,16 @@ lines, German unless plainly English; a prompt in the form already keeps its
 words, only a missing first-frame line is added). Prompts may be 6000
 characters long. A continued video gets the last
 frame and the words only, no voice of the part before: the voice can change.
-A finished H3 video goes on ("Fortsetzen" at its card, `POST
-/api/video/continue`, a bot's `video_generate` with `continue`): the room
-sends its mp4 to the worker (`?continue=1`), the stage takes its very last
+Every video goes on ("Fortsetzen" at the video in the chat and in the folder of
+files, `POST /api/video/continue` with message and file, a bot's
+`video_generate` with `continue`): one made here, one already continued, one
+Chris uploaded (MP4, MOV, WebM, MKV, AVI and the like; it is first brought to
+one size, frame rate and sound). The room
+sends it to the worker (`?continue=1`), the stage takes its very last
 frame as the first frame of a new fl2va part (the model knows keyframes only
 at the start and the end, so there is no latent context to carry over), tells
-the model that the same shot goes on, and joins: the video so far, then the
+the model that the same shot goes on (same people, clothes, place, light,
+camera and mood) with the story of the parts before, and joins: the video so far, then the
 new part without its first frame (the same as the last one), its sound
 shifted by that frame and welded on with 40 ms of crossfade. The new message
 (`continues`, `total_seconds`) holds the whole video; every part is a job of
@@ -842,8 +878,10 @@ runs `director.py` for these seconds: Qwen3-VL-4B-Instruct (Apache-2.0,
 `ops/video/h3/fetch-director.sh`, an own copy, not the phone's service) with
 the model server's llama.cpp on CPUs 28-55, one at a time, never the graphics
 card, never the bot's server. It looks at three pictures of the last eight
-seconds and the very last frame and fills in fixed fields (who, now, action,
-speaker, line, sound) in English, and in a second call puts the text into
+seconds and the very last frame, of a chain also at how it began, knows the
+texts of the parts before in order, and fills in fixed fields (who, now, story,
+action, speaker, line, sound) in English: what happens next, not what already
+did, with the same names; and in a second call puts the text into
 German; free text and German at once were tried and lost the picture or the
 language. Sounds come from a fixed list with their German names. It takes 25-60 s and only fills the field: nothing is ordered, what
 was typed comes back with "Mein Text", and in another version of a part its

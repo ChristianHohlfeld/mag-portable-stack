@@ -1,14 +1,15 @@
 # MAG stack
 
 MAG is a private chat room on one home server. One owner (Chris, on phone
-and desktop) talks with one local language model, Nemotron 3.5 Lightning, shown in the room as one bot.
-It runs on the CPU with llama.cpp. The bot has its own KVM virtual machine with
-a shell, a real Chrome and a small web site. An AMD MI50 turns photos into
+and desktop) talks with bots on one local language model, Nemotron 3.5 Lightning.
+It runs on the CPU with llama.cpp. Every bot has its own chat and its own KVM
+virtual machine with a shell, a real Chrome and a small web site; bots are added
+and removed on the page. An AMD MI50 turns photos into
 3D models, words into pictures and pictures (or words) into videos. Dictation runs on the server,
 reading aloud runs on the device. Models, speech and media generation run
 on this host; only web search and plugins Chris connects reach outside.
 The bots ask before they send, buy, delete or publish (or work on their own
-within Chris's rules in auto mode) and run routines at times or on events.
+if Chris allows it; buying always asks) and run jobs at set times.
 Every part is in this repository.
 
 Install on a fresh Ubuntu 24.04 server (who and where the host is goes into
@@ -40,7 +41,7 @@ Read next:
 | Nemotron (the one model; internal ID `lena`) | NVIDIA Nemotron 3.5 Lightning 30B-A3B Q4_K_M with its drafter (MTP), text only, llama.cpp, CPU only, NUMA1, cores 14-27, port 8191 | `ops/models` |
 | Model supervisor | `mag-modeld`: download, size and SHA256 check, start of `mag-model@<bot>.service`, `/run/mag-models/status.json` | `mag-room/native/mag_modeld.cpp`, `ops/models` |
 | Audit layer | `mag-audit-gateway` (only path to the models, full log), `mag-audit-webproxy` (mitmproxy, every web access), nft rules | `mag-room/native/mag_audit_gateway.cpp`, `ops/audit` |
-| Bot VMs | `magbot`: spawn, reset, save, restore of one KVM guest per bot from a golden image | `mag-room/native/vm.cpp`, `ops/vm`, `ops/mag-agents.nft` |
+| Bot VMs | `magbot`: spawn, reset, save, restore, purge of one KVM guest per bot from a golden image | `mag-room/native/vm.cpp`, `ops/vm`, `ops/mag-agents.nft` |
 | VM live link | `mag-browser` in each VM, `mag-browser-webrtc` on the host: browser picture and terminal over UDP/WebRTC | `mag-room/native/browser.cpp`, `mag-room/webrtc` |
 | Bot sites | `<name>.bot.stardenburg.de` (tailnet only), uploaded through `mag-bots-publish` | `ops/bots` |
 | MI50 queue | `mag-idol`: photo to 3D (TripoSG, Idol), pictures (FLUX.2 klein 4B), videos with sound (HyperFlow H3 Flash, on all three MI50); one job at a time, 72 W a card | `ops/idol`, `ops/imagegen`, `ops/video/h3` |
@@ -62,12 +63,12 @@ Read next:
 | `mag-room/web` | the page: plain JavaScript, vendored libraries, no build step |
 | `mag-room/webrtc` | `mag-browser-webrtc` (Go) |
 | `mag-room/tests` | room tests with a fake model, fake guest, fake Idol and fake MCP server |
-| `ops/deploy.sh`, `ops/rollback.sh`, `ops/build-targets.sh`, `ops/prune-releases.sh` | releases |
-| `ops/mag-120.service`, `ops/mag-browser-webrtc.service`, `ops/mag-stack-check.*`, `ops/mag-agents-network.service`, `ops/mag-git-gateway.*`, `ops/mag-agent-drift.*` | units of the release |
+| `ops/deploy.sh`, `ops/rollback.sh`, `ops/release-files.sh`, `ops/build-targets.sh`, `ops/prune-releases.sh` | releases |
+| `ops/mag-120.service`, `ops/mag-browser-webrtc.service`, `ops/mag-stack-check.*`, `ops/mag-agents-network.service`, `ops/mag-git-gateway.*` | units of the release |
 | `ops/models` | `models.json`, model units, launcher, downloader, runtime build |
 | `ops/audit` | audit gateway unit, web proxy, nft rules, VM proxy setup |
 | `ops/vm` | golden image build, VM save units |
-| `ops/magbot-*`, `ops/firewall.sh`, `ops/mag-agents.nft`, `ops/agent-drift.sh` | VM wrappers and isolation |
+| `ops/magbot-*`, `ops/firewall.sh`, `ops/mag-agents.nft` | VM wrappers and isolation |
 | `ops/bots` | bot sites: publisher, nginx vhost, wildcard certificate |
 | `ops/idol`, `ops/imagegen`, `ops/video` | MI50 worker and weight fetchers |
 | `ops/forma` | forma: pinned source build, MCP bridge for the room's plugins |

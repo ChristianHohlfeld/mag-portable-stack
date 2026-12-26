@@ -3,6 +3,7 @@
 ffmpeg and made-up clips: every part flashes and beeps once at the same moment.
 In a chain of many parts each flash and its beep still come together, no frame
 is lost, and what a phone or a browser records is taken as well."""
+import json
 import array
 import pathlib
 import shutil
@@ -104,6 +105,21 @@ def main():
         text = h3gen.context(words, True, True)
         assert text.count(h3gen.GOES_ON) == 1 and "[Shot 1] " + h3gen.GOES_ON in text and text.startswith(h3gen.FIRST_FRAME), text
         assert h3gen.GOES_ON not in h3gen.context(words, True, False)
+    # Who is out of the last frame looks as told when they come back; the small model only finds the
+    # phrases, and what is not told (or is a whole sentence, a name, or spoken) is not taken.
+    story = ["Eine Frau mit roten Locken geht mit ihrem kleinen weißen Hund Bruno zum Meer. Ein Schiff fährt vorbei.", "Sie ruft: „Mein blauer Hut!“"]
+    english = {"eine Frau mit roten Locken": "a woman with red curls", "ihr kleiner weißer Hund Bruno": "her small white dog Bruno"}
+
+    def small(found, translated=None):
+        def ask(rules, words, **more):
+            return json.dumps({"phrases": found}) if more else translated or "\n".join(english[one] for one in words[-1].splitlines())
+        return ask
+    seen = h3gen.looks(story, "Bruno bellt.", small([*english, "eine große Frau mit Schürze", "Ein Schiff fährt vorbei", "Bruno", "„Mein blauer Hut!“"]))
+    assert seen.endswith("before: a woman with red curls; her small white dog Bruno."), seen
+    text = h3gen.context("Bruno bellt.", True, True, seen)
+    assert h3gen.GOES_ON + " " + seen in text, text
+    assert h3gen.looks(story, "Bruno bellt.", small([])) == "" == h3gen.looks(story, "Bruno bellt.", lambda *_, **__: "kein JSON")
+    assert h3gen.looks(story, "Bruno bellt.", small([*english], "a woman\nand much\nmore")) == ""
     # What was said in an earlier part is no line of the new one.
     assert not h3gen.holds("Er sagt: „Jetzt!“", "integrated_multimodal_description: [Shot 1] He says <d>[German] Damals!</d> <d>[German] Jetzt!</d>\n"
                            "overall_soundscape: x\nnon_diegetic_music: N/A")

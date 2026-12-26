@@ -867,7 +867,9 @@ sends it to the worker (`?continue=1`), the stage takes its very last
 frame as the first frame of a new fl2va part (the model knows keyframes only
 at the start and the end, so there is no latent context to carry over), tells
 the model that the same shot goes on (same people, clothes, place, light,
-camera and mood) with the story of the parts before, and joins: the video so far, then the
+camera and mood) and how those it is about look (`looks` in h3gen.py: phrases
+found in the texts of the parts before, checked word by word and translated;
+who was out of the last frame came back as somebody else without it), and joins: the video so far, then the
 new part without its first frame (the same as the last one), its sound
 shifted by that frame and welded on with 40 ms of crossfade. The new message
 (`continues`, `total_seconds`) holds the whole video; every part is a job of
@@ -885,7 +887,7 @@ the model server's llama.cpp on CPUs 28-55, one at a time, never the graphics
 card, never the bot's server. It looks at three pictures of the last eight
 seconds and the very last frame, of a chain also at how it began, knows the
 texts of the parts before in order, and fills in fixed fields (who, now, story,
-action, speaker, line, sound) in English: what happens next, not what already
+turn, action, speaker, line, sound) in English: what happens next, not what already
 did, with the same names; and in a second call puts the text into
 German; free text and German at once were tried and lost the picture or the
 language. Sounds come from a fixed list with their German names. It takes 25-60 s and only fills the field: nothing is ordered, what

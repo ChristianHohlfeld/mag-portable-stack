@@ -34,18 +34,19 @@ WEIGHTS = Path(os.environ.get("MAG_IDOL_BASE", os.path.expanduser("~/idol-mi50")
 RUNTIME = Path("/usr/local/lib/mag-models/models.json")
 
 RULES = """You direct short AI videos and decide what happens next: concrete, visible, lively, plain words.
-Fill in the fields in order:
+Fill in the fields in order, all in English, proper names unchanged:
 - characters: who is there, each with ONE visible difference that tells them apart, such as size, colour or clothes.
 %s- now: what is happening at the start.
 - action: what happens in the next %d seconds, %s, present tense. Only what can be seen: movements and expressions of the characters above, in the same place, one after the other, with a clear new turn. Nobody speaks here and no words are quoted: speech belongs in line alone. Never mention picture, video, camera, screen, scene or cut.
 - speaker: which character speaks, named as above. Empty if nobody does.
 - line: the words spoken, at most ten, fitting the mood. Empty if nobody speaks.
-- sounds: the one to three sounds that these very movements make, from this list: %s."""
+- sounds: the one or two sounds that would really be heard with these very movements in this place, from this list: %s."""
 # A video that goes on is one story, however many parts it has.
 STORY = """- story: what the story is about so far and what is still open in it, in one sentence.
+- turn: the one new thing that happens now because of that and changes the story: a discovery, a decision, an arrival, a mishap, an answer to what is open. It can be seen and it has a result. Never just another look or gesture.
 """
 ONWARD = """
-The video goes on with the same story: the same characters under the very same names, the same place, look and mood. The action follows from what happened last and takes the story one step further; nothing that already happened happens again, and nothing in it contradicts what was told or shown before."""
+The video goes on with the same story: the same characters, called just as in the directions (a woman stays a woman, a dog with a name keeps it), the same place, look and mood. The first sentence of the action names who acts and does the whole turn, starting from the last frame; the next one shows what comes of it. Hands, bodies and things really move, never "as if" and never "seems"; nothing that already happened happens again, and nothing in it contradicts what was told or shown before."""
 FIELDS = {"characters": 200, "now": 200, "action": 380, "speaker": 50, "line": 90}
 # A small model writes comic-book noises ("Thwack") and leaves them in English; from a list they are right.
 SOUNDS = {"footsteps": "Schritte", "running steps": "schnelle Schritte", "a dull thud": "ein dumpfer Schlag", "a crash": "ein Krachen",
@@ -132,6 +133,10 @@ TALK = re.compile(r"\b(say|speak|talk|tell|shout|yell|scream|whisper|ask|repl(?:
 SAGT = re.compile(r"\b(sag|ruf|flüster|schrei|frag|antworte|sprich|sprech|red|murmel|erwider|sing)(t|et|en)\b|[:„“”\"»«‚‘‹›]", re.I)
 
 
+# Nothing happens in it: a small model likes to write what something looks "as if".
+VAGUE = re.compile(r"\b(as (if|though)|seem(s|ing)?|appears? to|als ob|als würde|scheint)\b", re.I)
+
+
 def sentences(text):
     return [one for one in re.split(r"(?<=[.!?…])\s+", text.strip()) if one]
 
@@ -208,7 +213,7 @@ def write(asked, content, count, ask):
     """The suggestion, or "". `ask` is the model: (messages, limit, **options) -> text."""
     seconds = 10 if int(asked.get("seconds", 5)) >= 10 else 5
     going_on = asked["mode"] == "continue"
-    texts = {**({"story": 260} if going_on else {}), **FIELDS}
+    texts = {**({"story": 260, "turn": 200} if going_on else {}), **FIELDS}
     schema = {"type": "object", "properties": {k: {"type": "string", "maxLength": n} for k, n in texts.items()},
               "required": [*texts, "sounds"], "additionalProperties": False}
     schema["properties"]["sounds"] = {"type": "array", "minItems": 1, "maxItems": 3, "items": {"type": "string", "enum": list(SOUNDS)}}
@@ -218,13 +223,14 @@ def write(asked, content, count, ask):
         return ask([{"role": "system", "content": TRANSLATE}, {"role": "user", "content": EXAMPLE[0]},
                     {"role": "assistant", "content": EXAMPLE[1]}, {"role": "user", "content": text}], 400, temperature=0)
     own = own_speech(asked.get("instead", ""))
-    for _ in range(3):   # speech outside its field: another idea; the last one loses that part instead
+    for _ in range(3):   # speech outside its field, or nothing that happens: another idea; the last one stays, without such speech
         idea = json.loads(ask(
             [{"role": "system", "content": rules},
              {"role": "user", "content": content + [{"type": "text", "text": question(asked, count)}]}],
             500, temperature=0.8, top_p=0.9, seed=int.from_bytes(os.urandom(3), "big"),
             response_format={"type": "json_schema", "json_schema": {"name": "direction", "strict": True, "schema": schema}}))
-        if not TALK.search(str(idea.get("action", ""))):
+        action = str(idea.get("action", ""))
+        if not TALK.search(action) and not (going_on and VAGUE.search(action)):
             break
     action, speaker, line = fields(idea, own)
     text = in_german(action, speaker, line, own, translate) if action else ""

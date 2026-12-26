@@ -243,7 +243,7 @@ GOES_ON = ("The shot shown in <Picture 1> continues seamlessly with no cut: the 
            "colours, style, camera and voices.")
 
 
-def context(prompt, first_frame, continuing):
+def context(prompt, first_frame, continuing, seen=""):
     """The prompt as H3 was trained to read it (MiniMax's guide, the "H3
     Context IR"): with a first frame the alignment line and a blank line, then
     integrated_multimodal_description: [Shot 1] ..., overall_soundscape: ...,
@@ -259,7 +259,7 @@ def context(prompt, first_frame, continuing):
                   "in sync with what is seen.\n\n"
                   "non_diegetic_music: N/A")
     if continuing and GOES_ON not in prompt:
-        prompt = re.sub(r"(integrated_multimodal_description:\s*(?:\[Shot 1\])?)\s*", lambda m: m.group(1) + " " + GOES_ON + " ", prompt, count=1)
+        prompt = re.sub(r"(integrated_multimodal_description:\s*(?:\[Shot 1\])?)\s*", lambda m: m.group(1) + " " + GOES_ON + " " + (seen + " " if seen else ""), prompt, count=1)
     # the fields stand on their own lines, one blank line apart, as in the guide
     prompt = re.sub(r"[ \t]*\n*[ \t]*(overall_soundscape:|non_diegetic_music:)", r"\n\n\1", prompt).strip()
     if first_frame and "is fully referenced" not in prompt and "aligns with the" not in prompt:
@@ -301,9 +301,52 @@ STORY_RULES = """
 - The video goes on: the user also gives the story so far. It is ONLY for knowing who and what is meant and for calling them the same as before. It has already happened: put none of its actions, sounds or spoken words into your prompt, only the user's new idea."""
 
 
+# The video model sees only the last frame of the part before. Who is out of it
+# just then comes back as somebody else (live: a small white dog as a big brown
+# one), so every part is told again how those it is about look.
+# The small model only finds the phrases: every word of one has to stand in the
+# texts, up to its ending (asked for a description it made up hair and clothes),
+# and then it is translated.
+LOOKS_RULES = """You keep the continuity of a film. You get the story so far and what happens next. For each person, animal and important thing that takes part in what happens NEXT, copy the ONE phrase from the story so far that tells best what it is and how it looks: the noun with all its adjectives and its "with ..." part, exactly the same words in the same order, without a verb. Leave out whoever does not take part, and whoever is only named without a look."""
+LOOKS_EXAMPLE = ("The story so far:\n- Ein dicker Koch mit rotem Schnurrbart rührt in einem Topf. Seine kleine graue Maus Pia schaut zu.\n- Der Koch lacht. Ein Kellner kommt herein.\n\n"
+                 "What happens next:\nPia klaut dem Koch den Löffel.",
+                 '{"phrases": ["Ein dicker Koch mit rotem Schnurrbart", "Seine kleine graue Maus Pia"]}')
+LOOKS_SCHEMA = {"type": "object", "additionalProperties": False, "required": ["phrases"], "properties": {
+    "phrases": {"type": "array", "maxItems": 6, "items": {"type": "string", "maxLength": 160}}}}
+LOOKS_ENGLISH = "Translate each line into English, literally and completely, adding nothing. Proper names stay as they are. One line for each line, nothing else."
+
+
+def looks(earlier, prompt, ask):
+    """How those look that the next part is about, as one English sentence, ""
+    without one. `ask` is the small model: (rules, [words, answer, ...], **options) -> text."""
+    flat = lambda one: re.sub(r"\s+", " ", one).strip()
+    told = " ".join(flat(one) for one in earlier)
+    try:
+        found = json.loads(ask(LOOKS_RULES, [*LOOKS_EXAMPLE, "The story so far:\n" + "\n".join("- " + flat(one) for one in earlier) + "\n\nWhat happens next:\n" + flat(prompt)],
+                               response_format={"type": "json_schema", "json_schema": {"name": "looks", "strict": True, "schema": LOOKS_SCHEMA}}))["phrases"]
+    except (ValueError, KeyError, TypeError):
+        return ""
+    words = {w for w in re.findall(r"\w+", told.lower())}
+    whole = {one.strip().lower() for one in re.split(r"[.!?:]", told)}
+    in_told = lambda w: any(t.startswith(w[:max(3, len(w) - 2)]) and abs(len(t) - len(w)) < 3 for t in words)
+    kept = []
+    for one in (flat(one).strip(".") for one in found):
+        # more than an article and a noun; told that way; no whole sentence (that would happen again), nothing spoken
+        if (len(one.split()) > 2 and all(map(in_told, re.findall(r"\w+", one.lower()))) and one.lower() not in whole and
+                not re.search("[„“”\"»«<>:.!?]", one) and not any(one.lower() in k.lower() for k in kept)):
+            kept.append(one)
+    if not kept:
+        return ""
+    english = [flat(one).strip(" .-") for one in ask(LOOKS_ENGLISH, ["\n".join(kept)]).splitlines() if one.strip()]
+    if len(english) != len(kept) or any(len(e) > 3 * len(k) + 20 or re.search("[„“”\"»«<>\\[\\]]", e) for e, k in zip(english, kept)):
+        return ""
+    return "Whenever they are in view, also when they come back into the shot, they look exactly as before: %s." % "; ".join(english)
+
+
 def rewrite(job, prompt, first_frame, continuing, earlier=()):
-    """MiniMax's form written by the small model, once per job (h3prompt.txt);
-    None when it is not there, fails or writes something that does not hold."""
+    """MiniMax's form written by the small model, once per job (h3prompt.txt;
+    for a video that goes on also h3looks.txt); None when it is not there,
+    fails or writes something that does not hold."""
     done = job / "h3prompt.txt"
     if done.is_file():
         return done.read_text()
@@ -339,13 +382,20 @@ def rewrite(job, prompt, first_frame, continuing, earlier=()):
             if proc.poll() is not None:
                 return None
             time.sleep(0.5)
-        body = json.dumps({"messages": [{"role": "system", "content": REWRITE_RULES.replace("\n\nExample. ", STORY_RULES + "\n\nExample. ") if continuing and earlier else REWRITE_RULES},
-                                        {"role": "user", "content": task + "User's idea:\n" + prompt}],
-                           "temperature": 0.0, "seed": 1, "max_tokens": 1200}).encode()
-        req = urllib.request.Request("http://127.0.0.1:%d/v1/chat/completions" % port, data=body,
-                                     headers={"Content-Type": "application/json"})
-        with urllib.request.urlopen(req, timeout=600) as r:
-            text = json.loads(r.read())["choices"][0]["message"]["content"].strip()
+
+        def ask(rules, words, **more):
+            turns = [{"role": "assistant" if i % 2 else "user", "content": one} for i, one in enumerate(words)]
+            body = json.dumps({"messages": [{"role": "system", "content": rules}, *turns],
+                               "temperature": 0.0, "seed": 1, "max_tokens": 1200, **more}).encode()
+            req = urllib.request.Request("http://127.0.0.1:%d/v1/chat/completions" % port, data=body,
+                                         headers={"Content-Type": "application/json"})
+            with urllib.request.urlopen(req, timeout=600) as r:
+                return json.loads(r.read())["choices"][0]["message"]["content"].strip()
+
+        if continuing and earlier:
+            (job / "h3looks.txt").write_text(looks(earlier, prompt, ask))
+        text = ask(REWRITE_RULES.replace("\n\nExample. ", STORY_RULES + "\n\nExample. ") if continuing and earlier else REWRITE_RULES,
+                   [task + "User's idea:\n" + prompt])
     except (OSError, ValueError, KeyError, IndexError, urllib.error.URLError):
         return None
     finally:
@@ -567,7 +617,8 @@ def main():
             written = None
             if "integrated_multimodal_description" not in prompt:
                 written = rewrite(job, prompt, picture is not None, previous is not None, earlier)
-            prompt = context(written or prompt, picture is not None, previous is not None)
+            seen = job / "h3looks.txt"
+            prompt = context(written or prompt, picture is not None, previous is not None, seen.read_text() if seen.is_file() else "")
             final.write_text(prompt)
     sound = job / "h3.webm"                 # what the model made; done is never done twice
     if not sound.is_file() and by_h3d(job, prompt, *shape(picture), FRAMES[seconds],

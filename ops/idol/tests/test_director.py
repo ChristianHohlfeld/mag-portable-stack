@@ -76,6 +76,10 @@ def main():
     assert director.quoted(good) and director.quoted(silent)
     for bad in ("Die Katze sagt: Hopp!", "Sie ruft hallo.", 'Sie sagt: "Hopp!"', "Sie sagt: „Hopp!“ und fragt: Wer da?", "Sie sagt: „Hopp!"):
         assert not director.quoted(bad), bad
+    # A part that goes on shows something happening, not what it looks "as if": such an idea is asked for again.
+    vague = "She holds the bottle as if she could read it."
+    text, calls = run([{"action": vague, "speaker": "", "line": ""}, {"action": ACTION, "speaker": "", "line": ""}], mode="continue", earlier=["Eine Katze sitzt da."])
+    assert calls.count("idea") == 2 and text.startswith(WORDS[ACTION]), (text, calls)
     print("ok")
 
 

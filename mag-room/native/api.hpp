@@ -227,18 +227,20 @@ public:
     if (r.method == "POST" && p == "/api/video/suggest") {
       // A suggestion for the text of a video, for the field of the page: what
       // comes next ({"message", "video": which of its files}), another version
-      // of a part ({"message", "again"}) or what a picture could do ({"file",
-      // "use"}).
+      // of a part ({"message", "again"}), what a picture could do ({"file",
+      // "use"}) or a video from words alone (none of them). "text" is what
+      // stands in the field already.
       if (!who.owner()) return http::send_error(fd, 403, "Nur für den Besitzer");
       const Val in = jparse(r.body);
       Val image;
       if (const std::string file = jstr(in, "file"); !file.empty()) {
         image = chat_picture(file);
+        if (!image.isObj()) image = room_.staged_picture(file);   // still in the composer
         if (!image.isObj()) return http::send_error(fd, 404, "Bild nicht gefunden");
       }
       Val out = Val::object();
       std::string text;
-      const std::string why = idol_.suggest(jstr(in, "message"), jstr(in, "video"), jbool(in, "again", false), image, (int)jnum(in, "seconds", 5), jstr(in, "use", "first"), text);
+      const std::string why = idol_.suggest(jstr(in, "message"), jstr(in, "video"), jbool(in, "again", false), image, (int)jnum(in, "seconds", 5), jstr(in, "use", "first"), jstr(in, "text"), text);
       if (!why.empty()) return http::send_error(fd, 409, why);
       out["text"] = text;
       return http::send_json(fd, 200, out);

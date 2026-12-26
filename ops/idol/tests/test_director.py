@@ -79,6 +79,22 @@ def main():
             assert h3gen.spoken_lines(text) == ["Ist das kalt heute!"] and 'sagt: "Ist das kalt heute!"' in text, (instead, text)
     assert director.own_speech("Die Katze schreit laut.") == ""
     assert run([dict(idea, line="", sounds=["a scream", "murmuring"])])[0].endswith("wedelt. Geräusche: ein Schrei, Gemurmel.")
+    # From words alone the text says who and what is there; what the owner typed is worked out, its spoken words word for word.
+    seen = dict(WORDS, **{"A black cat sits on a wall. " + ACTION: "Eine schwarze Katze sitzt auf einer Mauer. " + WORDS[ACTION]})
+    text = run([dict(idea, scene="A black cat sits on a wall")], words=seen)[0]
+    assert text == "Eine schwarze Katze sitzt auf einer Mauer. " + good, text
+    # Words shown in the scene are no scene: asked for again, and at last left out, never the whole idea.
+    sign = dict(idea, scene="A sign reads 'My place!' on a wall.")
+    text, calls = run([sign, dict(idea, scene="A black cat sits on a wall.")], words=seen)
+    assert calls.count("idea") == 2 and text.startswith("Eine schwarze Katze"), (text, calls)
+    assert run([sign] * 3)[0] == good
+    for wish in ("Katze sagt: „Mir ist kalt!“", 'Katze sagt: "Mir ist kalt!"', "Katze sagt »Mir ist kalt!«"):
+        for mode in ("words", "picture", "continue"):
+            text = run([dict(idea, line="", speaker="")], wish=wish, mode=mode)[0]
+            assert h3gen.spoken_lines(text) == ["Mir ist kalt!"] and '"Mir ist kalt!"' in text, (wish, text)
+            told = director.question({"mode": mode, "wish": wish}, 1)
+            assert 'Katze sagt' in told and '"Mir ist kalt!"' in told and not LOW.search(told), told
+    assert "Invent" in director.question({"mode": "words"}, 0) and "Invent" not in director.question({"mode": "words", "wish": "Schnee"}, 0)
     # The last gate: a text with speech outside the marks is no suggestion.
     assert director.quoted(good) and director.quoted(silent)
     for bad in ("Die Katze sagt: Hopp!", "Sie ruft hallo.", 'Sie sagt: "Hopp!" und fragt: Wer da?', 'Sie sagt: "Hopp!', "Sie sagt: „Hopp!“", "Sie sagt: “Hopp!”",

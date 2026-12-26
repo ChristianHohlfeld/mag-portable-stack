@@ -457,6 +457,12 @@ public:
       return "";
     return cfg.files_dir + "/" + stored;
   }
+  // A picture that was uploaded and not sent yet; not an object when there is none.
+  Val staged_picture(const std::string &stored) {
+    std::lock_guard<std::mutex> lk(mu_);
+    const auto it = staged_.find(stored);
+    return it != staged_.end() && jstr(it->second.first, "kind") == "image" ? it->second.first : Val();
+  }
   // Uploads wait here until a message references them.
   void stage(const Val &att) {
     std::lock_guard<std::mutex> lk(mu_);

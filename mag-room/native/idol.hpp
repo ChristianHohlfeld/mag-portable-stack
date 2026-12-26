@@ -186,12 +186,15 @@ public:
   // he orders it (the worker's director.py, a small model on the CPU): what
   // comes after a video of the chat (`message_id`, `video`: which of its
   // files), another version of a part (`again`), or what a picture (`image`)
-  // could do. It sees the end of the video and reads the directions of the
-  // parts so far. Orders nothing. Returns "" with the `text`, or why not, in
-  // words.
-  std::string suggest(const std::string &message_id, const std::string &video, bool again, const Val &image, int seconds, const std::string &use, std::string &text) {
+  // could do; without any of them a video from words alone. It sees the end of
+  // the video and reads the directions of the parts so far, and `wish`, what
+  // the owner has written already. Orders nothing. Returns "" with the `text`,
+  // or why not, in words.
+  std::string suggest(const std::string &message_id, const std::string &video, bool again, const Val &image, int seconds, const std::string &use, const std::string &wish, std::string &text) {
     std::string mode = "picture", file = jstr(image, "file"), shown = use, ask;
-    if (!image.isObj()) {
+    if (!image.isObj() && message_id.empty()) {
+      mode = "words";
+    } else if (!image.isObj()) {
       Val part;
       if (!room_.get(message_id, part)) return "Video nicht gefunden.";
       mode = "continue";
@@ -214,6 +217,7 @@ public:
         }
       }
     }
+    if (const std::string wanted = trim(straight_quotes(wish)); !wanted.empty()) ask += "&wish=" + url_encode(clip(wanted, 1500, ""));
     http::ClientOptions opt = options("POST");
     if (mode != "words") {
       const std::string path = file.empty() ? "" : room_.file_path(file);

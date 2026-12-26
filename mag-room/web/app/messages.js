@@ -615,39 +615,54 @@
   MAG.videoHint = (pick) => 'HyperFlow H3 Flash (MiniMax H3): mit Ton, ' + pick.seconds + ' s, 480p, als KI-generiert gekennzeichnet. '
     + 'Gesprochenes in Anführungszeichen ("…") wird wörtlich gesprochen, nicht übersetzt. '
     + (pick.seconds > 5 ? 'Dauert etwa dreimal so lange wie 5 s.' : 'Läuft auf der Grafikkarte, wenn sie frei ist.');
+  // "Vorschlag", the same wherever a video's words are written (the sheets
+  // below and the composer). It comes from a small model on the server that has
+  // seen the picture or the video's end and read the texts so far, and that
+  // works out what is already in the field; it only fills the field, and what
+  // was written there before comes back with a tap. `ask(words)` orders it,
+  // `get` and `set` are the field, `open` says whether it still waits for it.
+  MAG.videoIdea = ({ get, set, ask, open }) => {
+    let mine = null, given = null;
+    const wait = el('small', { class: 'fine' });
+    const back = el('button', { class: 'pill back', type: 'button', hidden: true, text: 'Mein Text', title: 'Den Text von vorher zurückholen', onclick: () => {
+      set(mine, true); mine = given = null; back.hidden = true; } });
+    const idea = el('button', { class: 'pill', type: 'button', title: 'Die KI schlägt vor, was geschieht', onclick: () => {
+      idea.disabled = true;
+      const began = Date.now();
+      const tick = () => { wait.textContent = 'Sieht sich alles an und schreibt … ' + Math.round((Date.now() - began) / 1000) + ' s (meist unter einer Minute)'; };
+      const timer = setInterval(() => (wait.isConnected ? tick() : clearInterval(timer)), 1000);
+      tick();
+      ask(MAG.straight(get() === given ? mine : get()).trim()).then((out) => {
+        if (!open()) return;
+        if (get().trim() && get() !== given) mine = MAG.straight(get());
+        given = MAG.straight(out.text);
+        set(given);
+        back.hidden = mine === null;
+        idea.title = 'Einen anderen Vorschlag holen';
+      }, (x) => { if (open()) MAG.toast(x.message, true); })
+        .finally(() => { clearInterval(timer); wait.textContent = ''; idea.disabled = false; });
+    } }, MAG.icon('spark'), el('b', { text: 'Vorschlag' }));
+    return { idea, back, wait };
+  };
   // The one sheet for a video's words: a picture that moves, a video that goes
-  // on, a part made anew. `suggest`: what the suggestion needs to know. It
-  // comes from a small model on the server that has seen the picture or the
-  // video's end and read the texts so far; it only fills the field, and what
-  // was written there before comes back with a tap.
+  // on, a part made anew. `suggest`: what the suggestion needs to know.
   function videoSheet({ title, picture, text, placeholder, label, choice, uses, hint, send, suggest }) {
     MAG.sheet(title, (content, _, close) => {
       const words = el('textarea', { rows: 4, maxLength: 6000, placeholder, value: MAG.straight(text), 'aria-label': 'Was im Video geschieht' });
       const go = el('button', { class: 'pill on', type: 'submit' }, MAG.icon('play'), el('b', { text: label }));
-      const line = el('p', { class: 'hint' }), use = el('div'), wait = el('small', { class: 'fine' });
+      const line = el('p', { class: 'hint' }), use = el('div');
       const paint = () => { line.textContent = hint(); if (uses) use.replaceChildren(choice.uses(true)); };
       if (choice) choice.onpick = paint;
       paint();
-      let mine = null, given = null;
-      const back = el('button', { class: 'pill', type: 'button', hidden: true, text: 'Mein Text', title: 'Den Text von vorher zurückholen', onclick: () => {
-        words.value = mine; mine = given = null; back.hidden = true; words.focus(); } });
-      const idea = el('button', { class: 'pill', type: 'button', title: 'Die KI schlägt vor, was geschieht', onclick: () => {
-        idea.disabled = true;
-        const began = Date.now();
-        const tick = () => { wait.textContent = 'Sieht sich alles an und schreibt … ' + Math.round((Date.now() - began) / 1000) + ' s (meist unter einer Minute)'; };
-        const timer = setInterval(() => (wait.isConnected ? tick() : clearInterval(timer)), 1000);
-        tick();
-        MAG.api('POST', '/api/video/suggest', { ...suggest, ...(choice?.pick || {}) }).then((out) => {
-          if (!words.isConnected) return;
-          if (words.value.trim() && words.value !== given) mine = words.value;
-          words.value = given = MAG.straight(out.text);
+      const { idea, back, wait } = MAG.videoIdea({ get: () => words.value, open: () => words.isConnected,
+        set: (value, mine) => {
+          words.value = value;
           words.style.height = 'auto';
           words.style.height = Math.min(words.scrollHeight + 2, 320) + 'px';
-          back.hidden = mine === null;
-          idea.querySelector('b').textContent = 'Anderer Vorschlag';
-        }, (x) => { if (words.isConnected) MAG.toast(x.message, true); })
-          .finally(() => { clearInterval(timer); wait.textContent = ''; idea.disabled = false; });
-      } }, MAG.icon('spark'), el('b', { text: 'Vorschlag' }));
+          if (mine) words.focus();
+        },
+        // A part made anew is another version of its stored text; everywhere else the words in the field are what is wanted.
+        ask: (text) => MAG.api('POST', '/api/video/suggest', { ...suggest, ...(choice?.pick || {}), ...(text && !suggest.again ? { text } : {}) }) });
       content.append(el('form', { class: 'video-ask', onsubmit: (e) => {
         e.preventDefault();
         if (go.disabled) return;

@@ -1539,6 +1539,14 @@ class RoomContract(unittest.TestCase):
         self.assertEqual((asked, body), ({"mode": "picture", "seconds": "10", "use": "first", "instead": "Die Katze sitzt."}, PNG))
         _, (asked, body) = ask({"file": photo["file"], "seconds": 5, "use": "ref"})
         self.assertEqual((asked, body), ({"mode": "picture", "seconds": "5", "use": "ref"}, PNG))
+        # The composer's: with a picture or from words alone, and what is typed goes along in straight marks.
+        waiting = r.api("POST", "/api/upload?name=neu.png", raw=PNG)[1]   # uploaded, not sent yet
+        (code, _), (asked, body) = ask({"file": waiting["file"], "seconds": 5, "use": "first", "text": "Sie sagt: „Na?“"})
+        self.assertEqual((code, asked, body), (200, {"mode": "picture", "seconds": "5", "use": "first", "wish": 'Sie sagt: "Na?"'}, PNG))
+        (code, out), (asked, body) = ask({"seconds": 10})
+        self.assertEqual((code, out["text"], asked, body), (200, 'Die Katze springt. Die Katze sagt: "Hopp!"', {"mode": "words", "seconds": "10", "use": "first"}, b""))
+        _, (asked, _) = ask({"seconds": 5, "text": " Er ruft: »Kalt!« "})
+        self.assertEqual(asked, {"mode": "words", "seconds": "5", "use": "first", "wish": 'Er ruft: "Kalt!"'})
         self.assertEqual((r.api("POST", "/api/video/suggest", {"file": "nope"})[0], r.api("POST", "/api/video/suggest", {"message": "nope"})[0]), (404, 409))
         self.assertEqual(len(r.idol.videos), 2)   # a suggestion orders nothing
         # The part anew: with its new text, from the same predecessor; an empty text is refused.

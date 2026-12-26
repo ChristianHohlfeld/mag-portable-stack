@@ -3,8 +3,8 @@
 
 The folder holds ask.json ({"mode": "continue" | "picture" | "words",
 "seconds", "use", "earlier": [the directions of the parts so far],
-"instead": the direction another version is wanted of}) and, except for
-words, the file `input` (the video so far, or the picture). The answer is
+"instead": the direction another version is wanted of, "wish": what the owner
+wrote already}) and, except for words, the file `input` (the video so far, or the picture). The answer is
 idea.json ({"text"}), German, for the owner to change before anything starts.
 
 Qwen3-VL-4B (Apache-2.0, ops/video/h3/fetch-director.sh) looks at the last
@@ -18,6 +18,7 @@ never the chat's model."""
 import base64
 import json
 import os
+import random
 import re
 import signal
 import socket
@@ -45,6 +46,14 @@ Fill in the fields in order, all in English, proper names unchanged:
 STORY = """- story: what the story is about so far and what is still open in it, in one sentence.
 - turn: the one new thing that happens now because of that and changes the story: a discovery, a decision, an arrival, a mishap, an answer to what is open. It can be seen and it has a result. Never just another look or gesture.
 """
+# Without a picture the text alone says who and what is to be seen.
+SCENE = """- scene: one sentence for somebody who sees no picture: who is there and how they look, where it is and in what light. Nobody speaks here.
+"""
+# Asked for just any idea a small model has always the same one: chance says who and where.
+WHO = ("an old fisherman", "two children", "a clumsy robot", "a curious fox", "a baker", "a cat and a small dog", "a young astronaut", "a grandmother",
+       "a street musician", "a tiny dragon", "a postwoman", "an owl", "a knight", "a penguin", "a gardener", "a chess player")
+WHERE = ("on a stormy pier", "in a snowy forest", "in a night train", "on a roof above the city", "in a small kitchen", "at a lively market", "in an old library",
+         "on a beach at sunset", "in a workshop", "on a mountain meadow", "in a rainy street at night", "in a greenhouse", "at a bus stop in the fog", "on a sailing boat")
 ONWARD = """
 The video goes on with the same story: the same characters, called just as in the directions (a woman stays a woman, a dog with a name keeps it), the same place, look and mood. The first sentence of the action names who acts and does the whole turn, starting from the last frame; the next one shows what comes of it. Hands, bodies and things really move, never "as if" and never "seems"; nothing that already happened happens again, and nothing in it contradicts what was told or shown before."""
 FIELDS = {"characters": 200, "now": 200, "action": 380, "speaker": 50, "line": 90}
@@ -108,6 +117,7 @@ def pictures(folder, mode):
 
 def question(asked, count):
     mode, earlier, instead = asked["mode"], [h3gen.straight(one) for one in asked.get("earlier", [])], h3gen.straight(asked.get("instead", ""))
+    wish = h3gen.straight(asked.get("wish", ""))
     if mode == "continue":
         told = "%d pictures from one video in order: the first shows how it began, the last one is its very last frame, where the new part begins.\n" % count
         if earlier:
@@ -116,11 +126,18 @@ def question(asked, count):
     elif mode == "picture":
         told = ("The picture shows who or what the video is about." if asked.get("use") == "ref" else
                 "The picture is the first frame of a video.") + " What happens in the video?"
+    elif instead or wish:
+        told = "There is no picture; the text below says who and what is there."
     else:
-        told = "There is no picture; the direction below says who and what is there."
+        told = "There is no picture. Invent a short video about %s %s: a small surprising moment." % (random.choice(WHO), random.choice(WHERE))
     if instead:
         told += ("\n\nThis direction was already filmed and did not turn out well:\n" + instead +
                  "\nWrite another version of the same idea: same characters, mood and spoken words, told more clearly and with other actions.")
+    if wish:
+        told += ("\n\nThis is what the owner wants to see:\n" + wish +
+                 "\nWork out exactly this: everyone, everything and every event in it stays; add only what makes it concrete and visible.")
+        if own_speech(wish):   # else the model paints the words on a wall
+            told += " The words in marks are spoken aloud by the one named there: they belong in line, and are never written or shown anywhere."
     return told
 
 
@@ -213,16 +230,17 @@ def write(asked, content, count, ask):
     """The suggestion, or "". `ask` is the model: (messages, limit, **options) -> text."""
     seconds = 10 if int(asked.get("seconds", 5)) >= 10 else 5
     going_on = asked["mode"] == "continue"
-    texts = {**({"story": 260, "turn": 200} if going_on else {}), **FIELDS}
+    from_words = asked["mode"] == "words"
+    texts = {**({"story": 260, "turn": 200} if going_on else {"scene": 240} if from_words else {}), **FIELDS}
     schema = {"type": "object", "properties": {k: {"type": "string", "maxLength": n} for k, n in texts.items()},
               "required": [*texts, "sounds"], "additionalProperties": False}
     schema["properties"]["sounds"] = {"type": "array", "minItems": 1, "maxItems": 3, "items": {"type": "string", "enum": list(SOUNDS)}}
-    rules = RULES % (STORY if going_on else "", seconds, "two short sentences" if seconds == 5 else "three or four short sentences", ", ".join(SOUNDS)) + (ONWARD if going_on else "")
+    rules = RULES % (STORY if going_on else SCENE if from_words else "", seconds, "two short sentences" if seconds == 5 else "three or four short sentences", ", ".join(SOUNDS)) + (ONWARD if going_on else "")
 
     def translate(text):
         return ask([{"role": "system", "content": TRANSLATE}, {"role": "user", "content": EXAMPLE[0]},
                     {"role": "assistant", "content": EXAMPLE[1]}, {"role": "user", "content": text}], 400, temperature=0)
-    own = own_speech(asked.get("instead", ""))
+    own = own_speech(asked.get("instead", "")) or own_speech(asked.get("wish", ""))
     for _ in range(3):   # speech outside its field, or nothing that happens: another idea; the last one stays, without such speech
         idea = json.loads(ask(
             [{"role": "system", "content": rules},
@@ -230,7 +248,11 @@ def write(asked, content, count, ask):
             500, temperature=0.8, top_p=0.9, seed=int.from_bytes(os.urandom(3), "big"),
             response_format={"type": "json_schema", "json_schema": {"name": "direction", "strict": True, "schema": schema}}))
         action = str(idea.get("action", ""))
-        if not TALK.search(action) and not (going_on and VAGUE.search(action)):
+        scene = str(idea.get("scene", "")).strip()
+        shown = bool(TALK.search(scene))   # words on a sign or speech: such a scene is left out
+        if scene and not shown:
+            action = idea["action"] = scene + ("" if scene[-1] in ".!?…" else ".") + " " + action
+        if not shown and not TALK.search(action) and not (going_on and VAGUE.search(action)):
             break
     action, speaker, line = fields(idea, own)
     text = in_german(action, speaker, line, own, translate) if action else ""

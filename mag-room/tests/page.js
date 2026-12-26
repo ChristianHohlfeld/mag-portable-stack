@@ -3,6 +3,7 @@
 'use strict';
 const assert = require('node:assert/strict');
 const { chromium } = require('playwright-core');
+const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
 const [url, shots] = process.argv.slice(2);
 
 async function main() {
@@ -143,6 +144,46 @@ async function main() {
     await page.fill('.video-ask textarea', 'Und weiter.');
     await page.click('.video-ask button[type="submit"]');
     await page.waitForSelector('.m3 small:has-text("fortgesetzt, 15 s")');
+    // The composer's video has the same suggestion: in one row with the picture's sources, nothing cut off, also on a small phone.
+    for (const width of [320, 360, 390, 1280]) {
+      const p = await open(width);
+      const order = async () => { await p.click('#attach'); await p.click('text="Video erzeugen"'); await p.waitForSelector('.staged.idea'); };
+      await order();
+      await shot(p, 'composer-video-' + width);
+      const row = async (...labels) => {
+        const tops = await p.$$eval('.staged.idea .pill:not([hidden]), .staged.idea .seg', (all) => all.map((n) => [n.textContent, Math.round(n.getBoundingClientRect().top + n.offsetHeight / 2), n.scrollWidth - n.clientWidth]));
+        assert.deepEqual(tops.map((t) => t[0]), labels);
+        // On the narrowest phone "Mein Text" may stand below.
+        assert(tops.every((t) => (Math.abs(t[1] - tops[0][1]) < 2 || (width === 320 && labels.length > 3)) && t[2] <= 0), width + 'px: one row ' + JSON.stringify(tops));
+      };
+      await row('Galerie', 'Kamera', 'Vorschlag');
+      await p.fill('#input', 'Er sagt: „Kalt!“');
+      await p.click('.staged.idea button:has-text("Vorschlag")');
+      await p.waitForFunction(() => document.querySelector('#input').value === 'Die Katze springt. Die Katze sagt: "Hopp!"');
+      assert(!(await p.isDisabled('#send')), 'the suggestion can be ordered');
+      await shot(p, 'composer-video-idea-' + width);
+      await row('Galerie', 'Kamera', 'Vorschlag', 'Mein Text');
+      const box = await p.$eval('#staged', (n) => n.scrollWidth - n.clientWidth);
+      assert(box <= 0, width + 'px: nothing wider than the composer');
+      await p.click('.staged .seg button:has-text("10 s")');   // painted anew: the suggestion's buttons stay as they are
+      await p.click('.staged.idea button:has-text("Mein Text")');
+      assert.equal(await p.inputValue('#input'), 'Er sagt: "Kalt!"');
+      assert(!(await p.isVisible('.staged.idea button:has-text("Mein Text")')));
+      // With a picture it stays, and the suggestion is about that picture.
+      const chooser = p.waitForEvent('filechooser');
+      await p.click('.staged.idea button:has-text("Galerie")');
+      await (await chooser).setFiles({ name: 'foto.png', mimeType: 'image/png', buffer: PNG });
+      await p.waitForSelector('#staged .staged img');
+      await row('AnfangFigur', 'Vorschlag');
+      const sent = p.waitForRequest('**/api/video/suggest');
+      await p.click('.staged.idea button:has-text("Vorschlag")');
+      const body = (await sent).postDataJSON();
+      assert(body.file && body.seconds === 10 && body.text === 'Er sagt: "Kalt!"', JSON.stringify(body));
+      await p.waitForFunction(() => document.querySelector('#input').value.includes('Hopp!'));
+      await shot(p, 'composer-video-picture-' + width);
+      if (width > 320) await row('AnfangFigur', 'Vorschlag', 'Mein Text');
+      await p.close();
+    }
     assert.deepEqual(errors, []);
   } finally {
     await browser.close();

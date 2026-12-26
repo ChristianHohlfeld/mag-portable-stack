@@ -125,6 +125,17 @@ const message = (id, state, extra = {}) => ({
   on('up1')[1].click();
   d.querySelector('.video-ask .idea button').click();
   assert.deepEqual({...calls.at(-1).body},{message:'up1',video:'b.mp4',seconds:5,use:'first'});
+  resolveRequest({text:'Er sagt: „Los!“'});
+  await pause();
+  assert.equal(field().value,'Er sagt: "Los!"','straight marks, whatever comes');
+  // What Chris typed goes along; another suggestion is asked for his words, not for the last suggestion.
+  field().value='Sie ruft: „Halt!“';
+  d.querySelector('.video-ask .idea button').click();
+  assert.equal(calls.at(-1).body.text,'Sie ruft: "Halt!"');
+  resolveRequest({text:'Anders.'});
+  await pause();
+  d.querySelector('.video-ask .idea button').click();
+  assert.equal(calls.at(-1).body.text,'Sie ruft: "Halt!"');
   resolveRequest({text:'Weiter.'});
   await pause();
   submit();

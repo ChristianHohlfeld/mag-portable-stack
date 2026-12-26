@@ -224,8 +224,8 @@ The page is plain JavaScript without a build step (`mag-room/web`):
 `core.js` (store and live connection), `messages.js` (timeline),
 `composer.js`, `dictate.js` and `capture.js` (dictation),
 `speak.js` (reading aloud), `viewer3d.js` (WebGL2 viewer), `live.js` (VM
-browser and terminal), `files.js` (file folder), `panels.js` (header and
-the settings sheet). Its few libraries (marked, DOMPurify,
+browser and terminal), `files.js` (file folder), `panels.js` (header, bot
+list, the bot's computer with its steps, and the settings sheet). Its few libraries (marked, DOMPurify,
 xterm.js, the Inter font) are vendored in `mag-room/web/static`; the page
 loads nothing from outside the release.
 
@@ -561,6 +561,8 @@ per VM. The gateway hands that to the page as WebRTC data channels:
 `console` (the PTY in both directions, with a heartbeat every 2 s). The room
 only passes the SDP offer on (`POST /api/browser-live/offer`). The page shows
 the frames on a canvas and runs xterm.js on the PTY (`mag-room/web/app/live.js`).
+Several views of one bot share one link and one stream; while the link is open
+nothing is fetched over HTTPS, and a hidden tab or a closed panel ends the stream.
 Where UDP cannot get through, the browser view falls back to pictures over
 HTTPS (`/api/screen`); the file view (`/api/vm/<bot>/files`) always goes
 through the wrappers.

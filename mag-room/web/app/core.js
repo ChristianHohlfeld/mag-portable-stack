@@ -221,7 +221,7 @@
   };
   // A bottom sheet (phone) or side panel (desktop).
   MAG.sheet = function (title, build) {
-    document.querySelector('.sheet')?.remove();
+    document.querySelector('.sheet')?.closeSheet?.();
     document.querySelector('.scrim')?.remove();
     const content = MAG.el('div', { class: 'content' });
     const close = () => { scrim.remove(); sheet.remove(); document.removeEventListener('keydown', key); sheet.dispatchEvent(new Event('closed')); };
@@ -232,6 +232,7 @@
       content);
     document.body.append(scrim, sheet);
     document.addEventListener('keydown', key);
+    sheet.closeSheet = close;
     sheet.rebuild = () => { const top = content.scrollTop; content.replaceChildren(); build(content, sheet, close); content.scrollTop = top; };
     sheet.rebuild();
     return sheet;

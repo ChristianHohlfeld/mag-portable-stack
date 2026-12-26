@@ -65,12 +65,13 @@
   class Link {
     constructor(bot) {
       Object.assign(this, { bot, vm: '', users: 0, gen: 0, pc: null, control: null, console: null,
-        screen: null, term: null, // the views attached right now
+        screens: new Set(), term: null, // the views attached right now
         chunks: null, painting: false, lastSeq: -1, frameAt: 0, waitAt: -1, fallbackTimer: 0,
         http: null, httpBefore: false, posts: Promise.resolve(), scroll: 0,
         pending: [], hbAt: 0, udp: false, retryTimer: 0, retryDelay: 1000, lingerTimer: 0, clock: 0 });
     }
-    sayScreen(text) { this.screen?.say(text); }
+    get screen() { return this.screens.size > 0; }
+    sayScreen(text) { for (const view of this.screens) view.say(text); }
     sayTerm(text) { this.term?.say(text); }
 
     // A view starts using the link, or is done with it. The connection lingers
@@ -136,14 +137,15 @@
       if (this.control?.readyState === 'open') this.control.send(SUBSCRIBE);
     }
     watch(screen) {
-      this.screen = screen;
+      this.screens.add(screen);
       this.wantFrames();
       this.use();
       // Where UDP did not get through last time, HTTPS starts at once.
       if (this.httpBefore) this.startHttp();
     }
     unwatch(screen) {
-      if (this.screen === screen) { this.screen = null; this.stopHttp(); }
+      this.screens.delete(screen);
+      if (!this.screen) this.stopHttp();
       this.release();
     }
     // Input for the page. Without the control channel the same input goes
@@ -206,10 +208,13 @@
       finally { bitmap?.close(); this.painting = false; }
     }
     paint(bitmap) {
-      const canvas = this.screen.canvas;
-      if (canvas.width !== bitmap.width || canvas.height !== bitmap.height) { canvas.width = bitmap.width; canvas.height = bitmap.height; }
-      canvas.getContext('2d', { alpha: false }).drawImage(bitmap, 0, 0);
-      this.screen.shown();
+      // One transport and one decode for the panel, timeline and login card.
+      for (const view of this.screens) {
+        const canvas = view.canvas;
+        if (canvas.width !== bitmap.width || canvas.height !== bitmap.height) { canvas.width = bitmap.width; canvas.height = bitmap.height; }
+        canvas.getContext('2d', { alpha: false }).drawImage(bitmap, 0, 0);
+        view.shown();
+      }
     }
     // Phones on mobile data or a VPN sometimes offer no usable UDP path. Then
     // the room's JPEG route keeps the view alive, across reconnects, until UDP
@@ -559,7 +564,13 @@
       keys.blur();
       refusingKeys = false;
     });
-    // The address bar is typed into only when it itself is tapped.
+    // Intentional focus by touch or keyboard, never by a redraw.
+    const tabIntent = (e) => {
+      if (e.key !== 'Tab' || e.defaultPrevented) return;
+      addressTap = true;
+      setTimeout(() => { addressTap = false; }, 0);
+    };
+    document.addEventListener('keydown', tabIntent);
     let addressTap = false;
     address.addEventListener('pointerdown', () => { addressTap = true; });
     address.addEventListener('focus', () => {
@@ -829,6 +840,15 @@
 
     const node = el('div', { class: 'live' });
     const full = fullscreen(node);
+    node.addEventListener('keydown', (event) => {
+      if (event.key === 'F6') {
+        event.preventDefault();
+        addressTap = true;
+        address.focus();
+        address.select();
+      }
+    });
+    canvas.setAttribute('aria-description', 'Mit F6 zurück zur Adresse');
     node.append(
       el('form', { class: 'url', onsubmit: (e) => { e.preventDefault(); go(); } },
         back, forward, nav('↻', 'Neu laden', 'reload'), address,
@@ -848,6 +868,7 @@
       if (stopped) return;
       stopped = true;
       clearInterval(timer);
+      document.removeEventListener('keydown', tabIntent);
       window.removeEventListener('resize', onResize);
       window.visualViewport?.removeEventListener('resize', onResize);
       full.close();
@@ -1045,7 +1066,7 @@
         ]);
       } });
       return el('div', { class: 'fx-row' + (entry.dir ? ' dir' : ''), onclick: () => (entry.dir ? open(full) : look(entry, dir, url)) },
-        MAG.icon(entry.dir ? 'folder' : 'file'), el('span', { class: 'nm', text: entry.name }), el('small', { text: entry.dir ? '' : MAG.bytes(entry.size) }), more);
+        MAG.icon(entry.dir ? 'folder' : 'file'), el('button', { type: 'button', class: 'nm', text: entry.name }), el('small', { text: entry.dir ? '' : MAG.bytes(entry.size) }), more);
     }
     // Pictures open over the chat, small text files right here, the rest in a tab.
     async function look(entry, dir, url) {

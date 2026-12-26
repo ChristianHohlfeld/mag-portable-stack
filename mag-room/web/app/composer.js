@@ -437,7 +437,8 @@
     });
     sendBtn.addEventListener('click', () => {
       if (!stops) { sentAt = Date.now(); return send(); }
-      if (Date.now() - sentAt > 800) MAG.api('POST', '/api/stop', { bot: MAG.state.bots[0].id }).catch((err) => MAG.toast(err.message, true));
+      const target = MAG.state.bots.find(b => b.busy && b.id === MAG.selectedBot) || MAG.state.bots.find(b => b.busy);
+      if (target && Date.now() - sentAt > 800) MAG.api('POST', '/api/stop', { bot: target.id }).catch((err) => MAG.toast(err.message, true));
     });
     $('#attach').addEventListener('click', (e) => MAG.menu(e.currentTarget, [
       // An empty accept makes Android offer Files only. The gallery needs image types,

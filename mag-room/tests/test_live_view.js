@@ -12,6 +12,9 @@ const { JSDOM } = require('jsdom');
 
 const root = path.join(__dirname, '..', 'web', 'app');
 const liveSrc = fs.readFileSync(path.join(root, 'live.js'), 'utf8');
+const chrome = process.env.CHROME_BIN || '/usr/bin/google-chrome';
+// Node before 22 has none of its own; jsdom brings ws.
+const WebSocket = globalThis.WebSocket || require('ws');
 const css = fs.readFileSync(path.join(root, 'app.css'), 'utf8');
 
 function el(window, tag, props, ...kids) {
@@ -363,7 +366,7 @@ function tap(window, canvas, px, py) {
   assert.strictEqual(https.focusLog.length, 0, 'the fallback does not open the keyboard');
   https.view.stop();
 
-  if (process.env.MAG_SKIP_CHROME || !fs.existsSync('/usr/bin/google-chrome')) {
+  if (process.env.MAG_SKIP_CHROME || !fs.existsSync(chrome)) {
     console.log('live view ok (chrome skipped)');
     return;
   }
@@ -389,12 +392,12 @@ async function chromePass() {
   const port = 9400 + Math.floor(Math.random() * 400);
   const header = path.join(dir, 'header.html');
   const card = path.join(dir, 'card.html');
+  const bar = fs.readFileSync(path.join(root, '..', 'index.html'), 'utf8')
+    .match(/<header id="top">[\s\S]*?<\/header>/)[0]
+    .replace('<div id="chips"></div>', '<div id="chips"><button class="chip busy"><span class="dot"></span><span class="name">Gemma</span><span class="state">denkt nach</span></button></div>')
+    .replace('title="Raum und Kontext leeren" hidden', 'title="Raum und Kontext leeren"');
   fs.writeFileSync(header, `<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><style>${css}</style>
-<div id="app"><header id="top"><div id="chips" style="display:contents">
-<div class="chip busy" data-bot="lena"><button class="tog" type="button"><span class="dot"></span></button><button class="open" type="button"><span class="name">Gemma</span><span class="state">denkt nach</span></button></div>
-</div><span class="spacer"></span>
-<button class="icon-btn" type="button"></button><button class="icon-btn" type="button"></button><button class="icon-btn" type="button"></button>
-</header></div>`);
+<div id="app">${bar}</div>`);
   fs.writeFileSync(card, `<!doctype html><meta charset="utf-8"><body>
 <script>
 window.__out = null;
@@ -467,7 +470,7 @@ window.fetch = async () => ({ ok: true, blob: async () => new Blob(['x']) });
   view.stop();
 })().catch((e) => { window.__out = { error: String(e && e.stack || e) }; });
 </script>`);
-  const proc = spawn('google-chrome', [
+  const proc = spawn(chrome, [
     '--headless=new', '--disable-gpu', '--no-sandbox', '--disable-dev-shm-usage',
     `--remote-debugging-port=${port}`, `--user-data-dir=${dir}/profile`,
     '--no-first-run', '--disable-extensions', 'about:blank',
@@ -525,10 +528,11 @@ window.fetch = async () => ({ ok: true, blob: async () => new Blob(['x']) });
       assert.ok(name.cw + 1 >= name.sw, name.text + ' is cut: ' + JSON.stringify(name));
       assert.ok(name.right <= box.topRight + 1 && name.left >= -1, name.text + ' is outside the bar: ' + JSON.stringify(box));
     }
-    assert.strictEqual(box.icons.length, 3, JSON.stringify(box.icons));
+    assert.strictEqual(box.names.length, 1);
+    assert.strictEqual(box.icons.length, 5, JSON.stringify(box.icons));
     for (const icon of box.icons) {
       assert.ok(icon.w >= 30 && icon.h >= 30, 'icon shrunk away: ' + JSON.stringify(icon));
-      assert.ok(icon.right <= box.topRight + 1 && icon.left >= box.names[1].right - 1, 'icon is not beside the names: ' + JSON.stringify(box));
+      assert.ok(icon.right <= box.topRight + 1 && (icon.right <= box.names[0].left + 1 || icon.left >= box.names[0].right - 1), 'icon is not beside the names: ' + JSON.stringify(box));
       assert.ok(icon.right <= box.inner + 1, 'icon is off the phone: ' + JSON.stringify(box));
     }
     const cardSession = await page(card);

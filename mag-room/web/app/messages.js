@@ -308,6 +308,8 @@
     return { entries, state, status, current, first, last, finished: state === 'running' ? Date.now() : last?.t1 || last?.t0 || first,
       hasBrowser: entries.some(({ p }) => isBrowser(p)), awaitingApproval: approval >= 0 };
   }
+  MAG.stepInfo = {   // for the steps beside the computer (panels.js)
+    stepInput, stepTime, groupInfo };
   function taskGroup(m) {
     const info = groupInfo(m);
     if (!info.entries.length) return null;
@@ -346,7 +348,8 @@
     const info = groupInfo(m);
     if (!info.hasBrowser || S.you.role !== 'owner') return null;
     const node = el('details', { class: 'task-browser' });
-    const active = info.state === 'running' && !info.awaitingApproval;
+    // Opens by itself while the bot works, unless its computer is open beside the chat: one picture is enough.
+    const active = info.state === 'running' && !info.awaitingApproval && !MAG.watching?.(m.from);
     const summary = el('summary', {}, el('span', { text: 'Live-Browser' }),
       el('span', { class: 'task-browser-caption', text: active ? 'Live bedienen' : 'Öffnen' }),
       el('span', { class: 'task-chevron', html: MAG.icons.chev }));
@@ -358,7 +361,9 @@
     // The browser is deliberately BELOW, never inside the foldable step
     // history. It stays accessible when the task summary is collapsed.
     node.addEventListener('toggle', () => {
-      if (node.open && !slot.firstChild) slot.append(liveIn(m.from, 'group-live-' + m.from));
+      // A detached comparison tree also fires toggle. It must never take a live canvas.
+      if (!node.isConnected) return;
+      if (node.open && !slot.firstChild) slot.append(liveIn(m.from, 'group-live-' + m.id));
       else if (!node.open) slot.replaceChildren();
     });
     node.open = browserPrefs.get(m.id) ?? active;
@@ -1237,7 +1242,7 @@
   }, 1000);
 
   // ---- wiring -------------------------------------------------------------
-  document.addEventListener('DOMContentLoaded', () => {
+  function wireTimeline() {
     scroller = $('#scroll'); list = $('#list'); jump = $('#jump');
     empty = $('#empty'); olderBtn = $('#older');
     // Scroll position alone is not intent: native anchoring or a group
@@ -1278,7 +1283,9 @@
     jump.addEventListener('click', toBottom);
     olderBtn.addEventListener('click', () => MAG.loadOlder().catch((x) => MAG.toast(x.message, true)));
     new ResizeObserver(() => { if (pinned) setScrollTop(scroller.scrollHeight); }).observe(scroller);
-  });
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', wireTimeline, { once: true });
+  else wireTimeline();
   MAG.on('reset', () => { renderAll(); showPushTarget(); });
   MAG.on('message', (m) => { upsert(m, !nodes.has(m.id)); showPushTarget(); });
   MAG.on('gone', (id) => {
@@ -1339,12 +1346,17 @@
       }
     }
   });
-  MAG.on('older', () => {
+  MAG.on('older', (page) => {
     const before = scroller.scrollHeight;
-    const ordered = [...S.messages.values()].sort((a, b) => (a.id < b.id ? -1 : 1));
-    list.replaceChildren();
-    nodes.clear();
-    for (const m of ordered) { const node = build(m); nodes.set(m.id, node); list.append(node); }
+    // The cursor only returns older ids. Keep current editors and live cards mounted.
+    const batch = document.createDocumentFragment();
+    for (const m of [...page].sort((a, b) => (a.id < b.id ? -1 : 1))) {
+      if (nodes.has(m.id)) continue;
+      const node = build(m);
+      nodes.set(m.id, node);
+      batch.append(node);
+    }
+    list.prepend(batch);
     olderBtn.hidden = !S.more;
     paintEmpty();
     paintDays();

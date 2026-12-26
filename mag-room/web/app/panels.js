@@ -2,7 +2,7 @@
 'use strict';
 (function () {
   const { MAG } = window, { el, $, state: S } = MAG;
-  const bot = () => S.bots[0];
+  const bot = () => MAG.bot(MAG.selectedBot) || S.bots[0];
   const call = (method, path, body) => MAG.api(method, path, body).catch((err) => { MAG.toast(err.message, true); throw err; });
   const quiet = () => {}; // call() has already said what went wrong
 
@@ -65,14 +65,15 @@
   let nudged = 0;
   function paintTop() {
     const b = bot(), box = $('#chips');
-    $('#training').hidden = !b?.training;
+    $('#training').hidden = !S.bots.some(item => item.training);
+    paintWorkspace(b);
     if (!box) return;
     if (!b) { box.replaceChildren(); return; }
     if (!box.firstChild)
       box.append(el('button', { class: 'chip', type: 'button', onclick: computerSheet }, el('span', { class: 'dot' }), el('span', { class: 'name' }), el('span', { class: 'state' })));
     const [cls, text] = stateOf(b), chip = box.firstChild;
     chip.className = 'chip ' + cls + (nudged > Date.now() ? ' nudge' : '');
-    chip.title = b.name + ': ' + text;
+    chip.title = b.name + ': ' + text + ' · Computer öffnen';
     chip.setAttribute('aria-label', chip.title);
     chip.querySelector('.name').textContent = b.name;
     chip.querySelector('.state').textContent = cls === 'ready' ? '' : text;
@@ -81,7 +82,7 @@
   }
 
   async function clearRoom() {
-    if (!(await MAG.confirm('Chat leeren?', 'Alle Nachrichten und Dateien des Chats werden gelöscht, und ' + (bot()?.name || 'der Assistent') + ' vergisst das Gespräch. Erinnerungen, Jobs und der Computer bleiben.', 'Leeren', true))) return;
+    if (!(await MAG.confirm('Chat leeren?', 'Alle Nachrichten und Dateien des Chats werden gelöscht, und ' + (S.bots.length > 1 ? 'alle Bots vergessen' : (bot()?.name || 'der Assistent') + ' vergisst') + ' das Gespräch. Erinnerungen, Jobs und der Computer bleiben.', 'Leeren', true))) return;
     const out = await call('POST', '/api/room/clear', {}).catch(() => null);
     if (!out) return;
     const failed = Object.values(out.bots || {}).filter((v) => v !== 'ok' && v !== 'offline');
@@ -89,40 +90,241 @@
   }
 
   // ---- the bot's computer: browser, terminal, files, and its care ----------
-  function computerSheet() {
-    let live = null;
-    const sheet = MAG.sheet('Computer', (content) => {
-      const b = bot();
-      if (!b) return;
-      if (!b.vm) {
-        content.append(el('div', { class: 'card' }, note(b.reset?.state === 'running' ? 'Der Computer wird zurückgesetzt …' : b.vm_note === 'creating' ? 'Der Computer wird eingerichtet, das dauert einige Minuten.' : 'Noch kein Computer.' + (b.vm_note ? ' ' + b.vm_note.replace(/^error: /, '') : ''))));
-        if (b.vm_note !== 'creating') content.append(el('div', { class: 'btns' }, button('Einrichten', () => call('POST', '/api/bot/' + b.id + '/vm').then(() => MAG.toast('Wird eingerichtet')))));
-        return;
-      }
-      const box = el('div', { class: 'vm-view' }), tabs = el('div', { class: 'seg vm-tabs' });
-      const views = { browser: ['Browser', MAG.liveView], terminal: ['Terminal', MAG.terminal], files: ['Dateien', MAG.files], care: ['Verwalten', machine] };
-      const show = (key) => {
-        live?.stop?.();
-        live = views[key][1](b.id);
-        box.replaceChildren(live.node);
-        for (const tab of tabs.children) tab.classList.toggle('on', tab.dataset.key === key);
-      };
-      for (const [key, [label]] of Object.entries(views)) tabs.append(el('button', { type: 'button', text: label, dataset: { key }, onclick: () => show(key) }));
-      content.append(tabs, box);
-      if (b.site) content.append(el('p', { class: 'fine' }, 'Website: ', el('a', { href: b.site + '/', target: '_blank', rel: 'noopener', text: b.site.replace(/^https?:\/\//, '') })));
-      show('browser');
-    });
-    let had = !!bot()?.vm;
-    sheet.refresh = () => {
-      live?.refresh?.();
-      if (!!bot()?.vm === had) return;
-      had = !had;            // set up or taken away while the sheet is open
-      live?.stop?.();
-      live = null;
-      sheet.rebuild();
-    };
-    sheet.addEventListener('closed', () => live?.stop?.());
+  const desktop = matchMedia('(min-width: 900px)');
+  const desk = $('#desk'), rail = $('#rail'), roster = $('#roster'), togglePC = $('#computer');
+  // Beside the chat it is open until Chris closes it; this device remembers that.
+  let panel, expanded = localStorage.getItem('mag-computer') !== 'closed', live, mounted, activeTab = 'browser';
+  const expand = (on) => { expanded = on; localStorage.setItem('mag-computer', on ? 'open' : 'closed'); };
+  MAG.watching = (id) => panel === desk && activeTab === 'browser' && MAG.selectedBot === id;
+  const nodes = new Map();
+  function drawer(open) {
+    rail.classList.toggle('shown', open);
+    $('#shade').hidden = !open;
+    $('#app').inert = open;
+    $('#openBots').setAttribute('aria-expanded', String(open));
+    if (open) (roster.querySelector('[aria-pressed=true]') || $('#dismissBots')).focus();
+    else if (!desktop.matches) $('#openBots').focus();
   }
+  $('#openBots').onclick = () => drawer(true);
+  $('#dismissBots').onclick = $('#shade').onclick = () => drawer(false);
+  rail.onkeydown = e => { if (e.key === 'Escape' && !desktop.matches) drawer(false); };
+  togglePC.onclick = () => {
+    if (panel) { if (panel === desk) expand(false); closePanel(); }
+    else computerSheet();
+  };
+  desktop.addEventListener('change', () => {
+    if (rail.classList.contains('shown')) drawer(false);
+    closePanel();
+    paintTop();
+  });
+  function paintWorkspace(b) {
+    MAG.selectedBot = b?.id;
+    togglePC.disabled = !b;
+    $('#shared').hidden = S.bots.length < 2;
+    for (const [id, node] of nodes) {
+      if (!MAG.bot(id)) { node.remove(); nodes.delete(id); }
+    }
+    S.bots.forEach((item, index) => {
+      const id = item.id, [kind, label] = stateOf(item);
+      let node = nodes.get(id);
+      if (!node) {
+        node = el('button', { type: 'button', onclick: () => {
+          MAG.selectedBot = id;
+          if (!desktop.matches) drawer(false);
+          paintTop();
+          if (desktop.matches) computerSheet();
+        } }, el('span'), el('b'), el('small'));
+        nodes.set(id, node);
+      }
+      if (roster.children[index] !== node) roster.insertBefore(node, roster.children[index] || null);
+      node.className = kind;
+      node.setAttribute('aria-pressed', String(id === b.id));
+      node.title = item.name + ' · ' + label;
+      node.children[0].textContent = Array.from(item.name || id)[0].toUpperCase();
+      node.children[1].textContent = item.name;
+      node.children[2].textContent = label;
+    });
+    if (!b) return closePanel();
+    if (desktop.matches && expanded && !panel) computerSheet();
+    else if (panel) refreshComputer();
+  }
+
+  function dispose() {
+    live?.stop?.();
+    live = mounted = panel = null;
+    clearInterval(clock);
+    desk.hidden = true;
+    desk.replaceChildren();
+    togglePC.setAttribute('aria-expanded', 'false');
+  }
+  function closePanel() {
+    if (!panel) return;
+    if (panel === desk) dispose();
+    else panel.closeSheet();
+  }
+  function computerSheet() {
+    if (!bot()) return;
+    if (panel) {
+      panel.querySelector('.vm-tabs .on, .vm-view button')?.focus();
+      return;
+    }
+    if (desktop.matches) {
+      expand(true);
+      panel = desk;
+      desk.hidden = false;
+      desk.append(el('header', {}, el('h2'), el('button', { class: 'icon-btn', 'aria-label': 'Computer schließen',
+        html: MAG.icons.x, onclick: () => { expand(false); closePanel(); togglePC.focus(); } })), el('div', { class: 'content' }));
+    } else {
+      panel = MAG.sheet('Computer', () => {});
+      panel.classList.add('workbench');
+      panel.addEventListener('closed', () => { $('#app').inert = false; dispose(); togglePC.focus(); }, { once: true });
+      $('#app').inert = true;
+      panel.setAttribute('aria-modal','true');
+      panel.querySelector('header button').focus();
+    }
+    togglePC.setAttribute('aria-expanded', 'true');
+    activeTab = 'browser';
+    refreshComputer();
+    clock = setInterval(updateTimes, 1000);
+  }
+  const noteOf = (b) => b.vm_note + '|' + b.reset?.state;
+  function refreshComputer() {
+    const b = bot();
+    panel.querySelector('h2').textContent = 'Computer · ' + b.name;
+    // Busy, phase, settings and step output never invalidate the mounted VM.
+    if (mounted?.id === b.id && mounted.vm === b.vm && (b.vm || mounted.note === noteOf(b))) {
+      live?.refresh?.();
+      updateSite(b);
+      return;
+    }
+    live?.stop?.();
+    live = null;
+    if (mounted?.id !== b.id) activeTab = 'browser';
+    mounted = { id: b.id, vm: b.vm, note: noteOf(b) };
+    const body = panel.querySelector('.content'), host = el('section', { class: 'machine' });
+    body.replaceChildren(host, el('section', { class: 'trace', 'aria-label': 'Werkzeugschritte' },
+      el('h3', { text: 'Werkzeugschritte' }), el('div', { class: 'turn' })));
+    historyId = null;
+    renderSteps();
+    renderMachine(host, b);
+    updateSite(b);
+  }
+  function updateSite(b) {
+    const a = panel.querySelector('.site-link');
+    if (!a) return;
+    a.hidden = !b.site;
+    if (b.site && a.dataset.site !== b.site) {
+      a.dataset.site = b.site;
+      a.href = b.site + '/';
+      a.textContent = b.site.replace(/^https?:\/\//, '');
+    }
+  }
+  function renderMachine(content, b) {
+    if (!b.vm) {
+      content.append(el('div', { class: 'card' }, note(b.reset?.state === 'running' ? 'Der Computer wird zurückgesetzt …' : b.vm_note === 'creating' ? 'Der Computer wird eingerichtet, das dauert einige Minuten.' : 'Noch kein Computer.' + (b.vm_note ? ' ' + b.vm_note.replace(/^error: /, '') : ''))));
+      if (b.vm_note !== 'creating') content.append(el('div', { class: 'btns' }, button('Einrichten', () => call('POST', '/api/bot/' + b.id + '/vm').then(() => MAG.toast('Wird eingerichtet')))));
+      return;
+    }
+    const box = el('div', { class: 'vm-view' });
+    const tabs = el('div', { class: 'seg vm-tabs', role: 'group', 'aria-label': 'Computeransicht' });
+    const views = { browser: ['Browser', MAG.liveView], terminal: ['Terminal', MAG.terminal], files: ['Dateien', MAG.files], care: ['Verwalten', machine] };
+    function show(key) {
+      if (live && key === activeTab) return;
+      live?.stop?.();
+      activeTab = key;
+      live = views[key][1](b.id);
+      box.replaceChildren(live.node);
+      for (const tab of tabs.children) {
+        tab.classList.toggle('on', tab.dataset.key === key);
+        tab.setAttribute('aria-pressed', String(tab.dataset.key === key));
+      }
+    }
+    for (const [key, [label]] of Object.entries(views))
+      tabs.append(el('button', { type: 'button', text: label, dataset: { key }, onclick: () => show(key) }));
+    content.append(tabs, box, el('a', { class: 'site-link', target: '_blank', rel: 'noopener' }));
+    show(activeTab);
+  }
+
+  // Keep the approval and login controls unique in the timeline.
+  let historyId, clock, frame;
+  const labels = { running: 'Läuft', ok: 'Erledigt', error: 'Fehler', timeout: 'Zeitüberschreitung', cancelled: 'Abgebrochen' };
+  function jumpToCard(id, part) {
+    if (!desktop.matches) closePanel();
+    const msg = Array.from($('#list').children).find(n => n.dataset.id === String(id));
+    const card = msg?.querySelector('.step[data-part="' + part + '"]');
+    if (!card) return MAG.toast('Schritt nicht mehr verfügbar');
+    card.closest('.task-group').open = true;
+    card.querySelector('summary')?.focus({ preventScroll: true });
+    card.scrollIntoView({ block: 'center' });
+  }
+  function lastTurn() {
+    let last, running;
+    for (const m of S.messages.values()) {
+      if (m.from !== MAG.selectedBot) continue;
+      if (!last || m.id > last.id) last = m;
+      if (m.state === 'streaming' || m.parts.some(p => p?.state === 'running')) running = m;
+    }
+    return running || last;
+  }
+  function updateTimes() {
+    if (!panel) return;
+    const m = S.messages.get(historyId);
+    for (const time of panel.querySelectorAll('.turn time')) {
+      const p = m?.parts?.[time.dataset.index];
+      if (p) time.textContent = MAG.stepInfo.stepTime(p) + (p.exit ? ' · Exit ' + p.exit : '');
+    }
+  }
+  function renderSteps() {
+    if (!panel) return;
+    const turn = panel.querySelector('.turn'), m = lastTurn();
+    if (!m) { historyId = null; turn.textContent = 'Noch keine Werkzeugschritte.'; return; }
+    const info = MAG.stepInfo.groupInfo(m);
+    if (!info.entries.length) {
+      historyId = null;
+      turn.textContent = m.state === 'streaming' ? 'Bisher keine Werkzeugschritte.' : 'Letzte Antwort ohne Werkzeuge.';
+      return;
+    }
+    if (m.id !== historyId) {
+      historyId = m.id;
+      turn.replaceChildren(el('div', { class: 'turn-head' }));
+    }
+    turn.firstChild.textContent = info.status + ' · ' + info.entries.length + (info.entries.length === 1 ? ' Schritt' : ' Schritte');
+    info.entries.forEach(({ p, i }, j) => {
+      let row = turn.children[j + 1];
+      const key = JSON.stringify([i, p.id, p.tool, p.title, p.state, p.approval?.id]);
+      if (row?.stepKey !== key || row?.source !== p.input) {
+        const running = p.state === 'running', asking = running && p.approval;
+        const next = el('details', {}, el('summary', {}, el('b', { text: p.title || p.tool }),
+          el('small', { text: labels[p.state] || p.state }), el('time', { dataset: { index: i } })));
+        next.stepKey = key;
+        next.source = p.input;
+        next.open = asking ? true : row?.open ?? running;
+        if (asking) next.append(el('button', { class: 'pill', text: p.approval.action === 'login' ? 'Zur Anmeldung' : 'Zur Freigabe',
+          onclick: () => jumpToCard(m.id, i) }));
+        if (!['browser_login', 'consent'].includes(p.tool)) {
+          const input = MAG.stepInfo.stepInput(p);
+          if (input) next.append(el('small', { text: 'Eingabe' }), el('pre', { text: input }));
+          next.append(el('small', { text: running ? 'Live-Ausgabe' : 'Ausgabe' }), el('pre', { class: 'result' }));
+        }
+        if (running) next.append(button('Abbrechen', () => call('POST', '/api/stop', { bot: m.from }), true));
+        if (row) row.replaceWith(next); else turn.append(next);
+        row = next;
+      }
+      row.classList.toggle('working', p.state === 'running');
+      const out = row.querySelector('.result');
+      if (out && out.textContent !== (p.output || '')) {
+        const follow = out.scrollHeight - out.clientHeight - out.scrollTop < 12;
+        out.textContent = p.output || '';
+        if (follow) out.scrollTop = out.scrollHeight;
+      }
+    });
+    while (turn.children.length > info.entries.length + 1) turn.lastChild.remove();
+    updateTimes();
+  }
+  for (const event of ['reset', 'older', 'message', 'gone', 'step', 'step_output'])
+    MAG.on(event, () => {
+      if (panel && !frame) frame = requestAnimationFrame(() => { frame = 0; renderSteps(); });
+    });
 
   // ---- jobs: what the bot does at a time by itself -------------------------
   const DAYS = ['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'];
@@ -260,6 +462,7 @@
     };
     refresh();
     return { refresh, node: el('div', { class: 'card' }, el('div', { class: 'set' }, el('div', { class: 'txt' }, 'Zustand', state)), list,
+      row('Sicherung', 'Aktuellen Stand speichern', button('Sichern', () => call('POST', '/api/vm/' + b.id + '/save', {}).then(() => MAG.toast('Sicherung gestartet')))),
       row('Zurücksetzen', 'Neuer, leerer Computer; auch Gespräch und Erinnerungen sind weg', button('Zurücksetzen', async () => {
         if (await MAG.confirm(b.name + ' zurücksetzen?', 'Alle Dateien, Programme, Anmeldungen und die Website auf dem Computer werden gelöscht, ebenso Gespräch und Erinnerungen. Das lässt sich nicht rückgängig machen.', 'Zurücksetzen', true))
           await call('POST', '/api/vm/' + b.id + '/reset').then(() => MAG.toast('Wird zurückgesetzt'));

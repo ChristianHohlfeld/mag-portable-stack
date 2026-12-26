@@ -8,6 +8,11 @@ hand, a minor version for new features, a patch for fixes.
 
 ## Unreleased
 
+- The page is a workspace: the bot on the left, the chat in the middle, the
+  bot's computer (live browser, terminal, files, steps, "Verwalten") on the
+  right from 900 px on, all as sheets on the phone. The steps of a task show
+  input, output, runtime and error; approvals and logins jump to their card.
+  Server and rights are unchanged. New test: `test_workspace.py`.
 - Videos: "Neu generieren" opens the part's text (with what is spoken) to be
   changed first, and says so when that part is already being made. "Vorschlag"
   writes what could happen: a small local model on the CPU looks at the

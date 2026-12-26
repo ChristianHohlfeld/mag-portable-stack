@@ -148,8 +148,12 @@ Settings are one sheet (`panels.js`), and there is no second place: assistant
 (on/off, name, instructions, memories, jobs), rights (internet,
 work without asking, plugins), this device, system. On the server they are
 `web` and `assist.auto`, the bot's record, `routines.json` and the plugins.
-A tap on the bot in the header opens its computer: browser, terminal, files,
-and "Verwalten" (its saves, a fresh start), which is nowhere else.
+The bot's computer (browser, terminal, files, its steps, and "Verwalten": its
+saves, a fresh start) is one view and nowhere else: from 900 px on it stands
+beside the chat (open or closed is remembered on the device), on the phone it
+is a sheet. The bots stand on the left (a drawer on the phone). The page can
+show more than one record of `bots.json`; that is layout only, there is one
+bot and one model.
 
 Before sending, buying, deleting for good or publishing the bot calls
 `consent`. "Ohne Rückfrage arbeiten" allows everything but buying, which always
@@ -230,7 +234,9 @@ nothing whose terms forbid commercial use or passing it on goes into it.
 
 Plain JavaScript, mobile first. Answers appear below the message in the order
 they are made; the view follows only while the reader is at the end; a running
-step is a live card with its real command, output and runtime. All files of the
+step is a live card with its real command, output and runtime, and the steps
+of a task are listed once more beside the computer, from the same data. A
+browser that is open there is not opened a second time in the chat. All files of the
 chat are also in one folder (`files.js`) with previews, search, sharing and one
 ZIP. MAG is in the phone's share menu once installed as an app.
 

@@ -962,6 +962,33 @@ class RoomContract(unittest.TestCase):
         self.assertIn("Platz ist noch frei?\n[Hinweis des Raums", asked)
         self.assertNotIn("Hinweis des Raums", json.dumps(r.messages(), ensure_ascii=False))   # not in the chat
 
+    def test_a_greeting_is_answered_without_being_sent_to_look(self):
+        """Live 2026-12-26: "Hi" with the reminder to look first became 48 steps in the shell and no word."""
+        r = self.room
+        asked = lambda: r.lena.chats()[-1]["messages"][-1]["content"]
+        for text in ("Hi", "Hm", "Da?!?", "Huuu", "Hallooo Gemma!", "Guten Morgen 😊", "Bist du noch da?", "Wie geht's dir?", "Danke!", "Vielen Dank, Gemma", "Tschüss"):
+            r.say(text)
+            r.idle()
+            self.assertIn(text + "\n[Hinweis des Raums, nie erwähnen: Das ist Geplauder", asked())
+            self.assertNotIn("web_search", asked())
+        # Whatever could be an answer or an order is a question like any other.
+        for text in ("Ja", "ok", "weiter", "morgen", "??", "Hi, wie viel Platz ist frei?", "Danke, und jetzt das Wetter", "Hallo 2"):
+            r.say(text)
+            r.idle()
+            self.assertIn(text + "\n[Hinweis des Raums, nie erwähnen: „Dein Computer“", asked())
+        # A greeting beside an open question, or in the middle of a task, does not end it.
+        go = threading.Event()
+        script = iter([lambda: (go.wait(20), {"content": "", "tool_calls": [{"name": "shell", "arguments": {"command": "echo eins"}}]})[1], lambda: "Eins."])
+        r.lena.reply = lambda body: next(script)()
+        calls = len(r.lena.chats())
+        r.say("Was sagt echo eins?")
+        r.wait(lambda: len(r.lena.chats()) == calls + 1, "the bot at work")
+        r.say("Hallo?")
+        go.set()
+        r.idle()
+        self.assertNotIn("Geplauder, kein Auftrag", asked())
+        self.assertEqual(r.texts("lena")[-1], "Eins.")
+
     def test_an_invented_look_up_is_taken_back_and_done_for_real(self):
         r = self.room
         look = {"content": "", "tool_calls": [{"name": "shell", "arguments": {"command": "cat /etc/os-release"}}]}

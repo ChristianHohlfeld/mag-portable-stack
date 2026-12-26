@@ -1381,7 +1381,7 @@ private:
 
   // One room message as the bot reads it: who said what, with everything that
   // belongs to it.
-  std::string render(const Val &m, const std::vector<std::string> &pushed_paths) {
+  std::string render(const Val &m, const std::vector<std::string> &pushed_paths, bool talk) {
     const std::string from = jstr(m, "from");
     std::string who = from;
     if (from == "chris") who = "Chris";
@@ -1426,7 +1426,7 @@ private:
         }
       }
     body = clip(body, 40000, "\n…[gekürzt]");
-    if ((from == "chris" || from == "routine") && !jbool(m, "silent")) body += kLookFirst;
+    if ((from == "chris" || from == "routine") && !jbool(m, "silent")) body += talk ? kJustTalk : kLookFirst;
     return head + body;
   }
 
@@ -1440,6 +1440,45 @@ private:
       "Programme) zeigt dir shell. Versionen, Preise, Wetter, Nachrichten, Termine und alles, wozu eine Quelle verlangt ist, holst du mit "
       "web_search. In diesen Fällen rufst du jetzt zuerst das Werkzeug auf, ohne Text davor, auch wenn du die Antwort zu kennen glaubst. "
       "Fragen nach dir als Assistent, was du sicher weißt, und Geplauder beantwortest du direkt ohne Werkzeug.]";
+
+  // The same place for a mere greeting. With kLookFirst there the model takes a
+  // tool for "Hi" every time, finds nothing to do and looks on until its steps
+  // are used up (live 2026-12-26: 48 steps, ten minutes, no word); with this it
+  // answered 26 of 26, also right after such a run. To force an answer after a
+  // number of steps was measured too and is no way: unfinished work was given
+  // up in 5 of 12 and a result invented.
+  static constexpr const char *kJustTalk =
+      "\n[Hinweis des Raums, nie erwähnen: Das ist Geplauder, kein Auftrag. Antworte Chris jetzt direkt und freundlich in einem Satz, ohne Werkzeug.]";
+
+  // Nothing but a greeting, thanks or "bist du da?". Whole messages only, and
+  // no word that could be the answer to a question of the bot (ja, ok, weiter,
+  // morgen): what is not surely small talk is a question like any other.
+  static bool small_talk(const std::string &text, const std::string &name) {
+    if (text.size() > 80) return false;
+    std::string plain = lower(text), words;
+    for (auto &u : {std::pair<const char *, const char *>{"ä", "ae"}, {"ö", "oe"}, {"ü", "ue"}, {"Ü", "ue"}, {"ß", "ss"}, {"'", ""}, {"’", ""}}) replace_all(plain, u.first, u.second);
+    for (size_t i = 0; i < plain.size(); ++i) {
+      const char c = plain[i];
+      if (isdigit((unsigned char)c)) return false;
+      if (c < 'a' || c > 'z') {
+        if (!words.empty() && words.back() != ' ') words += ' ';
+        continue;
+      }
+      size_t run = 1;
+      while (i + run < plain.size() && plain[i + run] == c) ++run;
+      words += std::string(run == 2 ? 2 : 1, c); // "Huuu", "Hallooo"
+      i += run - 1;
+    }
+    std::istringstream in(words);
+    std::string rest;
+    for (std::string w; in >> w;)
+      if (w != lower(name)) rest += (rest.empty() ? "" : " ") + w;
+    static const std::regex talk(
+        "(?:(?:^| )(?:hi|hey|hallo|halloechen|hello|huhu|hu|hm+|na|moin|servus|gruess (?:dich|gott)|guten (?:morgen|tag|abend)|gute nacht|"
+        "(?:bist du |jemand )?(?:noch )?(?:da|wach)|wie gehts?(?: es)?(?: dir)?(?: heute)?|was geht|"
+        "danke(?: dir| schoen| sehr)?|dankeschoen|vielen dank|tschuess?|bis (?:dann|spaeter|morgen)))+");
+    return std::regex_match(rest, talk);
+  }
 
   // A job of the graphics card: what it is, how it ended, what came out.
   static std::string render_job(const Val &job, const Val *atts, const std::vector<std::string> &pushed_paths) {
@@ -1525,13 +1564,18 @@ private:
   bool append_unseen(Bot &b, const Val &me, bool from_chris_only) {
     const std::vector<Val> fresh = unseen(b, from_chris_only);
     if (fresh.empty()) return false;
-    bool asks = false;
+    // Small talk only when nothing else is open: no question beside it, none a
+    // restart left without its answer, and no task the bot is working on.
+    bool asks = false, talk = !from_chris_only && !jbool(b.wire, "fresh");
+    for (auto &m : fresh)
+      if (jstr(m, "role") == "user" && !jbool(m, "silent"))
+        talk = talk && jstr(m, "from") == "chris" && !(m.find("attachments") && m.find("attachments")->size()) && small_talk(jstr(m, "text"), jstr(me, "name"));
     Val items = Val::array();
     for (auto &m : fresh) {
       asks = asks || (jstr(m, "role") == "user" && !jbool(m, "silent"));
       Val item = Val::object();
       item["id"] = jstr(m, "id");
-      item["text"] = render(m, push_files(me, m));
+      item["text"] = render(m, push_files(me, m), talk);
       items.push(item);
     }
     Val user = Val::object();
@@ -1901,7 +1945,7 @@ private:
     const auto &all = log.asArr();
     for (size_t i = all.size(); i-- > 0;) {
       std::string text = jstr(all[i], "content");
-      const size_t end = text.rfind(kLookFirst);
+      const size_t end = std::min(text.rfind(kLookFirst), text.rfind(kJustTalk)); // one of them stands there
       if (jstr(all[i], "role") != "user" || end == std::string::npos) continue;
       text = text.substr(0, end);
       if (const size_t head = text.rfind("[Sprecher "); head != std::string::npos)

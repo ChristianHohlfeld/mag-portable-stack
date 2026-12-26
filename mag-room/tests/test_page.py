@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """The page in a real browser against a real room (scripted model): the header,
-every setting, the bot's computer and a chat answer. Needs Chrome (CHROME_BIN)
+every setting, the bot's computer, a chat answer and the sheets of a video. Needs Chrome (CHROME_BIN)
 and playwright-core (NODE_PATH); page.js does the clicking."""
 import os
 import pathlib
@@ -19,7 +19,8 @@ try:
             time.sleep(8)
         return "Hallo Chris, **alles läuft**."
     room.lena.reply = reply
-    code = subprocess.run(["node", str(HERE / "page.js"), room.url("/")], timeout=240).returncode
+    room.api("POST", "/api/message", {"text": "Ein Fuchs läuft. Er sagt: „Kalt!“", "mode": "video"})
+    code = subprocess.run(["node", str(HERE / "page.js"), room.url("/"), *sys.argv[1:]], timeout=240).returncode
 finally:
     room.close()
 sys.exit(code)

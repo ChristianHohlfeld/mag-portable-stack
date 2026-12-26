@@ -5,13 +5,13 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 scripts=(ops/deploy.sh ops/rollback.sh ops/health.sh ops/build-targets.sh ops/prune-releases.sh
-  ops/boot/ensure-boot.sh ops/models/*.sh ops/idol/*.sh ops/stt/*.sh ops/forma/*.sh ops/promptgraph/*.sh ops/private-access/deploy-nginx.sh
+  ops/boot/ensure-boot.sh ops/models/*.sh ops/idol/*.sh ops/video/h3/*.sh ops/stt/*.sh ops/forma/*.sh ops/promptgraph/*.sh ops/private-access/deploy-nginx.sh
   ops/magbot-guest-run ops/magbot-agent-ctl ops/ci/check.sh
   ops/agent-drift.sh ops/gitea-ci/bot-auth.sh ops/gitea-ci/admin-session.sh)
 for f in "${scripts[@]}"; do bash -n "$f"; done
 bash ops/ci/test-health.sh
 python3 ops/gitea-ci/tests/test_cleanup.py
-python3 -m py_compile ops/idol/worker.py ops/idol/runner.py ops/idol/mesh.py ops/idol/objects.py ops/forma/bridge.py
+python3 -m py_compile ops/idol/worker.py ops/idol/runner.py ops/idol/mesh.py ops/idol/objects.py ops/idol/director.py ops/idol/h3gen.py ops/forma/bridge.py
 # forma runs as a program of its own (GPL), sandboxed, on loopback only, never on the models' cores.
 grep -qx 'DynamicUser=yes' ops/forma/mag-forma.service
 grep -qx 'ProtectHome=true' ops/forma/mag-forma.service

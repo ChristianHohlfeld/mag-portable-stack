@@ -1,0 +1,197 @@
+#!/usr/bin/env python3
+"""A suggestion for what happens in a video: director.py <folder>.
+
+The folder holds ask.json ({"mode": "continue" | "picture" | "words",
+"seconds", "use", "earlier": [the directions of the parts so far],
+"instead": the direction another version is wanted of}) and, except for
+words, the file `input` (the video so far, or the picture). The answer is
+idea.json ({"text"}), German, for the owner to change before anything starts.
+
+Qwen3-VL-4B (Apache-2.0, ops/video/h3/fetch-director.sh) looks at the last
+pictures and invents in English, which it does best, in fixed fields so that
+it stays with what is there; then it puts the text into German. A server of
+its own on the worker's CPU cores for these seconds: never the graphics card,
+never the chat's model."""
+import base64
+import json
+import os
+import re
+import signal
+import socket
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+WEIGHTS = Path(os.environ.get("MAG_IDOL_BASE", os.path.expanduser("~/idol-mi50"))) / "weights/director"
+RUNTIME = Path("/usr/local/lib/mag-models/models.json")
+
+RULES = """You direct short AI videos and decide what happens next: concrete, visible, lively, plain words.
+Fill in the fields in order:
+- characters: who is there, each with ONE visible difference that tells them apart, such as size, colour or clothes.
+- now: what is happening at the start.
+- action: what happens in the next %d seconds, %s, present tense. Only what can be seen: movements and expressions of the characters above, in the same place, one after the other, with a clear new turn. Never mention picture, video, camera, screen, scene or cut.
+- speaker: which character speaks, named as above. Empty if nobody does.
+- line: the words spoken, at most ten, fitting the mood. Empty if nobody speaks.
+- sound: the sounds of the action, two or three words."""
+FIELDS = {"characters": 200, "now": 200, "action": 380, "speaker": 50, "line": 90, "sound": 60}
+
+TRANSLATE = """You translate stage directions from English into flawless, natural German, the way a German scriptwriter writes them. Present tense, short main sentences, correct articles and capital letters for nouns. Keep the layout and the marks „“ exactly. Spoken words become casual spoken German. Leave no English word. Answer with the German text only."""
+EXAMPLE = ("The old man puts down his cup and stands up. He points at the door.\n"
+           "The old man says: „You better leave now, buddy.“\nSounds: clink, creak",
+           "Der alte Mann stellt seine Tasse ab und steht auf. Er zeigt auf die Tür.\n"
+           "Der alte Mann sagt: „Du gehst jetzt besser, Freundchen.“\nGeräusche: Klirren, Knarren")
+
+
+def fail(text):
+    print("MAG-ERROR " + text, flush=True)
+    sys.exit(2)
+
+
+def still(source, target, *seek):
+    subprocess.run(["ffmpeg", "-v", "error", "-y", *seek, "-i", str(source), "-vsync", "0", "-update", "1",
+                    "-frames:v", "100" if "-sseof" in seek else "1", "-vf", "scale='min(640,iw)':-2", str(target)],
+                   stdout=subprocess.DEVNULL, timeout=60)
+    return target if target.is_file() else None
+
+
+def pictures(folder, mode):
+    """The picture, or four of the video's last seconds; the fourth is its very last frame."""
+    source = folder / "input"
+    if mode == "words":
+        return []
+    if mode == "picture":
+        return [p for p in [still(source, folder / "p.jpg")] if p]
+    probe = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(source)],
+                           capture_output=True, text=True, timeout=60)
+    try:
+        length = float(probe.stdout.strip())
+    except ValueError:
+        return []
+    span = min(length, 8.0)
+    found = [still(source, folder / ("f%d.jpg" % i), "-ss", "%.2f" % (length - span + span * i / 3)) for i in range(3)]
+    last = still(source, folder / "last.jpg", "-sseof", "-1")
+    return [p for p in found if p] + [last] if last else []
+
+
+def question(asked, count):
+    mode, earlier, instead = asked["mode"], asked.get("earlier", []), asked.get("instead", "")
+    if mode == "continue":
+        told = "%d pictures from one video in order; the last one is its very last frame.\n" % count
+        if earlier:
+            told += "These were the directions for it, all of this ALREADY happened:\n" + "\n".join("%d. %s" % (i, t) for i, t in enumerate(earlier, 1)) + "\n"
+        told += "\nThe video goes on right after the last frame. What NEW thing happens now? Do not repeat what already happened."
+    elif mode == "picture":
+        told = ("The picture shows who or what the video is about." if asked.get("use") == "ref" else
+                "The picture is the first frame of a video.") + " What happens in the video?"
+    else:
+        told = "There is no picture; the direction below says who and what is there."
+    if instead:
+        told += ("\n\nThis direction was already filmed and did not turn out well:\n" + instead +
+                 "\nWrite another version of the same idea: same characters, mood and spoken words, told more clearly and with other actions.")
+    return told
+
+
+def assembled(d):
+    """The fields as one text. A small model writes "none" where a field stays empty."""
+    said = {k: re.sub(r"\s+", " ", str(d.get(k, ""))).strip().strip('"„“”') for k in FIELDS}
+    for k in ("speaker", "line", "sound"):
+        if re.fullmatch(r"(?i)(none|nobody|no one|no-one|n/?a|empty|silence|nothing|-*)\.?", said[k]):
+            said[k] = ""
+    text = said["action"]
+    if text and text[-1] not in ".!?…":
+        text += "."
+    text = re.sub(r"(^|[.!?]\s+)([a-z])", lambda m: m.group(1) + m.group(2).upper(), text)
+    if said["speaker"] and not re.match(r"(?i)(the|a|an|his|her|their) ", said["speaker"]):
+        said["speaker"] = "the " + said["speaker"]
+    if said["speaker"] and said["line"]:
+        text += "\n%s says: „%s“" % (said["speaker"][0].upper() + said["speaker"][1:], said["line"])
+    return text + ("\nSounds: " + said["sound"].rstrip(".") if said["sound"] else "") if text else ""
+
+
+SPOKEN = re.compile(r"[„“”\"»«]([^„“”\"»«\n]+)[„“”\"»«]")
+
+
+def tidy(german, instead):
+    """One paragraph; in another version of a text its own spoken line stays word for word."""
+    german = SPOKEN.sub(r"„\1“", german.strip())
+    own = SPOKEN.search(instead)
+    if own:
+        german = SPOKEN.sub(lambda _: "„" + own.group(1).strip() + "“", german, count=1)
+    lines = [line.strip() for line in german.splitlines() if line.strip()]
+    text = " ".join(line if line[-1] in ".!?…“" else line + "." for line in lines)
+    return text
+
+
+def main():
+    folder = Path(sys.argv[1])
+    asked = json.loads((folder / "ask.json").read_text())
+    seconds = 10 if int(asked.get("seconds", 5)) >= 10 else 5
+    try:
+        rt = json.loads(RUNTIME.read_text())["runtime"]
+        server = Path(rt["dir"]) / rt["rev"] / "bin/llama-server"
+    except (OSError, ValueError, KeyError):
+        fail("Das Modell für Vorschläge ist nicht eingerichtet.")
+    if not (WEIGHTS / ".complete").is_file() or not server.is_file():
+        fail("Das Modell für Vorschläge ist nicht eingerichtet.")
+    shots = pictures(folder, asked["mode"])
+    if not shots and asked["mode"] != "words":
+        fail("Die Bilder ließen sich nicht lesen.")
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    base = "http://127.0.0.1:%d" % port
+
+    def ask(messages, limit, **more):
+        body = json.dumps({"messages": messages, "max_tokens": limit, **more}).encode()
+        req = urllib.request.Request(base + "/v1/chat/completions", data=body, headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=300) as r:
+            return json.loads(r.read())["choices"][0]["message"]["content"].strip()
+
+    # Whatever happens, no server stays behind: not after a stop, and not after seven minutes.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
+    signal.signal(signal.SIGALRM, lambda *_: sys.exit(1))
+    signal.alarm(420)
+    proc = subprocess.Popen([str(server), "-m", str(WEIGHTS / "model.gguf"), "--mmproj", str(WEIGHTS / "mmproj.gguf"),
+                             "--no-mmproj-offload", "--device", "none", "-ngl", "0", "--host", "127.0.0.1", "--port", str(port),
+                             "-c", "8192", "-t", "16", "-np", "1", "--no-webui"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        for _ in range(240):
+            try:
+                with urllib.request.urlopen(base + "/health", timeout=2) as r:
+                    if r.status == 200:
+                        break
+            except (OSError, urllib.error.URLError):
+                pass
+            if proc.poll() is not None:
+                fail("Das Modell für Vorschläge ist nicht gestartet.")
+            time.sleep(0.5)
+        content = [{"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(p.read_bytes()).decode()}} for p in shots]
+        schema = {"type": "object", "properties": {k: {"type": "string", "maxLength": n} for k, n in FIELDS.items()},
+                  "required": list(FIELDS), "additionalProperties": False}
+        rules = RULES % (seconds, "two short sentences" if seconds == 5 else "three or four short sentences")
+        english = assembled(json.loads(ask(
+            [{"role": "system", "content": rules},
+             {"role": "user", "content": content + [{"type": "text", "text": question(asked, len(shots))}]}],
+            500, temperature=0.8, top_p=0.9, seed=int.from_bytes(os.urandom(3), "big"),
+            response_format={"type": "json_schema", "json_schema": {"name": "direction", "strict": True, "schema": schema}})))
+        text = tidy(ask([{"role": "system", "content": TRANSLATE}, {"role": "user", "content": EXAMPLE[0]},
+                         {"role": "assistant", "content": EXAMPLE[1]}, {"role": "user", "content": english}], 400, temperature=0),
+                    asked.get("instead", "")) if english else ""
+    except (OSError, ValueError, KeyError, IndexError):
+        text = ""
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=15)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+    if not text:
+        fail("Es kam kein brauchbarer Vorschlag heraus.")
+    (folder / "idea.json").write_text(json.dumps({"text": text}, ensure_ascii=False))
+
+
+if __name__ == "__main__":
+    main()

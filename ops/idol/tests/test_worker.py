@@ -44,6 +44,15 @@ elif script == "objects.py":
     out.mkdir()
     (out / "mask-0.png").write_bytes(b"\x89PNG mask " + " ".join(args[2:]).encode())
     (out / "masks.json").write_text(json.dumps({"width": 4, "height": 3, "masks": [{"file": "mask-0.png", "box": [0, 0, 2, 2], "share": 0.3}]}))
+elif script == "director.py":
+    import json
+    folder = pathlib.Path(args[0])
+    asked = json.loads((folder / "ask.json").read_text())
+    if asked["instead"] == "kaputt":
+        print("MAG-ERROR Das Modell für Vorschläge ist nicht eingerichtet.", flush=True)
+        sys.exit(2)
+    data = (folder / "input").read_bytes() if (folder / "input").exists() else b""
+    (folder / "idea.json").write_text(json.dumps({"text": json.dumps([asked, len(data)])}))
 elif script == "imagegen.py":
     import json
     folder = pathlib.Path(args[0])
@@ -230,6 +239,13 @@ def main():
         assert base64.b64decode(found["masks"][0]["png"]) == b"\x89PNG mask --point 0.25 0.5" and "file" not in found["masks"][0], found
         assert base64.b64decode(call("POST", "/api/idol/select", PNG)[1]["masks"][0]["png"]).endswith(b"--all")
         assert call("POST", "/api/idol/select?x=2&y=0", PNG)[0] == 400 and call("POST", "/api/idol/select", b"not a picture")[0] == 415
+        # A suggestion for a video: the helper gets the pictures and the texts so far, and nothing of it stays.
+        code, idea = call("POST", "/api/idol/suggest?mode=continue&seconds=10&earlier=eins&earlier=zwei", b"\0\0\0\x18ftypmp42")
+        assert code == 200 and json.loads(idea["text"]) == [{"mode": "continue", "seconds": 10, "use": "first", "earlier": ["eins", "zwei"], "instead": ""}, 12], idea
+        assert json.loads(call("POST", "/api/idol/suggest?mode=picture&use=ref", PNG)[1]["text"])[0]["use"] == "ref"
+        assert json.loads(call("POST", "/api/idol/suggest?mode=words&instead=Schnee", b"")[1]["text"])[1] == 0
+        assert call("POST", "/api/idol/suggest?mode=words&instead=kaputt", b"") == (500, {"error": "Das Modell für Vorschläge ist nicht eingerichtet."})
+        assert [call("POST", "/api/idol/suggest?mode=" + mode, body)[0] for mode, body in (("words", b""), ("nope", PNG), ("continue", PNG), ("picture", b""))] == [400, 400, 415, 413]
         assert [p for p in root.iterdir() if p.name != image["id"]] == [], list(root.iterdir())
         assert call("GET", "/api/idol/health")[1]["resumable"] is True
         # Clocks first. Immediate throttle up, but no downward transition

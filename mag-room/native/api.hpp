@@ -153,14 +153,16 @@ public:
       return http::send_ok(fd);
     }
     if (r.method == "POST" && p == "/api/video/retry") {
-      // Retry only the chosen H3 segment with its stored prompt and duration.
+      // Only the chosen H3 segment again, with its duration and the owner's
+      // new text ({"message", "prompt"}); without one its stored prompt.
       // A continuation reuses its ORIGINAL predecessor (not the completed
       // composite or the latest chat video); the previous result stays intact.
       if (!who.owner()) return http::send_error(fd, 403, "Nur für den Besitzer");
       // A retry may take up to two minutes to enter the GPU queue. The lock
       // prevents two simultaneous taps from creating two expensive jobs.
       std::lock_guard<std::mutex> retry_guard(video_retry_mu_);
-      const std::string message_id = jstr(jparse(r.body), "message");
+      const Val in = jparse(r.body);
+      const std::string message_id = jstr(in, "message");
       Val original;
       if (message_id.empty() || !room_.get(message_id, original) || !original.find("model3d"))
         return http::send_error(fd, 404, "Videoteil nicht gefunden.");
@@ -169,8 +171,9 @@ public:
       if (jstr(m3, "kind") != "video" || jstr(m3, "model") != "h3" ||
           (state != "done" && state != "error" && state != "cancelled"))
         return http::send_error(fd, 409, "Nur abgeschlossene H3-Videoteile können erneut generiert werden.");
-      const std::string prompt = jstr(m3, "prompt");
-      if (trim(prompt).empty()) return http::send_error(fd, 409, "Originalprompt fehlt.");
+      const bool changed = in.find("prompt") != nullptr;
+      const std::string prompt = trim(jstr(changed ? in : m3, "prompt"));
+      if (prompt.empty()) return http::send_error(fd, changed ? 400 : 409, changed ? "Der Text für das Video fehlt." : "Originalprompt fehlt.");
       // Durable idempotency: retain the retry message ID on the source card.
       // On another tap (or after a server restart), return the same ongoing
       // job instead of launching a second GPU job. Once the attempt has
@@ -183,6 +186,9 @@ public:
           previous.find("model3d") &&
           (jstr(previous["model3d"], "state") == "queued" ||
            jstr(previous["model3d"], "state") == "running")) {
+        // Another text is never dropped in silence.
+        if (changed && prompt != trim(jstr(previous["model3d"], "prompt")))
+          return http::send_error(fd, 409, "Dieser Teil wird gerade schon mit einem anderen Text neu generiert. Brich das im Chat ab oder warte, bis es fertig ist.");
         Val out = Val::object();
         out["model3d"] = previous_id;
         out["reused"] = true;
@@ -199,17 +205,7 @@ public:
         Val image;
         const std::string source_file = jstr(m3, "image");
         if (!source_file.empty()) {
-          for (const auto &entry : room_.all()) {
-            if (const Val *atts = entry.find("attachments"); atts && atts->isArr()) {
-              for (const auto &a : atts->asArr()) {
-                if (jstr(a, "file") == source_file && jstr(a, "kind") == "image") {
-                  image = a;
-                  break;
-                }
-              }
-            }
-            if (image.isObj()) break;
-          }
+          image = chat_picture(source_file);
           // Never silently turn image-to-video into text-to-video.
           if (!image.isObj()) return http::send_error(fd, 409, "Ursprungsbild nicht mehr vorhanden.");
         }
@@ -224,6 +220,24 @@ public:
       });
       Val out = Val::object();
       out["model3d"] = id;
+      return http::send_json(fd, 200, out);
+    }
+    if (r.method == "POST" && p == "/api/video/suggest") {
+      // A suggestion for the text of a video, for the field of the page: what
+      // comes next ({"message"}), another version of a part ({"message",
+      // "again"}) or what a picture could do ({"file", "use"}).
+      if (!who.owner()) return http::send_error(fd, 403, "Nur für den Besitzer");
+      const Val in = jparse(r.body);
+      Val image;
+      if (const std::string file = jstr(in, "file"); !file.empty()) {
+        image = chat_picture(file);
+        if (!image.isObj()) return http::send_error(fd, 404, "Bild nicht gefunden");
+      }
+      Val out = Val::object();
+      std::string text;
+      const std::string why = idol_.suggest(jstr(in, "message"), jbool(in, "again", false), image, (int)jnum(in, "seconds", 5), jstr(in, "use", "first"), text);
+      if (!why.empty()) return http::send_error(fd, 409, why);
+      out["text"] = text;
       return http::send_json(fd, 200, out);
     }
     if (r.method == "POST" && p == "/api/video/continue") {
@@ -243,11 +257,7 @@ public:
       // "prompt": what should happen}). Each is a job of the MI50's one line.
       const Val in = jparse(r.body);
       const std::string file = jstr(in, "file"), what = jstr(in, "do");
-      Val image;
-      for (auto &m : room_.all())
-        if (const Val *atts = m.find("attachments"); atts && atts->isArr() && !image.isObj())
-          for (auto &a : atts->asArr())
-            if (jstr(a, "file") == file && jstr(a, "kind") == "image") { image = a; break; }
+      const Val image = chat_picture(file);
       if (!image.isObj()) return http::send_error(fd, 404, "Bild nicht gefunden");
       std::string error, id;
       if (what == "3d") id = idol_.start(image, jstr(in, "quality", "normal"), error);
@@ -833,6 +843,15 @@ private:
     if (kind == "model") return "3D";
     return "Dokumente";
   }
+  // A picture of the chat by its stored file name; not an object when it is gone.
+  Val chat_picture(const std::string &file) {
+    for (const auto &m : room_.all())
+      if (const Val *atts = m.find("attachments"); atts && atts->isArr())
+        for (const auto &a : atts->asArr())
+          if (jstr(a, "file") == file && jstr(a, "kind") == "image") return a;
+    return Val();
+  }
+
   Val chat_files() {
     Val out = Val::array();
     const auto all = room_.all();
@@ -853,6 +872,8 @@ private:
         if (m3) {
           if (!jstr(*m3, "title").empty()) f["title"] = jstr(*m3, "title");
           if (!jstr(*m3, "image").empty()) f["image"] = jstr(*m3, "image");
+          // A finished H3 video can go on from here, too.
+          if (jstr(a, "kind") == "video" && jstr(*m3, "model") == "h3" && jstr(*m3, "state") == "done") f["continue"] = true;
         }
         out.push(f);
       }
@@ -1193,7 +1214,6 @@ private:
         }
       }
       if (const Val *v = in.find("enabled"); v && v->type == Val::BOOL) { b["enabled"] = v->b; disabled = !v->b; }
-      if (const Val *v = in.find("thinking"); v && v->type == Val::BOOL) b["thinking"] = v->b;
       if (const Val *v = in.find("persona"); v && v->type == Val::STR) b["persona"] = clip(v->str, 2000);
     });
     if (!ok) return http::send_error(fd, 503, "Bot-Einstellungen nicht gespeichert.");

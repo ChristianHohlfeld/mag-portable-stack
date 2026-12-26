@@ -240,7 +240,7 @@ Everything the room keeps is below `/var/lib/magbot/room` (`STATE`):
 | `text/<file>.txt` | text read from a document |
 | `wire/<bot>.json` | the bot's append-only prompt log |
 | `agents.json`, `bots.json` | the bots: name, VM, model, pause, plugins, reset or restore in progress |
-| `settings.json` | room settings |
+| `settings.json` | the two room settings, `web` and `assist.auto`; what else an earlier version left there goes at the start |
 | `routines.json` | jobs |
 | `mcp/servers.json`, `mcp/<id>.secret` | plugins and their tokens (0600) |
 | `push_subscriptions.json` | Web Push subscriptions |
@@ -828,7 +828,24 @@ the model that the same shot goes on, and joins: the video so far, then the
 new part without its first frame (the same as the last one), its sound
 shifted by that frame and welded on with 40 ms of crossfade. The new message
 (`continues`, `total_seconds`) holds the whole video; every part is a job of
-the line and resumable. A clip is resumable like every job of the line: the sampler writes its state
+the line and resumable. The sheet is the same from the chat's folder of files.
+A part is made anew (`POST /api/video/retry`, the round arrow at its card)
+with its text there to change: its own predecessor or picture and its length
+stay, the old result stays, and later parts keep the one they went on from.
+While that runs, the same text gives the same job and another one is refused
+in words. All three sheets (picture, going on, anew) have "Vorschlag"
+(`POST /api/video/suggest`): the room collects the picture, or the video and
+the texts of up to six parts before, and the worker (`/api/idol/suggest`)
+runs `director.py` for these seconds: Qwen3-VL-4B-Instruct (Apache-2.0,
+`ops/video/h3/fetch-director.sh`, an own copy, not the phone's service) with
+the model server's llama.cpp on CPUs 28-55, one at a time, never the graphics
+card, never the bot's server. It looks at three pictures of the last eight
+seconds and the very last frame and fills in fixed fields (who, now, action,
+speaker, line, sound) in English, and in a second call puts the text into
+German; free text and German at once were tried and lost the picture or the
+language. It takes 25-50 s and only fills the field: nothing is ordered, what
+was typed comes back with "Mein Text", and in another version of a part its
+spoken line stays word for word. A clip is resumable like every job of the line: the sampler writes its state
 after every step into the job's `h3state` (`sample-state.patch`; sd-cli is
 told by `SD_STATE_DIR`, h3d by the file `jobs/.h3d-state-dir` that the stage
 writes, one clip at a time under the MI50's lock), and a run that finds a

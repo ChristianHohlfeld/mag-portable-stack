@@ -47,3 +47,5 @@ touch .complete
 echo done
 # the small model that writes typed prompts in H3's form (Apache-2.0)
 "$HERE/fetch-rewriter.sh" || echo "rewriter not fetched; h3gen uses its rules" >&2
+# the small model that suggests what happens in a video (Apache-2.0)
+"$HERE/fetch-director.sh" || echo "director not fetched; the page offers no suggestions" >&2

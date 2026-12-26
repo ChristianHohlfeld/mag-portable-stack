@@ -870,6 +870,10 @@ class RoomContract(unittest.TestCase):
         r.start()
         self.assertEqual(sorted(r.state()["settings"]), ["assist", "web"])
         self.assertFalse(r.state()["settings"]["web"])
+        # They are gone from the files, too; so is the switch for thinking.
+        self.assertEqual(json.loads((r.tmp / "state" / "settings.json").read_text()), r.state()["settings"])
+        self.assertNotIn("thinking", json.loads((r.tmp / "state" / "bots.json").read_text())[0])
+        self.assertNotIn("thinking", r.state()["bots"][0])
 
     def test_shell_step_shows_real_command_live_output_and_can_be_cancelled(self):
         r = self.room
@@ -1259,6 +1263,50 @@ class RoomContract(unittest.TestCase):
         time.sleep(0.5)
         self.assertEqual(len(r.lena.chats()), before)
         self.assertEqual(len(r.idol.images), 1)
+
+    def test_a_video_part_is_made_anew_with_a_new_text_and_a_suggestion_knows_the_parts(self):
+        r = self.room
+        message = lambda i: [m for m in r.messages() if m["id"] == i][0]
+        done = lambda i: r.wait(lambda: message(i)["model3d"]["state"] == "done", "video made")
+        photo = r.api("POST", "/api/upload?name=katze.png", raw=PNG)[1]
+        r.api("POST", "/api/message", {"text": "schau", "attachments": [photo["file"]]})
+        r.idle()
+        first = r.api("POST", "/api/image/act", {"file": photo["file"], "do": "video", "prompt": "Die Katze sitzt.", "seconds": 10})[1]["model3d"]
+        done(first)
+        second = r.api("POST", "/api/video/continue", {"message": first, "prompt": "Sie sagt: „Na?“", "seconds": 5})[1]["model3d"]
+        done(second)
+        # The files know which video can go on, and which message that is.
+        self.assertEqual([(f["message"], f.get("continue")) for f in r.api("GET", "/api/files")[1]["files"] if f["kind"] == "video"], [(second, True), (first, True)])
+        # A suggestion: what comes next knows all parts, another version only what came before it, a picture itself.
+        ask = lambda body: (r.api("POST", "/api/video/suggest", body), r.idol.suggested[-1])
+        (code, out), (asked, body) = ask({"message": second, "seconds": 10})
+        self.assertEqual((code, out), (200, {"text": "Die Katze springt. Die Katze sagt: „Hopp!“"}))
+        self.assertEqual((asked, body), ({"mode": "continue", "seconds": "10", "use": "first", "earlier": ["Die Katze sitzt.", "Sie sagt: „Na?“"]}, b"glTF-fake"))
+        _, (asked, _) = ask({"message": second, "again": True})
+        self.assertEqual(asked, {"mode": "continue", "seconds": "5", "use": "first", "earlier": ["Die Katze sitzt."], "instead": "Sie sagt: „Na?“"})
+        _, (asked, body) = ask({"message": first, "again": True})
+        self.assertEqual((asked, body), ({"mode": "picture", "seconds": "10", "use": "first", "instead": "Die Katze sitzt."}, PNG))
+        _, (asked, body) = ask({"file": photo["file"], "seconds": 5, "use": "ref"})
+        self.assertEqual((asked, body), ({"mode": "picture", "seconds": "5", "use": "ref"}, PNG))
+        self.assertEqual((r.api("POST", "/api/video/suggest", {"file": "nope"})[0], r.api("POST", "/api/video/suggest", {"message": "nope"})[0]), (404, 409))
+        self.assertEqual(len(r.idol.videos), 2)   # a suggestion orders nothing
+        # The part anew: with its new text, from the same predecessor; an empty text is refused.
+        self.assertEqual(r.api("POST", "/api/video/retry", {"message": second, "prompt": "  "}), (400, {"error": "Der Text für das Video fehlt."}))
+        r.idol.hold = True
+        again = r.api("POST", "/api/video/retry", {"message": second, "prompt": "Sie sagt: „Los jetzt!“"})[1]["model3d"]
+        self.assertEqual((r.idol.videos[-1][0]["prompt"], r.idol.videos[-1][0]["seconds"], r.idol.videos[-1][0]["continue"]), ("Sie sagt: „Los jetzt!“", "5", "1"))
+        self.assertEqual((message(again)["model3d"]["prompt"], message(again)["model3d"]["continues"]), ("Sie sagt: „Los jetzt!“", first))
+        self.assertEqual(message(second)["model3d"]["prompt"], "Sie sagt: „Na?“")
+        # While it runs: the same text is the same job, another one is refused in words.
+        self.assertEqual(r.api("POST", "/api/video/retry", {"message": second, "prompt": "Sie sagt: „Los jetzt!“"})[1], {"model3d": again, "reused": True})
+        code, why = r.api("POST", "/api/video/retry", {"message": second, "prompt": "Etwas anderes"})
+        self.assertEqual((code, "gerade schon" in why["error"], len(r.idol.videos)), (409, True, 3))
+        r.idol.hold = False
+        done(again)
+        # Without a text it is the stored one, as before.
+        last = r.api("POST", "/api/video/retry", {"message": first})[1]["model3d"]
+        self.assertEqual((r.idol.videos[-1][0]["prompt"], r.idol.videos[-1][0]["seconds"], r.idol.videos[-1][1]), ("Die Katze sitzt.", "10", PNG))
+        done(last)
 
     def test_a_tool_call_written_as_action_json_is_taken_out_of_the_text(self):
         """{"action": "<tool>", ...} written into the answer is not a call.

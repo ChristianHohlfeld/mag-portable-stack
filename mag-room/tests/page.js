@@ -92,8 +92,12 @@ async function main() {
     await close(page);
     // The computer, and a chat answer.
     await sheet(page, '.chip');
-    assert.deepEqual(await page.$$eval('.vm-tabs button', (all) => all.map((n) => n.textContent)), ['Browser', 'Terminal', 'Dateien']);
+    assert.deepEqual(await page.$$eval('.vm-tabs button', (all) => all.map((n) => n.textContent)), ['Browser', 'Terminal', 'Dateien', 'Verwalten']);
     await shot(page, 'computer');
+    await page.click('.vm-tabs button:has-text("Verwalten")');
+    await page.waitForSelector('.vm-view .set:has-text("Zustand") small:has-text("bereit")');
+    assert(await page.isVisible('.vm-view button:has-text("Zurücksetzen")'));
+    await shot(page, 'computer-care');
     await close(page);
     await page.fill('#input', 'Hallo');
     await page.click('#send');
@@ -108,6 +112,31 @@ async function main() {
     await page.click('#send.stop');
     await page.waitForSelector('.chip.ready');
     assert.equal(await page.getAttribute('#send', 'aria-label'), 'Senden');
+    // A finished video: its text can be changed and suggested, and it goes on from the files, too.
+    await page.waitForSelector('.m3 .video-retry');
+    await page.click('.m3 .video-retry');
+    assert.equal(await page.inputValue('.video-ask textarea'), 'Ein Fuchs läuft. Er sagt: „Kalt!“');
+    await page.click('.video-ask button:has-text("Vorschlag")');
+    await page.waitForFunction(() => document.querySelector('.video-ask textarea').value.includes('Hopp!'));
+    await shot(page, 'video-again');
+    await page.click('.video-ask button:has-text("Mein Text")');
+    assert.equal(await page.inputValue('.video-ask textarea'), 'Ein Fuchs läuft. Er sagt: „Kalt!“');
+    await page.fill('.video-ask textarea', 'Ein Fuchs springt.');
+    await page.click('.video-ask button[type="submit"]');
+    await page.waitForSelector('.m3 .head b:has-text("Ein Fuchs springt.")');
+    assert(!(await page.$('.sheet')), 'the sheet closes when it is ordered');
+    await page.waitForFunction(() => document.querySelectorAll('.m3 .video-retry').length === 2);
+    await sheet(page, '#files');
+    await page.click('.file-tile >> nth=0');
+    await page.waitForSelector('.files-acts button:has-text("Fortsetzen")');
+    await shot(page, 'file-video');
+    await page.click('.files-acts button:has-text("Fortsetzen")');
+    await page.waitForSelector('.sheet h2:has-text("Video fortsetzen")');
+    await page.click('.video-ask button:has-text("Vorschlag")');
+    await page.waitForFunction(() => document.querySelector('.video-ask textarea').value.includes('Hopp!'));
+    await shot(page, 'video-continue');
+    await page.click('.video-ask button[type="submit"]');
+    await page.waitForSelector('.m3 small:has-text("fortgesetzt")');
     assert.deepEqual(errors, []);
   } finally {
     await browser.close();

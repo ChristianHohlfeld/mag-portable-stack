@@ -210,6 +210,56 @@ public:
     return id;
   }
 
+  // A suggestion for what happens in a video, for the owner to change before
+  // he orders it (the worker's director.py, a small model on the CPU): what
+  // comes after a finished H3 video (`message_id`), another version of a part
+  // (`again`), or what a picture of the chat (`image`) could do. It gets the
+  // directions of every part so far, oldest first. Orders nothing. Returns ""
+  // with the `text`, or why not, in words.
+  std::string suggest(const std::string &message_id, bool again, const Val &image, int seconds, const std::string &use, std::string &text) {
+    std::string mode = "picture", file = jstr(image, "file"), shown = use, ask;
+    if (!image.isObj()) {
+      Val part;
+      if (!room_.get(message_id, part) || !part.find("model3d") || jstr(part["model3d"], "kind") != "video") return "Video nicht gefunden.";
+      std::string source = message_id;
+      if (again) {
+        const Val &m3 = part["model3d"];
+        ask += "&instead=" + url_encode(clip(jstr(m3, "prompt"), 1500, ""));
+        seconds = (int)jnum(m3, "seconds", 5);
+        source = jstr(m3, "continues");
+        file = jstr(m3, "image");
+        shown = jstr(m3, "use", "first");
+        if (source.empty() && file.empty()) mode = "words";
+      }
+      if (!source.empty()) {
+        mode = "continue";
+        file = "";
+        std::vector<std::string> told;
+        Val at;
+        for (std::string id = source; !id.empty() && told.size() < 6 && room_.get(id, at) && at.find("model3d"); id = jstr(at["model3d"], "continues")) {
+          if (told.empty())
+            if (const Val *atts = at.find("attachments"); atts && atts->isArr())
+              for (auto &a : atts->asArr())
+                if (file.empty() && jstr(a, "kind") == "video") file = jstr(a, "file");
+          told.push_back(clip(jstr(at["model3d"], "prompt"), 800, ""));
+        }
+        for (auto it = told.rbegin(); it != told.rend(); ++it) ask += "&earlier=" + url_encode(*it);
+      }
+    }
+    http::ClientOptions opt = options("POST");
+    if (mode != "words") {
+      const std::string path = file.empty() ? "" : room_.file_path(file);
+      if (path.empty() || !read_file(path, opt.body, 500u << 20) || opt.body.size() < 8) return "Das Bild oder Video dazu fehlt.";
+    }
+    opt.headers.push_back({"Content-Type", "application/octet-stream"});
+    opt.timeout_s = 540;
+    const auto res = http::fetch(room_.cfg.idol_url + "/api/idol/suggest?mode=" + mode + "&seconds=" + (seconds < 10 ? "5" : "10") +
+                                     "&use=" + (shown == "ref" ? "ref" : "first") + ask, opt);
+    const Val out = jparse(res.body);
+    if (res.status == 200 && !(text = trim(jstr(out, "text"))).empty()) return "";
+    return res.error.empty() ? jstr(out, "error", "Es kam kein Vorschlag zustande.") : "Videodienst nicht erreichbar.";
+  }
+
   // A picture from words (FLUX.2 klein on the MI50, in the worker's one
   // queue). The message is there at once with its progress and becomes the
   // picture: an ordinary image of the chat, which the bots see and which can

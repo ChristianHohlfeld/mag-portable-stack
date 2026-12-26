@@ -72,6 +72,7 @@ jobs:
             RoomContract.test_delivery_retry_once_with_attachments_across_restart \
             RoomContract.test_storage_errors_do_not_accept_or_apply_changes \
             RoomContract.test_settings_are_two_switches_and_old_ones_are_gone \
+            RoomContract.test_a_video_part_is_made_anew_with_a_new_text_and_a_suggestion_knows_the_parts \
             RoomContract.test_agent_loop_shortens_latest_result_when_slot_unknown \
             RoomContract.test_agent_loop_uses_verified_slot_headroom_for_current_order \
             RoomContract.test_agent_loop_fits_the_prompt_to_the_context_the_server_names \

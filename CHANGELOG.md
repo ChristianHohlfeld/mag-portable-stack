@@ -8,6 +8,15 @@ hand, a minor version for new features, a patch for fixes.
 
 ## Unreleased
 
+- Videos: "Neu generieren" opens the part's text (with what is spoken) to be
+  changed first, and says so when that part is already being made. "Vorschlag"
+  writes what could happen: a small local model on the CPU looks at the
+  picture or the end of the video and knows the texts of the parts before
+  (`/api/video/suggest`). "Fortsetzen" is also in the folder of files. By hand
+  on a host with H3: `ops/video/h3/fetch-director.sh` once (3.4 GB).
+- Settings: the bot's computer is in one place (a tap on the bot, "Verwalten"),
+  the switch for thinking is gone (measured: slower, no better), and old
+  fields leave `settings.json` and `bots.json` at the start.
 - The stack is one chat with one capable assistant (Chris, 2026-12-25: state
   of the art, no gimmicks, simple settings). The room's engine went from 4,936
   to about 2,500 lines, the page lost a third, the repository about 23,000 net.

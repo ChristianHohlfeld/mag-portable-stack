@@ -4,6 +4,7 @@ done after a few polls. Records deletes and purges."""
 import json
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs
 
 
 class FakeIdol:
@@ -15,6 +16,8 @@ class FakeIdol:
         self.retried = []
         self.images = []    # what was asked to be painted
         self.selected = []  # what was asked about the objects of a photo
+        self.videos = []    # the videos ordered: their query and body
+        self.suggested = [] # the suggestions asked for, the same way
         fake = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -32,7 +35,7 @@ class FakeIdol:
             def do_GET(self):
                 parts = self.path.strip("/").split("/")
                 if parts == ["api", "idol", "health"]:
-                    return self.reply(200, {"ok": True})
+                    return self.reply(200, {"ok": True, "continue": True})
                 job = fake.jobs.get(parts[3]) if len(parts) >= 4 else None
                 if not job:
                     return self.reply(404, {"error": "Job nicht gefunden"})
@@ -65,6 +68,15 @@ class FakeIdol:
                     job_id = "%032x" % (len(fake.jobs) + 1)
                     fake.jobs[job_id] = {"state": "queued", "polls": 0, "quality": "normal", "size": 0, "kind": "image"}
                     return self.reply(202, {"id": job_id, "state": "queued", "kind": "image"})
+                if parts in (["api", "idol", "videos"], ["api", "idol", "suggest"]):
+                    asked = {k: v if k == "earlier" else v[0] for k, v in parse_qs(self.path.partition("?")[2]).items()}
+                    if parts[2] == "suggest":
+                        fake.suggested.append((asked, body))
+                        return self.reply(200, {"text": "Die Katze springt. Die Katze sagt: „Hopp!“"})
+                    fake.videos.append((asked, body))
+                    job_id = "%032x" % (len(fake.jobs) + 1)
+                    fake.jobs[job_id] = {"state": "queued", "polls": 0, "quality": "normal", "size": len(body), "kind": "video"}
+                    return self.reply(202, {"id": job_id, "state": "queued", "kind": "video"})
                 if parts == ["api", "idol", "purge"]:
                     fake.purges += 1
                     fake.jobs.clear()

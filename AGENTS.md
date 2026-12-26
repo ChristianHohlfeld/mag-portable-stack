@@ -145,10 +145,11 @@ OCR for scans, Word, OpenDocument, PowerPoint), orders and results. Pictures it
 knows by name.
 
 Settings are one sheet (`panels.js`), and there is no second place: assistant
-(on/off, name, thinking, instructions, memories, jobs), rights (internet,
+(on/off, name, instructions, memories, jobs), rights (internet,
 work without asking, plugins), this device, system. On the server they are
 `web` and `assist.auto`, the bot's record, `routines.json` and the plugins.
-A tap on the bot in the header opens its computer: browser, terminal, files.
+A tap on the bot in the header opens its computer: browser, terminal, files,
+and "Verwalten" (its saves, a fresh start), which is nowhere else.
 
 Before sending, buying, deleting for good or publishing the bot calls
 `consent`. "Ohne Rückfrage arbeiten" allows everything but buying, which always
@@ -216,6 +217,10 @@ stage ("Noch einmal").
   nothing passed on, marked as made by AI, no training of other models): its
   weights stay on his host, never in this repository, a backup or an installer
   that runs by itself, and every H3 video is marked "KI-generiert · MiniMax H3".
+
+- "Vorschlag" at a video's text: Qwen3-VL-4B (Apache-2.0) for some seconds on
+  CPUs 28-55 (`ops/idol/director.py`). It fills the field and orders nothing;
+  never on the card, the bot's server or the phone's vision service.
 
 Hunyuan models are not to be fetched (licence). This repository is public:
 nothing whose terms forbid commercial use or passing it on goes into it.

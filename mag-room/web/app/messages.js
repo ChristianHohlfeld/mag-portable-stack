@@ -610,24 +610,59 @@
   MAG.videoHint = (pick) => 'HyperFlow H3 Flash (MiniMax H3): mit Ton, ' + pick.seconds + ' s, 480p, als KI-generiert gekennzeichnet. '
     + 'Gesprochenes in Anführungszeichen („…“) wird wörtlich gesprochen, nicht übersetzt. '
     + (pick.seconds > 5 ? 'Dauert etwa dreimal so lange wie 5 s.' : 'Läuft auf der Grafikkarte, wenn sie frei ist.');
-  function makeVideo(a) {
-    MAG.sheet('Video aus dem Bild', (content, _, close) => {
-      const words = el('textarea', { rows: 3, placeholder: 'Was passiert, was hört man? z. B. „dreht sich lächelnd zur Kamera und sagt: Hallo!“' });
-      const go = el('button', { class: 'pill on', type: 'submit' }, MAG.icon('play'), el('b', { text: 'Video erzeugen' }));
-      const hint = el('p', { class: 'hint' }), uses = el('div');
-      const choice = MAG.videoChoice((pick) => { hint.textContent = MAG.videoHint(pick); uses.replaceChildren(choice.uses(true)); });
-      hint.textContent = MAG.videoHint(choice.pick);
-      uses.replaceChildren(choice.uses(true));
-      const form = el('form', { class: 'video-ask', onsubmit: (e) => {
+  // The one sheet for a video's words: a picture that moves, a video that goes
+  // on, a part made anew. `suggest`: what the suggestion needs to know. It
+  // comes from a small model on the server that has seen the picture or the
+  // video's end and read the texts so far; it only fills the field, and what
+  // was written there before comes back with a tap.
+  function videoSheet({ title, picture, text, placeholder, label, choice, uses, hint, send, suggest }) {
+    MAG.sheet(title, (content, _, close) => {
+      const words = el('textarea', { rows: 4, maxLength: 6000, placeholder, value: text || '', 'aria-label': 'Was im Video geschieht' });
+      const go = el('button', { class: 'pill on', type: 'submit' }, MAG.icon('play'), el('b', { text: label }));
+      const line = el('p', { class: 'hint' }), use = el('div'), wait = el('small', { class: 'fine' });
+      const paint = () => { line.textContent = hint(); if (uses) use.replaceChildren(choice.uses(true)); };
+      if (choice) choice.onpick = paint;
+      paint();
+      let mine = null, given = null;
+      const back = el('button', { class: 'pill', type: 'button', hidden: true, text: 'Mein Text', title: 'Den Text von vorher zurückholen', onclick: () => {
+        words.value = mine; mine = given = null; back.hidden = true; words.focus(); } });
+      const idea = el('button', { class: 'pill', type: 'button', title: 'Die KI schlägt vor, was geschieht', onclick: () => {
+        idea.disabled = true;
+        const began = Date.now();
+        const tick = () => { wait.textContent = 'Sieht sich alles an und schreibt … ' + Math.round((Date.now() - began) / 1000) + ' s (meist unter einer Minute)'; };
+        const timer = setInterval(() => (wait.isConnected ? tick() : clearInterval(timer)), 1000);
+        tick();
+        MAG.api('POST', '/api/video/suggest', { ...suggest, ...(choice?.pick || {}) }).then((out) => {
+          if (!words.isConnected) return;
+          if (words.value.trim() && words.value !== given) mine = words.value;
+          words.value = given = out.text;
+          words.style.height = 'auto';
+          words.style.height = Math.min(words.scrollHeight + 2, 320) + 'px';
+          back.hidden = mine === null;
+          idea.querySelector('b').textContent = 'Anderer Vorschlag';
+        }, (x) => { if (words.isConnected) MAG.toast(x.message, true); })
+          .finally(() => { clearInterval(timer); wait.textContent = ''; idea.disabled = false; });
+      } }, MAG.icon('spark'), el('b', { text: 'Vorschlag' }));
+      content.append(el('form', { class: 'video-ask', onsubmit: (e) => {
         e.preventDefault();
+        if (go.disabled) return;
+        if (!words.value.trim()) return void words.focus();
         go.disabled = true;
-        const { seconds, use } = choice.pick;
-        MAG.api('POST', '/api/image/act', { file: a.file, do: 'video', prompt: words.value.trim(), seconds, use })
-          .then(() => { close(); MAG.scrollToEnd(); }, (x) => { go.disabled = false; MAG.toast(x.message, true); });
-      } }, el('img', { src: fileUrl(a), alt: '' }), words, choice.box, uses, hint, go);
-      content.append(form);
+        send(words.value.trim(), choice?.pick).then((out) => {
+          close();
+          if (out?.reused) MAG.toast('Dieser Teil wird mit diesem Text schon neu generiert.');
+          MAG.scrollToEnd();
+        }, (x) => { go.disabled = false; MAG.toast(x.message, true); });
+      } }, picture ? el('img', { src: picture, alt: '' }) : null, words, el('div', { class: 'idea' }, idea, back, wait), choice?.box, uses ? use : null, line, go));
       setTimeout(() => words.focus(), 50);
     });
+  }
+  function makeVideo(a) {
+    const choice = MAG.videoChoice(() => choice.onpick?.());
+    videoSheet({ title: 'Video aus dem Bild', picture: fileUrl(a), label: 'Video erzeugen', choice, uses: true,
+      placeholder: 'Was passiert, was hört man? z. B. „dreht sich lächelnd zur Kamera und sagt: Hallo!“',
+      hint: () => MAG.videoHint(choice.pick), suggest: { file: a.file },
+      send: (prompt, { seconds, use }) => MAG.api('POST', '/api/image/act', { file: a.file, do: 'video', prompt, seconds, use }) });
   }
   function buildAttachment(a) {
     if (a.kind === 'image') {
@@ -739,24 +774,16 @@
   const waiting = (m3) => 'In der Warteschlange' + (m3.ahead > 0 ? ' · ' + (m3.ahead === 1 ? '1 Auftrag' : m3.ahead + ' Aufträge') + ' davor' : '');
   // A picture being painted from words: what was asked, how far it is, and
   // a way to stop it or try again. The picture itself is the message's image.
+  // One part of a video made anew, with its text to change first.
   function retryVideoPart(m) {
-    const button = el('button', {
-      class: 'icon-btn video-retry',
-      type: 'button',
-      title: 'Diesen Videoteil mit demselben Prompt neu generieren',
-      'aria-label': 'Videoteil erneut generieren',
-      onclick: (e) => {
-        const target = e.currentTarget;
-        if (target.disabled) return;
-        target.disabled = true;
-        MAG.api('POST', '/api/video/retry', { message: m.id })
-          .then(() => MAG.scrollToEnd(), (x) => {
-            target.disabled = false;
-            MAG.toast(x.message, true);
-          });
-      }
-    }, MAG.icon('reset'));
-    return button;
+    const remade = () => S.messages.get(S.messages.get(m.id)?.video_retry_id)?.model3d?.state;
+    const open = () => videoSheet({ title: 'Neu generieren', text: m.model3d.prompt, label: 'Neu generieren', placeholder: 'Was passiert, was hört man?',
+      hint: () => (['queued', 'running'].includes(remade()) ? 'Dieser Teil wird gerade schon neu generiert; ein anderer Text geht erst, wenn das fertig oder abgebrochen ist. ' : '')
+        + 'Nur dieser Teil (' + (m.model3d.seconds || 5) + ' s) entsteht neu und kommt als neue Nachricht, das bisherige Video bleibt. Gesprochenes in Anführungszeichen („…“) wird wörtlich gesprochen.',
+      suggest: { message: m.id, again: true },
+      send: (prompt) => MAG.api('POST', '/api/video/retry', { message: m.id, prompt }) });
+    return el('button', { class: 'icon-btn video-retry', type: 'button', title: 'Diesen Videoteil neu generieren, mit änderbarem Text',
+      'aria-label': 'Videoteil erneut generieren', onclick: open }, MAG.icon('reset'));
   }
   function buildPicture(m) {
     const m3 = m.model3d, card = el('div', { class: 'm3 image ' + m3.state });
@@ -790,23 +817,14 @@
     return card;
   }
   function continueVideo(m) {
-    MAG.sheet('Video fortsetzen', (content, _, close) => {
-      const words = el('textarea', { rows: 3, placeholder: 'Was passiert als Nächstes, was hört man? Figuren, Ort und Klang bleiben.' });
-      const go = el('button', { class: 'pill on', type: 'submit' }, MAG.icon('play'), el('b', { text: 'Fortsetzen' }));
-      const hint = el('p', { class: 'hint' });
-      const choice = MAG.videoChoice((pick) => { hint.textContent = continueHint(pick); });
-      const continueHint = (pick) => 'Der neue Teil (' + pick.seconds + ' s) beginnt mit dem letzten Bild; das ganze Video kommt als neue Nachricht, nahtlos zusammengefügt.';
-      hint.textContent = continueHint(choice.pick);
-      const form = el('form', { class: 'video-ask', onsubmit: (e) => {
-        e.preventDefault();
-        go.disabled = true;
-        MAG.api('POST', '/api/video/continue', { message: m.id, prompt: words.value.trim(), seconds: choice.pick.seconds })
-          .then(() => { close(); MAG.scrollToEnd(); }, (x) => { go.disabled = false; MAG.toast(x.message, true); });
-      } }, words, choice.box, hint, go);
-      content.append(form);
-      setTimeout(() => words.focus(), 50);
-    });
+    const choice = MAG.videoChoice(() => choice.onpick?.());
+    videoSheet({ title: 'Video fortsetzen', label: 'Fortsetzen', choice,
+      placeholder: 'Was passiert als Nächstes, was hört man? Figuren, Ort und Klang bleiben.',
+      hint: () => 'Der neue Teil (' + choice.pick.seconds + ' s) beginnt mit dem letzten Bild; das ganze Video kommt als neue Nachricht, nahtlos zusammengefügt.',
+      suggest: { message: m.id },
+      send: (prompt, { seconds }) => MAG.api('POST', '/api/video/continue', { message: m.id, prompt, seconds }) });
   }
+  MAG.continueVideo = continueVideo;   // also from the files (files.js)
   function build3d(m) {
     const m3 = m.model3d, card = el('div', { class: 'm3 ' + m3.state });
     const running = m3.state === 'queued' || m3.state === 'running';

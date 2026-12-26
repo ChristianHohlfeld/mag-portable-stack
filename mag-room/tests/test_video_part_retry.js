@@ -18,7 +18,7 @@ const message = (id, state, extra = {}) => ({
   const idol = read('native/idol.hpp');
   assert.match(api,/p == "\/api\/video\/retry"/);
   assert.match(api,/if \(!who\.owner\(\)\).*403/);
-  assert.match(api,/const std::string prompt = jstr\(m3, "prompt"\)/);
+  assert.match(api,/const std::string prompt = trim\(jstr\(changed \? in : m3, "prompt"\)\)/);
   assert.match(api,/const std::string predecessor = jstr\(m3, "continues"\)/);
   assert.match(api,/idol_\.extend\(predecessor, prompt, "chris", error, seconds\)/);
   assert.match(api,/idol_\.film\(image, prompt, "chris", error, seconds, jstr\(m3, "use", "first"\)\)/);
@@ -73,21 +73,46 @@ const message = (id, state, extra = {}) => ({
   }
   assert.equal(button('vid5'),null,'no retry while original job is running');
   assert.equal(button('img'),null,'no video retry on images');
+  // The button opens a sheet with the text of this part; nothing is ordered yet.
+  const field=()=>d.querySelector('.video-ask textarea');
+  const submit=()=>d.querySelector('.video-ask').dispatchEvent(new w.Event('submit',{cancelable:true}));
   button('vid2').click();
-  button('vid2').click();
-  assert.equal(calls.length,1,'double-click must start only one job');
-  assert.equal(calls[0].method,'POST');
-  assert.equal(calls[0].url,'/api/video/retry');
-  assert.equal(calls[0].body.message,'vid2','exact selected continuation');
-  assert.equal(Object.keys(calls[0].body).length,1,'no altered prompt or unrelated part');
-  assert.equal(button('vid2').disabled,true);
+  assert.equal(calls.length,0,'opening orders nothing');
+  assert.equal(field().value,'Original prompt vid2','its own text, ready to change');
+  field().value='  ';submit();
+  assert.equal(calls.length,0,'an empty text is not sent');
+  field().value='Sie sagt: „Neu!“';
+  submit();submit();
+  assert.equal(calls.length,1,'double submit must start only one job');
+  assert.deepEqual([calls[0].method,calls[0].url],['POST','/api/video/retry']);
+  assert.deepEqual({...calls[0].body},{message:'vid2',prompt:'Sie sagt: „Neu!“'},'exact selected continuation and the new text');
   resolveRequest({});
   await pause();
+  assert.equal(field(),null,'the sheet closes when it is ordered');
+  // A refusal (another text while one is being made) keeps the sheet and the text.
   rejectRequest=true;
   button('vid1').click();
+  field().value='Anders';submit();
   await pause();
-  assert.equal(button('vid1').disabled,false,'re-enable on error');
+  assert.equal(field().value,'Anders','nothing typed is lost');
+  assert.equal(d.querySelector('.video-ask [type="submit"]').disabled,false,'re-enable on error');
   assert.equal(calls.at(-1).body.message,'vid1','independent initial part');
+  // The suggestion fills the field, and the owner's own text comes back.
+  rejectRequest=false;
+  const idea=d.querySelector('.video-ask .idea button');
+  idea.click();idea.click();
+  assert.equal(calls.filter(c=>c.url==='/api/video/suggest').length,1,'one suggestion at a time');
+  assert.deepEqual({...calls.at(-1).body},{message:'vid1',again:true});
+  resolveRequest({text:'Vorschlag eins'});
+  await pause();
+  assert.equal(field().value,'Vorschlag eins');
+  d.querySelectorAll('.video-ask .idea button')[1].click();
+  assert.equal(field().value,'Anders');
+  // A part that is being made anew says so when it is opened.
+  original.video_retry_id='vid5';
+  w.MAG.state.messages.set('vid1',original);
+  button('vid1').click();
+  assert.match(d.querySelector('.video-ask .hint').textContent,/gerade schon neu generiert/);
   dom.window.close();
-  console.log('video part retry: initial + continuation, error/cancel states, owner action, no double submit OK');
+  console.log('video part retry: initial + continuation, error/cancel states, editable text, suggestion, no double submit OK');
 })().catch(err=>{console.error(err);process.exit(1)});

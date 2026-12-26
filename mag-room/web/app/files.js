@@ -72,6 +72,8 @@
       content.append(body || el('p', { class: 'fine', text: 'Für diese Datei gibt es hier keine Vorschau.' }),
         el('p', { class: 'fine', text: [f.title, MAG.name(f.from), when(f.ts), MAG.bytes(f.size)].filter(Boolean).join(' · ') }),
         el('div', { class: 'btns files-acts' },
+          f.continue && MAG.state.you?.role === 'owner' ? el('button', { class: 'pill on', title: 'Das Video ab seinem letzten Bild weiterführen',
+            onclick: () => { close(); done?.(); MAG.continueVideo({ id: f.message }); } }, MAG.icon('play'), 'Fortsetzen') : null,
           el('button', { class: 'pill', onclick: () => MAG.share([f]) }, MAG.icon('share'), 'Teilen'),
           el('a', { class: 'pill', href: fileUrl(f, '?download=1'), download: f.name }, MAG.icon('down'), 'Herunterladen'),
           el('a', { class: 'pill', href: fileUrl(f, '?view=1'), target: '_blank', rel: 'noopener' }, MAG.icon('open'), 'In neuem Tab öffnen'),

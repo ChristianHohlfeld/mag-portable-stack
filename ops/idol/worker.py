@@ -544,6 +544,7 @@ def move(job_id, to):
 
 pending = Line()
 selecting = threading.Lock()   # one photo is looked at at a time
+directing = threading.Lock()   # one suggestion is written at a time
 abort = set()
 
 
@@ -1144,6 +1145,37 @@ def select(data, query):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def suggest(data, asked):
+    """What could happen in a video (director.py: a small model on the CPU,
+    never the MI50 and never the chat's): after the video in `data`, with the
+    picture in it, or from the words alone. Returns (status, answer)."""
+    if not directing.acquire(timeout=60):
+        return 409, {"error": "Es wird gerade schon ein Vorschlag geschrieben."}
+    tmp = Path(tempfile.mkdtemp(prefix="suggest-", dir=ROOT))
+    try:
+        if data:
+            (tmp / "input").write_bytes(data)
+        (tmp / "ask.json").write_text(json.dumps(asked))
+        command = ["nice", "-n", "5", PYTHON, str(Path(__file__).resolve().with_name("director.py")), str(tmp)]
+        if CPUS:
+            command = ["taskset", "-c", CPUS] + command
+        env = dict(os.environ, CUDA_VISIBLE_DEVICES="", HIP_VISIBLE_DEVICES="", TMPDIR=str(tmp), MAG_IDOL_BASE=IDOL_BASE)
+        with open(tmp / "log", "wb") as log:
+            helper = subprocess.Popen(command, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+        try:
+            helper.wait(timeout=450)
+        except subprocess.TimeoutExpired:
+            os.killpg(helper.pid, signal.SIGKILL)   # with the model server it started
+            helper.wait()
+        if (tmp / "idea.json").is_file():
+            return 200, json.loads((tmp / "idea.json").read_text())
+        said = re.findall(r"^MAG-ERROR (.+)$", (tmp / "log").read_text(errors="replace"), re.M)
+        return 500, {"error": said[-1] if said else "Es kam kein Vorschlag zustande."}
+    finally:
+        directing.release()
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 class API(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         pass
@@ -1197,6 +1229,31 @@ class API(BaseHTTPRequestHandler):
             if not is_picture(data):
                 return self.reply(415, {"error": "Nur PNG, JPEG oder WebP erlaubt"})
             return self.reply(*select(data, parse_qs(url.query)))
+        if path == "/api/idol/suggest":
+            # A suggestion for a video's text: ?mode=continue (the body is the
+            # video so far, mp4), picture (the body is the picture, ?use=first|ref)
+            # or words (no body); ?earlier= once per part so far, ?instead= the text
+            # another version is wanted of. Nothing is ordered by it.
+            asked = parse_qs(url.query)
+            mode = asked.get("mode", [""])[0]
+            instead = asked.get("instead", [""])[0].strip()[:1500]
+            try:
+                seconds = 5 if int(asked.get("seconds", ["5"])[0]) < 10 else 10
+                length = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                return self.reply(400, {"error": "Ungültige Anfrage"})
+            if mode not in ("continue", "picture", "words") or (mode == "words" and not instead):
+                return self.reply(400, {"error": "Dafür gibt es keinen Vorschlag: Bild, Video oder Text fehlt."})
+            data = b""
+            if mode != "words":
+                if not 8 <= length <= (MAX_VIDEO_UPLOAD if mode == "continue" else MAX_UPLOAD):
+                    return self.reply(413, {"error": "Das Bild oder Video fehlt oder ist zu groß"})
+                data = self.rfile.read(length)
+                if not (data[4:8] == b"ftyp" if mode == "continue" else is_picture(data)):
+                    return self.reply(415, {"error": "Nur MP4-Videos und PNG, JPEG oder WebP"})
+            return self.reply(*suggest(data, {
+                "mode": mode, "seconds": seconds, "use": "ref" if asked.get("use", ["first"])[0] == "ref" else "first",
+                "earlier": [t.strip()[:800] for t in asked.get("earlier", [])[-6:]], "instead": instead}))
         if path == "/api/idol/images":
             # A picture from words: {"prompt", "width", "height", "seed"}.
             try:

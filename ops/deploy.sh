@@ -259,9 +259,13 @@ if [[ -e $UNITS/mag-agent-drift.timer ]]; then
   rm -f -- "$UNITS/mag-agent-drift.timer" "$UNITS/mag-agent-drift.service" /usr/local/sbin/mag-agent-drift
   soft systemctl daemon-reload
 fi
-# No bot's VM reaches another one's (magbot isolate; a running VM keeps running).
+# What every VM is set up with (magbot audit-proxy): a new one gets it when it is
+# made, those there now, in the background. No bot's VM reaches another one's
+# (magbot isolate; a running VM keeps running).
+[[ ! -d /etc/mag-audit/vm ]] || soft install -m 0644 "$SOURCE/ops/audit/vm-proxy-setup.sh" /etc/mag-audit/vm/vm-proxy-setup.sh
 while read -r id; do
   soft magbot isolate "$id" </dev/null
+  soft systemd-run --quiet --collect --no-block --unit "mag-vm-setup-$id" -p CPUAffinity=28-55 /usr/local/bin/magbot audit-proxy "$id" </dev/null
 done < <(jq -r '.[] | .vm // "" | select(test("^[a-z][a-z0-9-]*$"))' "$STATE/bots.json" 2>/dev/null)
 # forma (mag-forma): the pinned forma build and its MCP bridge for the room's
 # plugins on 127.0.0.1:8797. Off until ops/forma/bootstrap.sh has built it.

@@ -137,6 +137,12 @@ async function main() {
     await shot(page, 'video-continue');
     await page.click('.video-ask button[type="submit"]');
     await page.waitForSelector('.m3 small:has-text("fortgesetzt")');
+    // A continued video goes on again, from the chat.
+    await page.waitForFunction(() => document.querySelectorAll('.att-pic .go-on').length === 3);
+    await page.click('.att-pic .go-on >> nth=2');
+    await page.fill('.video-ask textarea', 'Und weiter.');
+    await page.click('.video-ask button[type="submit"]');
+    await page.waitForSelector('.m3 small:has-text("fortgesetzt, 15 s")');
     assert.deepEqual(errors, []);
   } finally {
     await browser.close();

@@ -36,8 +36,8 @@
   // first word; a GPU that does not is not asked again on this device, and
   // the model is made in WASM instead (it is already downloaded).
   const GPU_LIMIT_MS = 90000;
-  const gpuOk = () => !!navigator.gpu && localStorage.getItem('mag-tts-gpu') !== 'no';
-  function noGpu() { try { localStorage.setItem('mag-tts-gpu', 'no'); } catch {} }
+  const gpuOk = () => !!navigator.gpu && MAG.prefs.getItem('mag-tts-gpu') !== 'no';
+  function noGpu() { try { MAG.prefs.setItem('mag-tts-gpu', 'no'); } catch {} }
   let current = null;
   // One tap reads from that message on: every later message, including ones
   // that arrive or are still streaming, stays in the same chain until Stop.

@@ -1,4 +1,4 @@
-// MAG room: one process, one room, independently managed bots.
+// MAG room: one process, one owner, several bots, each with a conversation and a VM of its own.
 #include "api.hpp"
 
 #include <csignal>
@@ -14,7 +14,14 @@ int main() {
   sigaction(SIGINT, &sa, nullptr);
 
   Config cfg = Config::from_env();
-  Room room(cfg);
+  std::unique_ptr<Room> store;
+  try {
+    store = std::make_unique<Room>(cfg);
+  } catch (const std::exception &e) {
+    logf(std::string("magroom: not started: ") + e.what());
+    return 78;
+  }
+  Room &room = *store;
   vm::Guests guests(room.cfg);
   auth::Gate gate(room.cfg);
   Push push(room.cfg);
@@ -23,11 +30,11 @@ int main() {
   // forma (ops/forma) when the stack runs it: connected by itself.
   plugins.seed_stack(env("MAG_ROOM_FORMA_URL"));
   Engine engine(room, guests, plugins);
-  engine.imagine = [&idol](const std::string &prompt, int w, int h, const std::string &by, std::string &error, const std::string &then_video) { return idol.imagine(prompt, w, h, by, error, then_video); };
+  engine.imagine = [&idol](const std::string &prompt, int w, int h, const std::string &by, std::string &error, const std::string &then_video) { return idol.imagine(by, prompt, w, h, by, error, then_video); };
   // A bot names a picture as the chat shows it; without a name the newest picture.
-  const auto picture = [&room](const std::string &name, std::string &error) {
+  const auto picture = [&room](const std::string &bot, const std::string &name, std::string &error) {
     Val image;
-    for (auto &m : room.all())
+    for (auto &m : room.all(bot))
       if (const Val *atts = m.find("attachments"); atts && atts->isArr())
         for (auto &a : atts->asArr())
           if (jstr(a, "kind") == "image" && (name.empty() || jstr(a, "name") == name || jstr(a, "file") == name)) image = a;
@@ -36,17 +43,21 @@ int main() {
   };
   engine.film = [&idol, picture](const std::string &name, const std::string &prompt, const std::string &by, std::string &error,
                                  int seconds, const std::string &use) {
-    if (trim(name).empty()) return idol.film(Val(), prompt, by, error, seconds); // words alone, with its sound
-    const Val image = picture(name, error);
-    return image.isObj() ? idol.film(image, prompt, by, error, seconds, use) : std::string();
+    if (trim(name).empty()) return idol.film(by, Val(), prompt, by, error, seconds); // words alone, with its sound
+    const Val image = picture(by, name, error);
+    return image.isObj() ? idol.film(by, image, prompt, by, error, seconds, use) : std::string();
   };
   engine.extend = [&idol](const std::string &name, const std::string &prompt, const std::string &by, std::string &error, int seconds) {
-    const std::string from = idol.video_to_continue(trim(name), error);
-    return from.empty() ? std::string() : idol.extend(from, prompt, by, error, seconds);
+    const Val from = idol.video_to_continue(by, trim(name), error);
+    return from.isObj() ? idol.extend(jstr(from, "message"), jstr(from, "file"), prompt, by, error, seconds) : std::string();
   };
-  engine.model = [&idol, picture](const std::string &name, const std::string &quality, std::string &error) {
-    const Val image = picture(name, error);
-    return image.isObj() ? idol.start(image, quality, error) : std::string();
+  engine.model = [&idol, picture](const std::string &name, const std::string &quality, const std::string &by, std::string &error) {
+    const Val image = picture(by, name, error);
+    return image.isObj() ? idol.start(by, image, quality, error) : std::string();
+  };
+  engine.drop_job = [&idol](const Val &m) {
+    const Val *job = m.find("model3d");
+    return job && !jstr(*job, "job").empty() ? idol.drop(jstr(*job, "job")) : std::string();
   };
   // Approvals and jobs: one that is due is a message of the chat to its bot,
   // answered in a normal turn.
@@ -54,7 +65,9 @@ int main() {
   engine.assist = &assist;
   assist.busy = [&engine](const std::string &bot) { return engine.busy(bot); };
   assist.fire = [&room, &engine](const Val &routine) {
+    if (!room.bot(jstr(routine, "bot")).isObj() || engine.removing(jstr(routine, "bot"))) return;
     Val m = Val::object();
+    m["bot"] = jstr(routine, "bot");
     m["from"] = "routine";
     m["role"] = "user";
     m["text"] = "Job »" + jstr(routine, "name") + "«: " + jstr(routine, "instruction");
@@ -87,13 +100,13 @@ int main() {
   idol.on_finished = generation_finished;
   // A notification when an answer took a while (you probably looked away) or failed.
   const int64_t slow_s = 20;
-  engine.on_answer = [&](const std::string &bot, const std::string &text, int64_t seconds, bool failed) {
-    if (failed) push.notify("error", bot, text, "error-" + bot);
-    else if (seconds >= slow_s) push.notify("run", bot, text, "run-" + bot);
+  engine.on_answer = [&](const std::string &bot, const std::string &id, const std::string &text, int64_t seconds, bool failed) {
+    if (failed) push.notify("error", bot, text, "error-" + bot, "/?m=" + id);
+    else if (seconds >= slow_s) push.notify("run", bot, text, "run-" + bot, "/?m=" + id);
   };
   // A bot that waits for a yes or no should not wait unseen.
-  engine.on_approval = [&](const std::string &bot, const std::string &what) {
-    push.notify("approval", bot, "Wartet auf deine Freigabe: " + what, "approval-" + bot);
+  engine.on_approval = [&](const std::string &bot, const std::string &id, const std::string &what) {
+    push.notify("approval", bot, "Wartet auf deine Freigabe: " + what, "approval-" + bot, "/?m=" + id);
   };
 
   const int main_fd = http::listen_on(room.cfg.bind_host, room.cfg.port);

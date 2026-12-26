@@ -35,13 +35,13 @@ def reply(body):
 
 
 guest = fixture.FakeBrowser()
-room = fixture.Room(connect_events=False, MAG_ROOM_BROWSER_ADDR="127.0.0.1:%d" % guest.port)
+room = fixture.Room(connect_events=False, vms=True, MAG_ROOM_BROWSER_ADDR="127.0.0.1:%d" % guest.port)
 try:
     home = pathlib.Path(room.env["MAG_ROOM_GUEST_HOME"])
     home.mkdir(parents=True, exist_ok=True)
     (home / "notiz.txt").write_text("Testinhalt")
     room.lena.reply = reply
-    code = subprocess.run(["node", str(HERE / "workspace.js"), room.url("/"), *sys.argv[1:]], timeout=300).returncode
+    code = subprocess.run(["node", str(HERE / "workspace.js"), room.url("/"), *sys.argv[1:]], timeout=400).returncode
 finally:
     room.close()
     guest.close()

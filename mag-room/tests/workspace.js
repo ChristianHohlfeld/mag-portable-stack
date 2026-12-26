@@ -175,17 +175,73 @@ async function main() {
     await page.click('[data-key="care"]');
     await page.waitForSelector('.vm-view small:has-text("bereit")');
 
-    // More than one bot (only on the page here): each has its own computer, the chat is one.
+    // A break in the connection: who reads further up stays at the same message.
+    await page.setViewportSize({ width: 1280, height: 420 });
     await page.waitForSelector('.chip.ready');
-    assert(await page.isHidden('#shared'));
-    await page.evaluate(() => { MAG.state.bots.push({ ...MAG.state.bots[0], id: 'zwei', name: 'Zwei', vm: '', vm_note: '', site: '' }); });
-    await page.click('#roster button');
-    assert(await page.isVisible('#shared'));
+    await page.hover('#scroll');
+    await page.mouse.wheel(0, -700);
+    await page.waitForTimeout(400);
+    const reading = () => page.evaluate(() => [...document.querySelectorAll('#list > .msg')].map((n) => [n.dataset.id, Math.round(n.getBoundingClientRect().top)]).find(([, top]) => top > 0));
+    const place = await reading();
+    assert(await page.evaluate(() => { const n = document.querySelector('#scroll'); return n.scrollHeight - n.clientHeight - n.scrollTop > 200; }), 'scrolled up');
+    await page.evaluate(() => { document.querySelector('#list > .msg').dataset.old = '1'; MAG.connect(); });
+    await page.waitForFunction(() => !document.querySelector('[data-old]'));
+    const after = await reading();
+    assert(after[0] === place[0] && Math.abs(after[1] - place[1]) <= 2, JSON.stringify([place, after]));
+    await page.setViewportSize({ width: 1280, height: 800 });
+
+    // A second bot, on the phone: its own chat and its own computer.
+    const phone = await open(390);
+    await phone.click('#openBots');
+    await phone.click('#addBot');
+    await phone.fill('.sheet [aria-label="Name des Bots"]', 'Zwei');
+    await shot(phone, 'add-bot');
+    await phone.click('.sheet button[type="submit"]');
+    await text(phone, '#chips .name', 'Zwei');
+    await phone.waitForFunction(() => !MAG.state.messages.size && MAG.state.bot === MAG.selectedBot && MAG.bot(MAG.selectedBot).vm);
+    assert(await phone.isVisible('#empty'));
+    await phone.waitForSelector('.chip.ready');
+    await phone.fill('#input', 'Nur für Zwei');
+    await phone.click('#send');
+    await text(phone, '#list', 'Fertig.');
+    // The desktop shows it in the list and stays in the other chat.
+    await page.waitForSelector('#roster button:has-text("Zwei")');
+    assert(!(await page.textContent('#list')).includes('Nur für Zwei'));
     await page.click('#roster button:has-text("Zwei")');
+    await text(page, '#list', 'Nur für Zwei');
+    assert(!(await page.textContent('#list')).includes('Bitte lange'));
     await text(page, '#desk h2', 'Computer · Zwei');
-    await text(page, '#desk .machine', 'Noch kein Computer');
+    await shot(page, 'two-bots');
+    await page.reload();
+    await page.waitForSelector('.chip.ready');
+    await text(page, '#list', 'Nur für Zwei');   // the device remembers which chat was open
     await page.click('#roster button >> nth=0');
-    await page.waitForSelector('#desk .vm-tabs');
+    await text(page, '#list', 'Bitte lange');
+    // A notification's link opens the chat its message is in.
+    const theirs = await phone.evaluate(() => [...MAG.state.messages.keys()][0]);
+    const linked = await open(1280);
+    await linked.goto(url + '?m=' + theirs);
+    await text(linked, '#list', 'Nur für Zwei');
+    await linked.close();
+    // Removed on the phone, with everything; every open page goes back to the other bot.
+    await page.click('#roster button:has-text("Zwei")');
+    await text(page, '#list', 'Nur für Zwei');
+    await phone.click('#computer');
+    await phone.click('.sheet [data-key="care"]');
+    await phone.click('.sheet button:has-text("Entfernen")');
+    await text(phone, '.dialog', 'Zwei entfernen?');
+    await shot(phone, 'remove-bot');
+    await phone.click('.dialog .danger');
+    for (const one of [phone, page]) {
+      await one.waitForFunction(() => MAG.state.bots.length === 1);
+      await text(one, '#chips .name', 'Gemma');
+      await text(one, '#list', 'Bitte lange');
+      assert(!(await one.textContent('#list')).includes('Nur für Zwei'));
+    }
+    await text(page, '#desk h2', 'Computer · Gemma');
+    await phone.close();
+    await page.click('#desk [data-key="care"]');
+    assert.equal(await page.$('.vm-view button:has-text("Entfernen")'), null, 'the last bot stays');
     assert.deepEqual(errors, []);
   } finally {
     await browser.close();

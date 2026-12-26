@@ -212,8 +212,9 @@ public:
     return "";
   }
 
-  // pause | resume | remove | run; "" or why not.
-  std::string act(const std::string &id, const std::string &what) {
+  // pause | resume | remove | run; "" or why not. `only`: a bot sees and
+  // changes nothing but its own jobs.
+  std::string act(const std::string &id, const std::string &what, const std::string &only = "") {
     Val due;
     {
       std::lock_guard<std::mutex> lk(routines_mu_);
@@ -222,7 +223,8 @@ public:
       Val kept = Val::array();
       bool found = false;
       for (auto &r : all.asArr()) {
-        if (jstr(r, "id") != id && lower(jstr(r, "name")) != lower(id)) { kept.push(r); continue; }
+        const bool named = jstr(r, "id") == id || lower(jstr(r, "name")) == lower(id);
+        if (!named || (!only.empty() && jstr(r, "bot") != only)) { kept.push(r); continue; }
         found = true;
         if (what == "remove") continue;
         Val c = r;
@@ -238,6 +240,22 @@ public:
     publish();
     if (due.isObj() && fire) fire(due);
     return "";
+  }
+
+  // A bot is removed: its jobs go with it. False when they are still on disk.
+  bool drop_bot(const std::string &bot) {
+    {
+      std::lock_guard<std::mutex> lk(routines_mu_);
+      const Val all = read_json(path());
+      if (!all.isArr()) return !exists(path());
+      Val kept = Val::array();
+      for (const auto &r : all.asArr())
+        if (jstr(r, "bot") != bot) kept.push(r);
+      if (kept.size() == all.size()) return true;
+      if (!write_json(path(), kept)) return false;
+    }
+    publish();
+    return true;
   }
 
   static std::string describe_when(const Val &w) {
@@ -256,14 +274,14 @@ public:
     return d + " " + jstr(w, "time");
   }
 
-  std::string list_text() {
+  std::string list_text(const std::string &bot) {
     const Val all = routines();
-    if (all.asArr().empty()) return "Kein Job eingerichtet.";
     std::string out;
     for (auto &r : all.asArr())
-      out += "- " + jstr(r, "name") + " (" + jstr(r, "id") + ", " + jstr(r, "bot") + ", " + describe_when(at(r, "when")) +
-             (jbool(r, "paused") ? ", pausiert" : "") + "): " + clip(jstr(r, "instruction"), 200, "…") + "\n";
-    return out;
+      if (jstr(r, "bot") == bot)
+        out += "- " + jstr(r, "name") + " (" + jstr(r, "id") + ", " + describe_when(at(r, "when")) +
+               (jbool(r, "paused") ? ", pausiert" : "") + "): " + clip(jstr(r, "instruction"), 200, "…") + "\n";
+    return out.empty() ? "Kein Job eingerichtet." : out;
   }
 
 private:

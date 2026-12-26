@@ -20,8 +20,8 @@ const message = (id, state, extra = {}) => ({
   assert.match(api,/if \(!who\.owner\(\)\).*403/);
   assert.match(api,/const std::string prompt = trim\(jstr\(changed \? in : m3, "prompt"\)\)/);
   assert.match(api,/const std::string predecessor = jstr\(m3, "continues"\)/);
-  assert.match(api,/idol_\.extend\(predecessor, prompt, "chris", error, seconds\)/);
-  assert.match(api,/idol_\.film\(image, prompt, "chris", error, seconds, jstr\(m3, "use", "first"\)\)/);
+  assert.match(api,/idol_\.extend\(predecessor, jstr\(m3, "continues_file"\), prompt, "chris", error, seconds\)/);
+  assert.match(api,/idol_\.film\(chat, image, prompt, "chris", error, seconds, jstr\(m3, "use", "first"\)\)/);
   assert.match(api,/Ursprungsbild nicht mehr vorhanden/);
   // Retry idempotence is server-side, not merely a disabled DOM button.
   assert.match(api,/std::mutex video_retry_mu_/);
@@ -113,6 +113,22 @@ const message = (id, state, extra = {}) => ({
   w.MAG.state.messages.set('vid1',original);
   button('vid1').click();
   assert.match(d.querySelector('.video-ask .hint').textContent,/gerade schon neu generiert/);
+  // Every video goes on, also one Chris uploaded and one that is a continuation: with exactly that file.
+  const clip=(file)=>({file,name:file,kind:'video',size:9});
+  w.stream.onmessage({data:JSON.stringify({t:'message',seq:2,m:{id:'up1',from:'chris',role:'user',ts:Date.now(),text:'',attachments:[clip('a.webm'),clip('b.mp4')]}})});
+  w.stream.onmessage({data:JSON.stringify({t:'message',seq:3,m:{...continuation,attachments:[clip('lang.mp4')]}})});
+  w.stream.onmessage({data:JSON.stringify({t:'message',seq:4,m:{...pending,attachments:[clip('halb.mp4')]}})});
+  const on=id=>[...d.querySelectorAll('[data-id="'+id+'"] .go-on')];
+  assert.equal(on('up1').length,2);
+  assert.equal(on('vid2').length,1,'one button, at the video');
+  assert.equal(on('vid5').length,0,'not while it is being made');
+  on('up1')[1].click();
+  d.querySelector('.video-ask .idea button').click();
+  assert.deepEqual({...calls.at(-1).body},{message:'up1',video:'b.mp4',seconds:5,use:'first'});
+  resolveRequest({text:'Weiter.'});
+  await pause();
+  submit();
+  assert.deepEqual([calls.at(-1).url,{...calls.at(-1).body}],['/api/video/continue',{message:'up1',video:'b.mp4',prompt:'Weiter.',seconds:5}]);
   dom.window.close();
   console.log('video part retry: initial + continuation, error/cancel states, editable text, suggestion, no double submit OK');
 })().catch(err=>{console.error(err);process.exit(1)});

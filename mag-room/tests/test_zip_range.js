@@ -17,7 +17,7 @@ assert(!section.includes('http::write_all(fd,'),'no direct streaming ZIP');
 assert(api.includes('filename=\\\"') || api.includes('filename=\\\"'), 'quoted ASCII filename');
 assert(api.includes('filename*=UTF-8'), 'RFC5987 name preserved');
 assert(ui.includes("const zip = el('a'"), 'native browser download without blob');
-assert(ui.includes("zip.href = '/api/files.zip?snapshot='"), 'download manager receives immutable URL');
+assert(ui.includes("zip.href = '/api/files.zip?bot=' + encodeURIComponent(bot) + '&snapshot='"), 'download manager receives immutable URL');
 assert(!ui.includes('response.blob()'), 'large ZIP never duplicated in page memory');
 assert(!ui.includes('URL.createObjectURL(blob)'), 'no synthetic blob download');
 console.log('ZIP: temp-file Range response, dual Content-Disposition, single fetch and toast OK');

@@ -101,7 +101,7 @@ public:
       if (starts_with(p, "/api/file/") && ends_with(p, "/thumb")) return file_thumb(fd, url_decode(p.substr(10, p.size() - 10 - 6)));
       if (starts_with(p, "/api/file/") && ends_with(p, "/excerpt")) return file_excerpt(fd, url_decode(p.substr(10, p.size() - 10 - 8)));
       if (starts_with(p, "/api/file/")) return file(fd, r);
-      if (p == "/api/files") return files(fd);
+      if (p == "/api/files") return files(fd, r);
       if (p == "/api/files.zip") return files_zip(fd, r);
       if (starts_with(p, "/api/screen/")) return screen(fd, r);
       if (p == "/api/push/vapid") return http::send_json(fd, 200, push_.vapid());
@@ -196,11 +196,13 @@ public:
       }
       const int seconds = (int)jnum(m3, "seconds", 5);
       std::string error, id;
-      const std::string predecessor = jstr(m3, "continues");
+      const std::string predecessor = jstr(m3, "continues"), chat = jstr(original, "bot");
       if (!predecessor.empty()) {
         // extend reads the stored predecessor's video file and appends exactly
         // this segment once, with a newly sampled seed.
-        id = idol_.extend(predecessor, prompt, "chris", error, seconds);
+        Val before;
+        if (!room_.get(predecessor, before)) return http::send_error(fd, 409, "Das Video, an das dieser Teil anschließt, ist gelöscht.");
+        id = idol_.extend(predecessor, jstr(m3, "continues_file"), prompt, "chris", error, seconds);
       } else {
         Val image;
         const std::string source_file = jstr(m3, "image");
@@ -209,7 +211,7 @@ public:
           // Never silently turn image-to-video into text-to-video.
           if (!image.isObj()) return http::send_error(fd, 409, "Ursprungsbild nicht mehr vorhanden.");
         }
-        id = idol_.film(image, prompt, "chris", error, seconds, jstr(m3, "use", "first"));
+        id = idol_.film(chat, image, prompt, "chris", error, seconds, jstr(m3, "use", "first"));
       }
       if (id.empty()) return http::send_error(fd, 409, error.empty() ? "Videoteil konnte nicht neu gestartet werden." : error);
       // The worker already created the retry room message; write its ID
@@ -224,8 +226,9 @@ public:
     }
     if (r.method == "POST" && p == "/api/video/suggest") {
       // A suggestion for the text of a video, for the field of the page: what
-      // comes next ({"message"}), another version of a part ({"message",
-      // "again"}) or what a picture could do ({"file", "use"}).
+      // comes next ({"message", "video": which of its files}), another version
+      // of a part ({"message", "again"}) or what a picture could do ({"file",
+      // "use"}).
       if (!who.owner()) return http::send_error(fd, 403, "Nur für den Besitzer");
       const Val in = jparse(r.body);
       Val image;
@@ -235,17 +238,18 @@ public:
       }
       Val out = Val::object();
       std::string text;
-      const std::string why = idol_.suggest(jstr(in, "message"), jbool(in, "again", false), image, (int)jnum(in, "seconds", 5), jstr(in, "use", "first"), text);
+      const std::string why = idol_.suggest(jstr(in, "message"), jstr(in, "video"), jbool(in, "again", false), image, (int)jnum(in, "seconds", 5), jstr(in, "use", "first"), text);
       if (!why.empty()) return http::send_error(fd, 409, why);
       out["text"] = text;
       return http::send_json(fd, 200, out);
     }
     if (r.method == "POST" && p == "/api/video/continue") {
-      // An H3 video goes on ({"message", "prompt", "seconds"}): a new part from
-      // its last frame, and a new message with the whole video, joined.
+      // A video goes on ({"message", "video": which of its files, "prompt",
+      // "seconds"}): a new part from its last frame, and a new message with the
+      // whole video, joined.
       const Val in = jparse(r.body);
       std::string error;
-      const std::string id = idol_.extend(jstr(in, "message"), jstr(in, "prompt"), "chris", error, (int)jnum(in, "seconds", 5));
+      const std::string id = idol_.extend(jstr(in, "message"), jstr(in, "video"), jstr(in, "prompt"), "chris", error, (int)jnum(in, "seconds", 5));
       if (id.empty()) return http::send_error(fd, 409, error.empty() ? "Der Auftrag wurde abgelehnt." : error);
       Val out = Val::object();
       out["model3d"] = id;
@@ -259,9 +263,10 @@ public:
       const std::string file = jstr(in, "file"), what = jstr(in, "do");
       const Val image = chat_picture(file);
       if (!image.isObj()) return http::send_error(fd, 404, "Bild nicht gefunden");
+      const std::string chat = room_.bot_of_file(file); // the result belongs where the picture is
       std::string error, id;
-      if (what == "3d") id = idol_.start(image, jstr(in, "quality", "normal"), error);
-      else if (what == "video") id = idol_.film(image, jstr(in, "prompt"), "chris", error, (int)jnum(in, "seconds", 5), jstr(in, "use", "first"));
+      if (what == "3d") id = idol_.start(chat, image, jstr(in, "quality", "normal"), error);
+      else if (what == "video") id = idol_.film(chat, image, jstr(in, "prompt"), "chris", error, (int)jnum(in, "seconds", 5), jstr(in, "use", "first"));
       else return http::send_error(fd, 400, "3d oder video");
       if (id.empty()) return http::send_error(fd, 409, error.empty() ? "Der Auftrag wurde abgelehnt." : error);
       Val out = Val::object();
@@ -296,7 +301,19 @@ public:
 
     // Destructive or configuring: the owner only.
     if (!who.owner()) return http::send_error(fd, 403, "Nur für den Besitzer");
-    if (r.method == "POST" && p == "/api/room/clear") return clear(fd);
+    if (r.method == "POST" && p == "/api/room/clear") return clear(fd, r);
+    if (r.method == "POST" && p == "/api/bots") return add_bot(fd, r);
+    if (r.method == "DELETE" && starts_with(p, "/api/bot/") && p.find('/', 9) == std::string::npos) {
+      // The bot with everything that is its own, for good (Engine::remove_bot).
+      // It goes on in the background; its record says how far it is.
+      const std::string id = bot_of(p);
+      if (!room_.bot(id).isObj()) return http::send_error(fd, 404, "Bot nicht gefunden");
+      const std::string why = engine_.remove_bot(id);
+      return why.empty() ? http::send_ok(fd) : http::send_error(fd, 409, why);
+    }
+    // A bot that is being removed takes no more orders.
+    if (r.method != "GET" && (starts_with(p, "/api/bot/") || starts_with(p, "/api/vm/")) && engine_.removing(bot_of("/api/bot/" + p.substr(p.find('/', 5) + 1))))
+      return http::send_error(fd, 409, "Der Bot wird gerade entfernt");
     if (r.method == "DELETE" && starts_with(p, "/api/message/")) return remove(fd, p.substr(13));
     if (r.method == "PUT" && p == "/api/settings") return put_settings(fd, r);
     if (r.method == "PUT" && starts_with(p, "/api/bot/")) return put_bot(fd, r);
@@ -471,7 +488,7 @@ private:
     const std::string v = "?v=" + web_;
     const std::string body =
         "{\"name\":\"MAG\",\"short_name\":\"MAG\",\"start_url\":\"/\",\"scope\":\"/\",\"display\":\"standalone\","
-        "\"background_color\":\"#17181b\",\"theme_color\":\"#17181b\",\"lang\":\"de\","
+        "\"background_color\":\"#121212\",\"theme_color\":\"#121212\",\"lang\":\"de\","
         // MAG in the system's share menu: pictures, videos, sounds, PDFs, any
         // file, a link or words (sw.js takes them, the page sends them).
         "\"share_target\":{\"action\":\"/share\",\"method\":\"POST\",\"enctype\":\"multipart/form-data\","
@@ -499,13 +516,25 @@ private:
   }
 
   // ---- state and events ---------------------------------------------------
+  // Whose conversation a request is about: ?bot=, or the one a message is in
+  // (?m=, where a notification leads), else the first bot's.
+  std::string chat_of(const http::Request &r) {
+    Val m;
+    if (const std::string id = r.param("m"); !id.empty() && room_.get(id, m)) return jstr(m, "bot");
+    if (const std::string bot = r.param("bot"); room_.bot(bot).isObj()) return bot;
+    const Val all = room_.bots();
+    return all.asArr().empty() ? "" : jstr(all.asArr()[0], "id");
+  }
+
   void state(int fd, const http::Request &r, const auth::Actor &who) {
     uint64_t seq = 0;
     bool more = false;
     size_t limit = (size_t)atoi(r.param("limit").c_str());
     if (limit < 1 || limit > 500) limit = 120;
+    const std::string bot = chat_of(r);
     Val v = Val::object();
-    v["messages"] = room_.page("", limit, &seq, &more);
+    v["bot"] = bot; // whose conversation this is
+    v["messages"] = room_.page(bot, "", limit, &seq, &more);
     v["seq"] = (double)seq;
     v["more"] = more;
     v["version"] = version_;
@@ -531,7 +560,7 @@ private:
     size_t limit = (size_t)atoi(r.param("limit").c_str());
     if (limit < 1 || limit > 500) limit = 120;
     Val v = Val::object();
-    v["messages"] = room_.page(r.param("before"), limit, nullptr, &more);
+    v["messages"] = room_.page(chat_of(r), r.param("before"), limit, nullptr, &more);
     v["more"] = more;
     http::send_json(fd, 200, v);
   }
@@ -574,7 +603,13 @@ private:
     std::string text = trim(jstr(in, "text"));
     if (text.size() > 64000) return http::send_error(fd, 413, "Nachricht zu lang");
     const std::string mode = jstr(in, "mode");
+    // The bot it is written to; a page from before there were several names none.
+    std::string bot = jstr(in, "bot");
+    if (bot.empty()) bot = jstr(room_.bots().asArr()[0], "id");
+    if (!room_.bot(bot).isObj()) return http::send_error(fd, 404, "Diesen Bot gibt es nicht mehr.");
+    if (engine_.removing(bot)) return http::send_error(fd, 409, "Der Bot wird gerade entfernt.");
     Val m = Val::object();
+    m["bot"] = bot;
     m["from"] = "chris";
     m["role"] = "user";
     m["name"] = who.name;
@@ -606,21 +641,8 @@ private:
       std::string error;
       const std::string shape = jstr(in, "shape", "square");
       const int w = shape == "wide" ? 1344 : shape == "tall" ? 768 : 1024, h = shape == "wide" ? 768 : shape == "tall" ? 1344 : 1024;
-      out["model3d"] = idol_.imagine(jstr(in, "text"), w, h, "chris", error);
-      if (!error.empty()) {
-        Val note = Val::object(), m3 = Val::object();
-        note["from"] = "idol";
-        note["role"] = "service";
-        note["state"] = "error";
-        note["silent"] = true;
-        note["text"] = "";
-        m3["kind"] = "image";
-        m3["state"] = "error";
-        m3["error"] = error;
-        m3["stage"] = "Fehler";
-        note["model3d"] = m3;
-        room_.add(note);
-      }
+      out["model3d"] = idol_.imagine(bot, jstr(in, "text"), w, h, "chris", error);
+      if (!error.empty()) refused(bot, "image", error);
     }
     if (mode == "video") {
       // With a picture the video starts from it (or has it as its figure);
@@ -631,22 +653,9 @@ private:
       std::string error;
       const int seconds = (int)jnum(in, "seconds", 5);
       if (trim(jstr(in, "text")).empty()) error = "Was soll im Video geschehen?";
-      else if (image) out["model3d"] = idol_.film(*image, jstr(in, "text"), "chris", error, seconds, jstr(in, "use", "first"));
-      else out["model3d"] = idol_.film(Val(), jstr(in, "text"), "chris", error, seconds);
-      if (!error.empty()) {
-        Val note = Val::object(), m3 = Val::object();
-        note["from"] = "idol";
-        note["role"] = "service";
-        note["state"] = "error";
-        note["silent"] = true;
-        note["text"] = "";
-        m3["kind"] = "video";
-        m3["state"] = "error";
-        m3["error"] = error;
-        m3["stage"] = "Fehler";
-        note["model3d"] = m3;
-        room_.add(note);
-      }
+      else if (image) out["model3d"] = idol_.film(bot, *image, jstr(in, "text"), "chris", error, seconds, jstr(in, "use", "first"));
+      else out["model3d"] = idol_.film(bot, Val(), jstr(in, "text"), "chris", error, seconds);
+      if (!error.empty()) refused(bot, "video", error);
     }
     if (mode == "3d") {
       const Val *image = nullptr;
@@ -655,28 +664,31 @@ private:
       std::string error;
       if (!image) error = "Für Foto zu 3D wird ein Bild gebraucht.";
       // The photo is ordered as it is (Chris: no splitting unasked); what he chose in "Objekt wählen" is a photo of its own.
-      else out["model3d"] = idol_.start(*image, jstr(in, "quality", "normal"), error);
-      if (!error.empty()) {
-        Val note = Val::object();
-        note["from"] = "idol";
-        note["role"] = "service";
-        note["state"] = "error";
-        note["silent"] = true;
-        note["text"] = "";
-        Val m3 = Val::object();
-        m3["state"] = "error";
-        m3["error"] = error;
-        m3["stage"] = "Fehler";
-        note["model3d"] = m3;
-        room_.add(note);
-      }
+      else out["model3d"] = idol_.start(bot, *image, jstr(in, "quality", "normal"), error);
+      if (!error.empty()) refused(bot, "", error);
     } else if (mode != "image" && mode != "video") {
       // A picture or a video is an order for the worker, like a 3D order above:
       // the bot reads it as context and is not asked, so it does not answer
       // and does not order the same thing again.
-      engine_.on_human();
+      engine_.on_human(bot);
     }
     http::send_json(fd, 201, out);
+  }
+  // An order the graphics card's worker did not take: the chat says why.
+  void refused(const std::string &bot, const std::string &kind, const std::string &error) {
+    Val note = Val::object(), m3 = Val::object();
+    note["bot"] = bot;
+    note["from"] = "idol";
+    note["role"] = "service";
+    note["state"] = "error";
+    note["silent"] = true;
+    note["text"] = "";
+    if (!kind.empty()) m3["kind"] = kind;
+    m3["state"] = "error";
+    m3["error"] = error;
+    m3["stage"] = "Fehler";
+    note["model3d"] = m3;
+    room_.add(note);
   }
 
   void post_stop(int fd, const http::Request &r) {
@@ -688,19 +700,27 @@ private:
     if (!is_id(id)) return http::send_error(fd, 400, "Ungültige Nachricht");
     Val removed;
     if (!room_.remove(id, &removed)) return http::send_error(fd, 404, "Nachricht nicht gefunden");
-    idol_.forget(removed);
+    idol_.forget({removed});
     engine_.forget(id);
     http::send_ok(fd);
   }
 
-  void clear(int fd) {
+  // The conversation with one bot ({"bot"}) is emptied; the others stay.
+  void clear(int fd, const http::Request &r) {
+    const Val all = room_.bots();
+    std::string bot = jstr(jparse(r.body), "bot");
+    if (bot.empty() && all.size() == 1) bot = jstr(all.asArr()[0], "id");
+    if (!room_.bot(bot).isObj()) return http::send_error(fd, 404, "Bot nicht gefunden");
+    if (engine_.removing(bot)) return http::send_error(fd, 409, "Der Bot wird gerade entfernt.");
     std::vector<Val> removed;
-    Val report = engine_.clear(&removed);
-    idol_.purge();
+    const std::string report = engine_.clear(bot, &removed);
+    if (all.size() == 1) idol_.purge(); // also what no message names any more
+    else idol_.forget(removed);
     Val v = Val::object();
     v["ok"] = true;
     v["removed"] = (double)removed.size();
-    v["bots"] = report;
+    v["bots"] = Val::object();
+    v["bots"][bot] = report;
     http::send_json(fd, 200, v);
   }
 
@@ -852,13 +872,14 @@ private:
     return Val();
   }
 
-  Val chat_files() {
+  Val chat_files(const std::string &bot) {
     Val out = Val::array();
-    const auto all = room_.all();
+    const auto all = room_.all(bot);
     for (auto m = all.rbegin(); m != all.rend(); ++m) {
       const Val *atts = m->find("attachments");
       if (!atts || !atts->isArr()) continue;
       const Val *m3 = m->find("model3d");
+      const bool finished = !Idol::videos_of(*m).empty();
       for (auto &a : atts->asArr()) {
         if (jstr(a, "file").empty()) continue;
         Val f = Val::object();
@@ -872,17 +893,17 @@ private:
         if (m3) {
           if (!jstr(*m3, "title").empty()) f["title"] = jstr(*m3, "title");
           if (!jstr(*m3, "image").empty()) f["image"] = jstr(*m3, "image");
-          // A finished H3 video can go on from here, too.
-          if (jstr(a, "kind") == "video" && jstr(*m3, "model") == "h3" && jstr(*m3, "state") == "done") f["continue"] = true;
         }
+        // Every finished video can go on from here, too.
+        if (finished && jstr(a, "kind") == "video") f["continue"] = true;
         out.push(f);
       }
     }
     return out;
   }
-  void files(int fd) {
+  void files(int fd, const http::Request &r) {
     Val v = Val::object();
-    v["files"] = chat_files();
+    v["files"] = chat_files(chat_of(r));
     http::send_json(fd, 200, v);
   }
   // Immutable ZIP snapshots: a download URL always identifies one archive,
@@ -903,7 +924,8 @@ private:
       return http::send_error(fd, 400, "Ungültige ZIP-ID");
     // Legacy links without an explicit snapshot remain usable; each canonical
     // selection gets a stable archive within the same retention window.
-    std::string selection = token + "\n";
+    const std::string chat = chat_of(r);
+    std::string selection = token + "\n" + chat + "\n";
     for (const auto &id : wanted) selection += id + "\n";
     const std::string key = sha256_hex(selection);
     const std::string cache = room_.cfg.state_dir + "/zip-downloads";
@@ -943,7 +965,7 @@ private:
         };
         std::vector<Entry> entries;
         std::set<std::string> names;
-        for (auto &f : chat_files().asArr()) {
+        for (auto &f : chat_files(chat).asArr()) {
           const std::string stored = jstr(f, "file");
           if (!wanted.empty() && !wanted.count(stored)) continue;
           const std::string path = room_.file_path(stored);
@@ -1184,6 +1206,17 @@ private:
     return rest.substr(0, rest.find('/'));
   }
 
+  // A new bot ({"name"}): it can be written to at once, its VM follows.
+  void add_bot(int fd, const http::Request &r) {
+    const std::string name = trim(jstr(jparse(r.body), "name"));
+    if (const std::string problem = site::name_problem(name); !problem.empty()) return http::send_error(fd, 400, problem);
+    Val made;
+    if (const std::string why = engine_.add_bot(name, made); !why.empty()) return http::send_error(fd, 409, why);
+    Val out = Val::object();
+    out["id"] = jstr(made, "id");
+    http::send_json(fd, 201, out);
+  }
+
   void put_bot(int fd, const http::Request &r) {
     const Val in = jparse(r.body);
     const std::string id = bot_of(r.path);
@@ -1196,6 +1229,8 @@ private:
       slug = lower(rename);
       const std::string problem = site::name_problem(rename);
       if (!problem.empty()) return http::send_error(fd, 400, problem);
+      for (const auto &other : room_.bots().asArr())
+        if (jstr(other, "id") != id && lower(jstr(other, "name")) == slug) return http::send_error(fd, 409, "Diesen Namen hat schon ein Bot.");
     }
     bool disabled = false, renamed = false;
     const bool ok = room_.update_bot(id, [&](Val &b) {
@@ -1326,7 +1361,11 @@ private:
   }
 
   // ---- the bots' browsers (live view) ------------------------------------
-  std::string vm_of(const std::string &bot) { return jstr(room_.bot(bot), "vm"); }
+  // "" also while the bot is removed: nobody may bring its VM's keys back.
+  std::string vm_of(const std::string &bot) {
+    const Val me = room_.bot(bot);
+    return me.find("removing") ? "" : jstr(me, "vm");
+  }
 
   void screen(int fd, const http::Request &r) {
     const std::string vm = vm_of(r.path.substr(12));
@@ -1503,7 +1542,7 @@ private:
     std::vector<std::string> vms;
     const Val bots = room_.bots();
     for (auto &b : bots.asArr())
-      if (vm::valid_name(jstr(b, "vm"))) vms.push_back(jstr(b, "vm"));
+      if (vm::valid_name(jstr(b, "vm")) && !b.find("removing")) vms.push_back(jstr(b, "vm"));
     const std::string vm = guests_.vm_for_token(token, vms);
     if (vm.empty()) return http::send_error(fd, 401, "Bridge token required");
     std::string bot;
@@ -1514,7 +1553,8 @@ private:
     if (r.method == "GET" && starts_with(r.path, "/files/")) {
       const std::string stored = url_decode(r.path.substr(7));
       std::string path = room_.file_path(stored);
-      if (path.empty() || !exists(path)) return http::send_error(fd, 404, "Unknown file");
+      // A bot reads the files of its own conversation, no other's.
+      if (path.empty() || !exists(path) || room_.bot_of_file(stored) != bot) return http::send_error(fd, 404, "Unknown file");
       // ?text=1: what the document says, as plain text (made by the engine).
       if (r.param("text") == "1") path = room_.cfg.state_dir + "/text/" + stored + ".txt";
       if (!exists(path)) return http::send_error(fd, 404, "No text");

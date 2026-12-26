@@ -40,6 +40,7 @@
   function stateOf(b) {
     const m = b?.model || {}, f = m.model || {};
     if (!b) return ['off', 'nicht erreichbar'];
+    if (b.removing) return b.removing.state === 'failed' ? ['bad', 'Entfernen fehlgeschlagen'] : ['wait', 'wird entfernt'];
     if (b.training) return ['wait', 'Training hat Vorrang'];
     if (!b.enabled || m.state === 'stopped') return ['off', 'aus'];
     switch (m.state) {
@@ -77,13 +78,14 @@
     chip.setAttribute('aria-label', chip.title);
     chip.querySelector('.name').textContent = b.name;
     chip.querySelector('.state').textContent = cls === 'ready' ? '' : text;
-    $('#clear').hidden = false;
+    $('#clear').hidden = !!b.removing;
     $('.sheet')?.refresh?.();
   }
 
   async function clearRoom() {
-    if (!(await MAG.confirm('Chat leeren?', 'Alle Nachrichten und Dateien des Chats werden gelöscht, und ' + (S.bots.length > 1 ? 'alle Bots vergessen' : (bot()?.name || 'der Assistent') + ' vergisst') + ' das Gespräch. Erinnerungen, Jobs und der Computer bleiben.', 'Leeren', true))) return;
-    const out = await call('POST', '/api/room/clear', {}).catch(() => null);
+    const b = bot();
+    if (!b || !(await MAG.confirm('Chat mit ' + b.name + ' leeren?', 'Alle Nachrichten und Dateien dieses Chats werden gelöscht, und ' + b.name + ' vergisst das Gespräch. Erinnerungen, Jobs und der Computer bleiben.', 'Leeren', true))) return;
+    const out = await call('POST', '/api/room/clear', { bot: b.id }).catch(() => null);
     if (!out) return;
     const failed = Object.values(out.bots || {}).filter((v) => v !== 'ok' && v !== 'offline');
     MAG.toast(failed.length ? 'Chat geleert, Kontext nicht: ' + failed[0] : 'Chat geleert', failed.length > 0);
@@ -93,8 +95,8 @@
   const desktop = matchMedia('(min-width: 900px)');
   const desk = $('#desk'), rail = $('#rail'), roster = $('#roster'), togglePC = $('#computer');
   // Beside the chat it is open until Chris closes it; this device remembers that.
-  let panel, expanded = localStorage.getItem('mag-computer') !== 'closed', live, mounted, activeTab = 'browser';
-  const expand = (on) => { expanded = on; localStorage.setItem('mag-computer', on ? 'open' : 'closed'); };
+  let panel, expanded = MAG.prefs.getItem('mag-computer') !== 'closed', live, mounted, activeTab = 'browser';
+  const expand = (on) => { expanded = on; MAG.prefs.setItem('mag-computer', on ? 'open' : 'closed'); };
   MAG.watching = (id) => panel === desk && activeTab === 'browser' && MAG.selectedBot === id;
   const nodes = new Map();
   function drawer(open) {
@@ -118,9 +120,9 @@
     paintTop();
   });
   function paintWorkspace(b) {
-    MAG.selectedBot = b?.id;
+    MAG.selectedBot ||= b?.id;
     togglePC.disabled = !b;
-    $('#shared').hidden = S.bots.length < 2;
+    $('#addBot').hidden = !b || S.you.role !== 'owner';
     for (const [id, node] of nodes) {
       if (!MAG.bot(id)) { node.remove(); nodes.delete(id); }
     }
@@ -129,9 +131,8 @@
       let node = nodes.get(id);
       if (!node) {
         node = el('button', { type: 'button', onclick: () => {
-          MAG.selectedBot = id;
           if (!desktop.matches) drawer(false);
-          paintTop();
+          MAG.select(id);
           if (desktop.matches) computerSheet();
         } }, el('span'), el('b'), el('small'));
         nodes.set(id, node);
@@ -187,12 +188,15 @@
     refreshComputer();
     clock = setInterval(updateTimes, 1000);
   }
-  const noteOf = (b) => b.vm_note + '|' + b.reset?.state;
+  // What the view of a bot's computer depends on beside the computer itself.
+  const noteOf = (b) => b.removing ? ['removing', b.removing.state, b.removing.step, b.removing.error].join('|')
+    : b.vm ? '' : b.vm_note + '|' + b.reset?.state;
   function refreshComputer() {
     const b = bot();
-    panel.querySelector('h2').textContent = 'Computer · ' + b.name;
+    const title = panel.querySelector('h2');
+    if (title.textContent !== 'Computer · ' + b.name) title.textContent = 'Computer · ' + b.name;
     // Busy, phase, settings and step output never invalidate the mounted VM.
-    if (mounted?.id === b.id && mounted.vm === b.vm && (b.vm || mounted.note === noteOf(b))) {
+    if (mounted?.id === b.id && mounted.vm === b.vm && mounted.role === S.you.role && mounted.note === noteOf(b)) {
       live?.refresh?.();
       updateSite(b);
       return;
@@ -200,7 +204,7 @@
     live?.stop?.();
     live = null;
     if (mounted?.id !== b.id) activeTab = 'browser';
-    mounted = { id: b.id, vm: b.vm, note: noteOf(b) };
+    mounted = { id: b.id, vm: b.vm, role: S.you.role, note: noteOf(b) };
     const body = panel.querySelector('.content'), host = el('section', { class: 'machine' });
     body.replaceChildren(host, el('section', { class: 'trace', 'aria-label': 'Werkzeugschritte' },
       el('h3', { text: 'Werkzeugschritte' }), el('div', { class: 'turn' })));
@@ -212,17 +216,49 @@
   function updateSite(b) {
     const a = panel.querySelector('.site-link');
     if (!a) return;
-    a.hidden = !b.site;
+    a.hidden = !b.site || !!b.removing;
     if (b.site && a.dataset.site !== b.site) {
       a.dataset.site = b.site;
       a.href = b.site + '/';
       a.textContent = b.site.replace(/^https?:\/\//, '');
     }
   }
+  // A bot comes and goes with everything that is its own.
+  function addBot() {
+    MAG.sheet('Bot hinzufügen', (content, _, close) => {
+      const name = el('input', { type: 'text', required: true, maxLength: 24, autocomplete: 'off', spellcheck: false, placeholder: 'Name', 'aria-label': 'Name des Bots' });
+      const go = el('button', { class: 'btn primary', type: 'submit', text: 'Hinzufügen' });
+      content.append(el('form', { class: 'form', onsubmit: async (e) => {
+        e.preventDefault();
+        go.disabled = true;
+        try {
+          const { id } = await call('POST', '/api/bots', { name: name.value.trim() });
+          close();
+          if (!desktop.matches) drawer(false);
+          MAG.select(id);
+          MAG.toast('Hinzugefügt. Sein Computer ist in einigen Minuten bereit.');
+        } catch { go.disabled = false; }
+      } }, name, el('p', { class: 'hint', text: 'Der Bot bekommt einen eigenen Chat, ein eigenes Gedächtnis und einen eigenen, abgeschotteten Computer mit Browser und Terminal. Alle Bots nutzen dasselbe Modell.' }), go));
+      setTimeout(() => name.focus(), 50);
+    });
+  }
+  $('#addBot').onclick = addBot;
+  const STEPS = { stop: 'Antwort wird beendet', chat: 'Chat, Dateien und Jobs werden gelöscht', vm: 'Computer, Sicherungen, Website und Git-Konto werden gelöscht', memory: 'Gedächtnis wird gelöscht', name: 'Eintrag wird gelöscht' };
+  const removeRow = (b) => S.bots.length < 2 ? null : row('Bot entfernen', 'Endgültig, mit allem, was zu ihm gehört', button('Entfernen', async () => {
+    if (await MAG.confirm(b.name + ' entfernen?', 'Sein Chat mit allen Dateien, sein Gedächtnis, seine Jobs, sein Computer mit allen Sicherungen, seine Website und sein Git-Konto werden endgültig gelöscht. Es gibt kein Archiv. Die anderen Bots bleiben unberührt.', 'Endgültig entfernen', true))
+      await call('DELETE', '/api/bot/' + b.id);
+  }, true));
+
   function renderMachine(content, b) {
+    if (b.removing) {
+      const failed = b.removing.state === 'failed';
+      content.append(el('div', { class: 'card' }, note(failed ? 'Entfernen fehlgeschlagen: ' + (b.removing.error || 'unbekannter Fehler') : (STEPS[b.removing.step] || 'Wird entfernt') + ' …')));
+      if (failed && S.you.role === 'owner') content.append(el('div', { class: 'btns' }, button('Noch einmal', () => call('DELETE', '/api/bot/' + b.id), true)));
+      return;
+    }
     if (!b.vm) {
       content.append(el('div', { class: 'card' }, note(b.reset?.state === 'running' ? 'Der Computer wird zurückgesetzt …' : b.vm_note === 'creating' ? 'Der Computer wird eingerichtet, das dauert einige Minuten.' : 'Noch kein Computer.' + (b.vm_note ? ' ' + b.vm_note.replace(/^error: /, '') : ''))));
-      if (b.vm_note !== 'creating') content.append(el('div', { class: 'btns' }, button('Einrichten', () => call('POST', '/api/bot/' + b.id + '/vm').then(() => MAG.toast('Wird eingerichtet')))));
+      if (S.you.role === 'owner' && b.vm_note !== 'creating' && b.reset?.state !== 'running') content.append(el('div', { class: 'btns' }, button('Einrichten', () => call('POST', '/api/bot/' + b.id + '/vm').then(() => MAG.toast('Wird eingerichtet')))), S.bots.length > 1 ? el('div', { class: 'card' }, removeRow(b)) : '');
       return;
     }
     const box = el('div', { class: 'vm-view' });
@@ -232,15 +268,18 @@
       if (live && key === activeTab) return;
       live?.stop?.();
       activeTab = key;
-      live = views[key][1](b.id);
+      const restricted = S.you.role !== 'owner' && (key === 'files' || key === 'care');
+      live = restricted ? { node: el('div', { class: 'card' }, note('Nur für den Besitzer. Öffne MAG über deinen Tailscale-Zugang.')) }
+        : views[key][1](b.id);
       box.replaceChildren(live.node);
       for (const tab of tabs.children) {
         tab.classList.toggle('on', tab.dataset.key === key);
         tab.setAttribute('aria-pressed', String(tab.dataset.key === key));
       }
     }
+    const icons = { browser: 'globe', terminal: 'terminal', files: 'folder', care: 'gear' };
     for (const [key, [label]] of Object.entries(views))
-      tabs.append(el('button', { type: 'button', text: label, dataset: { key }, onclick: () => show(key) }));
+      tabs.append(el('button', { type: 'button', dataset: { key }, onclick: () => show(key) }, MAG.icon(icons[key]), label));
     content.append(tabs, box, el('a', { class: 'site-link', target: '_blank', rel: 'noopener' }));
     show(activeTab);
   }
@@ -262,7 +301,7 @@
     for (const m of S.messages.values()) {
       if (m.from !== MAG.selectedBot) continue;
       if (!last || m.id > last.id) last = m;
-      if (m.state === 'streaming' || m.parts.some(p => p?.state === 'running')) running = m;
+      if (m.state === 'streaming' || m.parts?.some(p => p?.state === 'running')) running = m;
     }
     return running || last;
   }
@@ -310,6 +349,7 @@
         if (row) row.replaceWith(next); else turn.append(next);
         row = next;
       }
+      row.dataset.state = p.state;
       row.classList.toggle('working', p.state === 'running');
       const out = row.querySelector('.result');
       if (out && out.textContent !== (p.output || '')) {
@@ -362,9 +402,10 @@
       save({ name: name.value, instruction: text.value, when: when() }).catch(quiet).finally(() => { go.disabled = false; });
     } }, name, text, how, time, dayRow, minutes, once, go);
   }
-  function jobs(count) {
+  function jobs(bot, count) {
     const list = el('div');
-    const load = () => MAG.api('GET', '/api/routines').then(({ routines }) => {
+    const load = () => MAG.api('GET', '/api/routines').then(({ routines: all }) => {
+      const routines = all.filter((one) => one.bot === bot);
       count.textContent = routines.length || 'keine';
       list.replaceChildren(...routines.map((one) => {
         const act = (what) => call('POST', '/api/routines/' + one.id + '/' + what).then(load);
@@ -376,7 +417,7 @@
             button(one.paused ? 'Fortsetzen' : 'Pausieren', () => act(one.paused ? 'resume' : 'pause')),
             button('Löschen', async () => { if (await MAG.confirm('Job „' + one.name + '“ löschen?', 'Er läuft danach nicht mehr.', 'Löschen', true)) await call('DELETE', '/api/routines/' + one.id).then(load); }, true)));
       }), el('details', { class: 'item' }, el('summary', {}, el('b', { class: 'more', text: 'Neuer Job' })),
-        jobForm(null, (body) => call('POST', '/api/routines', body).then(() => { MAG.toast('Job angelegt'); return load(); }))));
+        jobForm(null, (body) => call('POST', '/api/routines', { ...body, bot }).then(() => { MAG.toast('Job angelegt'); return load(); }))));
     }).catch(() => list.replaceChildren(note('Jobs nicht lesbar.')));
     load();
     return list;
@@ -445,17 +486,23 @@
   function machine() {
     const b = bot();
     const state = el('small'), list = el('div');
-    const load = () => MAG.api('GET', '/api/vm/' + b.id + '/saves').then(({ saves }) => list.replaceChildren(...saves.map((one) =>
+    let request = 0;
+    const load = () => {
+      const current = ++request;
+      return MAG.api('GET', '/api/vm/' + b.id + '/saves').then(({ saves }) => current === request && list.replaceChildren(...saves.map((one) =>
       row('Stand vom ' + saveDate(one.id), MAG.bytes(one.bytes), button('Wiederherstellen', async () => {
         if (await MAG.confirm('Computer wiederherstellen?', 'Dateien, Programme und Browser sind danach wieder wie am ' + saveDate(one.id) + '. Der jetzige Stand bleibt als Sicherung erhalten.', 'Wiederherstellen', true))
           await call('POST', '/api/vm/' + b.id + '/restore', { save: one.id }).then(() => MAG.toast('Wird wiederhergestellt'));
-      }))))).catch(() => list.replaceChildren(note('Sicherungen nicht lesbar.')));
+      }))))).catch(() => { if (current === request) list.replaceChildren(note('Sicherungen nicht lesbar.')); });
+    };
     let before = null;
     const refresh = () => {
-      const b = bot();
-      if (!b) return;
+      const now = bot();
+      if (now?.id === b.id) say(now);
+    };
+    const say = (b) => {
       const now = b.reset?.state === 'running' ? 'wird zurückgesetzt …' : b.restore?.state === 'running' ? 'wird wiederhergestellt …' : b.saving ? 'wird gesichert …'
-        : b.reset?.state === 'failed' ? 'Zurücksetzen fehlgeschlagen: ' + (b.reset.error || '') : b.restore?.state === 'failed' ? 'Wiederherstellen fehlgeschlagen: ' + (b.restore.error || '') : b.vm ? 'bereit' : 'nicht eingerichtet';
+        : b.reset?.state === 'failed' ? 'Zurücksetzen fehlgeschlagen: ' + (b.reset.error || '') : b.restore?.state === 'failed' ? 'Wiederherstellen fehlgeschlagen: ' + (b.restore.error || '') : b.save_note || (b.vm ? 'bereit' : 'nicht eingerichtet');
       if (now === before) return;
       state.textContent = before = now;
       load();
@@ -463,10 +510,10 @@
     refresh();
     return { refresh, node: el('div', { class: 'card' }, el('div', { class: 'set' }, el('div', { class: 'txt' }, 'Zustand', state)), list,
       row('Sicherung', 'Aktuellen Stand speichern', button('Sichern', () => call('POST', '/api/vm/' + b.id + '/save', {}).then(() => MAG.toast('Sicherung gestartet')))),
-      row('Zurücksetzen', 'Neuer, leerer Computer; auch Gespräch und Erinnerungen sind weg', button('Zurücksetzen', async () => {
-        if (await MAG.confirm(b.name + ' zurücksetzen?', 'Alle Dateien, Programme, Anmeldungen und die Website auf dem Computer werden gelöscht, ebenso Gespräch und Erinnerungen. Das lässt sich nicht rückgängig machen.', 'Zurücksetzen', true))
+      row('Zurücksetzen', 'Neuer Computer ohne Bot-Gedächtnis. Der Chat bleibt sichtbar.', button('Zurücksetzen', async () => {
+        if (await MAG.confirm(b.name + ' zurücksetzen?', 'Der Computer wird neu erstellt. Dateien, Programme und Anmeldungen auf der VM gehen verloren. Die Website und das Gedächtnis des Bots werden zurückgesetzt. Der Chat und bestehende VM-Sicherungen bleiben erhalten.', 'Zurücksetzen', true))
           await call('POST', '/api/vm/' + b.id + '/reset').then(() => MAG.toast('Wird zurückgesetzt'));
-      }, true))) };
+      }, true)), removeRow(b)) };
   }
 
   // ---- settings -----------------------------------------------------------
@@ -493,19 +540,19 @@
         row('Name', null, name),
         el('div', { class: 'set col' }, el('div', { class: 'txt' }, 'Anweisungen', el('small', { text: 'Gelten für jede Antwort' })), persona),
         fold('Erinnerungen', kept, memories(b.id, kept)),
-        fold('Jobs', planned, jobs(planned))));
+        fold('Jobs', planned, jobs(b.id, planned))));
 
       // Rights
-      content.append(...group('Rechte',
+      content.append(...group(S.bots.length > 1 ? 'Rechte aller Bots' : 'Rechte',
         row('Internet', 'Suche und Browser', toggle('Internet', s.web !== false, (v) => call('PUT', '/api/settings', { web: v }))),
         row('Ohne Rückfrage arbeiten', 'Senden, löschen, veröffentlichen. Käufe fragen immer.', toggle('Ohne Rückfrage arbeiten', s.assist?.auto, (v) => call('PUT', '/api/settings', { assist: { auto: v } }))),
         fold('Plugins', linked, plugins(linked))));
 
       // This device
-      const theme = localStorage.getItem('mag-theme') || 'auto', size = localStorage.getItem('mag-size') || '16';
+      const theme = MAG.prefs.getItem('mag-theme') || 'auto', size = MAG.prefs.getItem('mag-size') || '16';
       const device = [
-        row('Farben', null, select('Farben', theme, [['auto', 'Wie das Gerät'], ['dark', 'Dunkel'], ['light', 'Hell']], (v) => { localStorage.setItem('mag-theme', v); applyLook(); })),
-        row('Schriftgröße', null, select('Schriftgröße', size, [['15', 'Klein'], ['16', 'Normal'], ['18', 'Groß'], ['20', 'Sehr groß']], (v) => { localStorage.setItem('mag-size', v); applyLook(); }))];
+        row('Farben', null, select('Farben', theme, [['auto', 'Wie das Gerät'], ['dark', 'Dunkel'], ['light', 'Hell']], (v) => { MAG.prefs.setItem('mag-theme', v); applyLook(); })),
+        row('Schriftgröße', null, select('Schriftgröße', size, [['15', 'Klein'], ['16', 'Normal'], ['18', 'Groß'], ['20', 'Sehr groß']], (v) => { MAG.prefs.setItem('mag-size', v); applyLook(); }))];
       if (MAG.voices?.possible()) {
         const now = MAG.voices.get(), voice = el('span', { class: 'pair' });
         MAG.voices.options().then((options) => voice.append(
@@ -548,12 +595,12 @@
 
   // ---- look ---------------------------------------------------------------
   function applyLook() {
-    const theme = localStorage.getItem('mag-theme') || 'auto';
+    const theme = MAG.prefs.getItem('mag-theme') || 'auto';
     if (theme === 'auto') delete document.documentElement.dataset.theme;
     else document.documentElement.dataset.theme = theme;
-    document.documentElement.style.setProperty('--size', (localStorage.getItem('mag-size') || '16') + 'px');
+    document.documentElement.style.setProperty('--size', (MAG.prefs.getItem('mag-size') || '16') + 'px');
     const dark = theme === 'dark' || (theme === 'auto' && !matchMedia('(prefers-color-scheme: light)').matches);
-    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', dark ? '#17181b' : '#ffffff');
+    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', dark ? '#121212' : '#ffffff');
   }
   applyLook();
 

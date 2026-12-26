@@ -1,9 +1,11 @@
 // The conversation engine: who answers, when, and with which context.
 //
-// The room has one bot. Its worker thread owns its llama-server (one request
-// at a time) and its append-only prompt log. The rules:
-//  - a message of Chris is answered by the bot, unless it is paused; a job
-//    that is due is answered the same way. Nothing else starts a turn;
+// Every bot has a conversation, a VM and a slot in the one model server of its
+// own. Its worker thread owns the slot (one request at a time) and its
+// append-only prompt log. The rules:
+//  - a message of Chris is answered by the bot it was written to, unless it is
+//    paused; a job that is due is answered the same way. Nothing else starts a
+//    turn;
 //  - a turn is a plain loop: ask the model, run the tools it calls, ask again,
 //    until it answers without a call;
 //  - Stop ends the turn at once; what Chris writes meanwhile is read at the
@@ -45,26 +47,22 @@ public:
   // An H3 video of the chat goes on (Idol::extend): (video's name or "", prompt, by, error, seconds) -> message id.
   std::function<std::string(const std::string &, const std::string &, const std::string &, std::string &, int)> extend;
   // Set by main: how a bot's 3D model from a picture is ordered (Idol::start).
-  std::function<std::string(const std::string &, const std::string &, std::string &)> model;
+  std::function<std::string(const std::string &, const std::string &, const std::string &, std::string &)> model;
+  // Set by main: what the graphics card's worker holds for a message is deleted; "" once it is.
+  std::function<std::string(const Val &)> drop_job;
   Assist *assist = nullptr; // approvals and jobs, set by main
 
   void start() {
     const Val configured = room_.bots();
+    // The one model server all bots share (ops/models/models.json).
     const Val models = room_.model_config();
-    for (auto &b : configured.asArr()) {
-      auto rt = std::make_unique<Bot>();
-      rt->id = jstr(b, "id");
-      rt->backend.bot = rt->id;
-      const Val *spec = models.find(rt->id);
-      const int port = spec ? jnum(*spec, "port", 8191) : 8191;
-      rt->backend.port = (int)envl(("MAG_LLM_PORT_" + upper(rt->id)).c_str(), port);
-      rt->backend.gateway = room_.cfg.gateway;
-      // How much conversation the bot keeps. Reuse makes a turn cheap, but
-      // after a model restart the whole log is evaluated once (CPU: roughly
-      // a minute per 4000 tokens), so the budget stays moderate.
-      rt->budget = envl("MAG_ROOM_CTX_TOKENS", 16000);
-      bots_.push_back(std::move(rt));
+    if (models.size()) {
+      model_id_ = models.obj->front().first;
+      model_port_ = (int)jnum(models.obj->front().second, "port");
+      slots_ = std::max(1, (int)jnum(models.obj->front().second, "slots", 1));
     }
+    model_port_ = (int)envl(("MAG_LLM_PORT_" + upper(model_id_)).c_str(), model_port_);
+    for (auto &b : configured.asArr()) bots_.push_back(runtime(b));
     // The error an answer ended with is one short line. An answer from before
     // that was so may carry everything a server quoted, a whole run-away
     // generation with its markup: it is cut down once.
@@ -74,33 +72,57 @@ public:
         room_.update(jstr(m, "id"), [&](Val &stored) { stored["error"] = llm::short_error(error); });
     }
     // A reset or restore the room was restarted in the middle of goes on to its end.
-    std::set<std::string> restoring;
+    std::set<std::string> restoring, removing;
     for (auto &b : configured.asArr()) {
       if (const Val *reset = b.find("reset"); reset && jstr(*reset, "state") == "running")
         if (Bot *rt = find(jstr(b, "id"))) rt->resetting = true;
       if (const Val *back = b.find("restore"); back && jstr(*back, "state") == "running")
         if (Bot *rt = find(jstr(b, "id")); rt && !rt->resetting) rt->resetting = true, restoring.insert(rt->id);
+      // A removal goes on to its end too, also one that had failed at something.
+      if (b.find("removing"))
+        if (Bot *rt = find(jstr(b, "id"))) rt->resetting = true, removing.insert(rt->id);
     }
     for (auto &b : bots_) b->worker = std::thread([this, bot = b.get()] { work(*bot); });
     for (auto &b : bots_)
-      if (restoring.count(b->id)) std::thread([this, bot = b->id] { run_restore(bot); }).detach();
+      if (removing.count(b->id)) std::thread([this, bot = b->id] { run_remove(bot); }).detach();
+      else if (restoring.count(b->id)) std::thread([this, bot = b->id] { run_restore(bot); }).detach();
       else if (b->resetting) std::thread([this, bot = b->id] { run_reset(bot); }).detach();
     status_thread_ = std::thread([this] { watch_models(); });
-    // A VM that was removed on the host must not stay assigned: the bot is
-    // chat-only until it gets a new one. Unknown answers change nothing.
     std::thread([this, configured] {
       for (auto &b : configured.asArr()) {
-        const std::string vm = jstr(b, "vm");
-        if (b.find("reset")) continue; // its VM is being made anew (see reset_vm)
-        if (vm::valid_name(vm) && guests_.verify(vm) == 3) {
-          logf("engine: VM " + vm + " of " + jstr(b, "id") + " no longer exists; bot continues without VM");
-          room_.update_bot(jstr(b, "id"), [&](Val &c) { c["vm"] = ""; c["vm_lost"] = vm; });
-          publish_bots(true);
+        const std::string id = jstr(b, "id"), vm = jstr(b, "vm"), half = jstr(b, "vm_pending");
+        if (b.find("reset") || b.find("removing")) continue; // under way (see above)
+        // A VM that was being made when the room went down was never the
+        // bot's: what there is of it goes, and the name is free again. The
+        // note keeps everybody else away from the name meanwhile.
+        bool mine = false;
+        if (!half.empty() && half != vm) {
+          std::lock_guard<std::mutex> lk(mu_);
+          std::string &note = vm_notes_[id];
+          if (note != "creating") note = "creating", mine = true;
         }
+        if (mine) {
+          const RunResult r = guests_.purge(half);
+          if (r.code == 0) room_.update_bot(id, [&](Val &c) { if (jstr(c, "vm_pending") == half) c["vm_pending"] = ""; });
+          else logf("engine: half-made VM " + half + " not removed: " + clip(trim(r.out), 300));
+          std::lock_guard<std::mutex> lk(mu_);
+          vm_notes_[id] = r.code == 0 ? "" : "error: Reste einer halb erstellten VM (" + half + ") lassen sich nicht entfernen";
+        }
+        // A VM that is gone from the host must not stay assigned: the bot is
+        // chat-only until it gets a new one. Unknown answers change nothing,
+        // nor does one about a VM the bot no longer has.
+        if (vm::valid_name(vm) && guests_.verify(vm) == 3)
+          room_.update_bot(id, [&](Val &c) {
+            if (jstr(c, "vm") != vm || c.find("reset") || c.find("removing")) return;
+            c["vm"] = "";
+            c["vm_lost"] = vm;
+            logf("engine: VM " + vm + " of " + id + " no longer exists; bot continues without VM");
+          });
       }
+      publish_bots(true);
       if (envl("MAG_ROOM_AUTO_VM", 1))
         for (const auto &b : configured.asArr())
-          if (!vm::valid_name(jstr(room_.bot(jstr(b, "id")), "vm")))
+          if (const Val now = room_.bot(jstr(b, "id")); !vm::valid_name(jstr(now, "vm")) && jstr(now, "vm_pending").empty())
             create_vm(jstr(b, "id"));
       guests_.netmode(jbool(room_.settings(), "web", true));
       sync_vm_contexts_now();
@@ -122,24 +144,23 @@ public:
   }
 
   // ---- triggers -----------------------------------------------------------
-  // A message of Chris arrived: the bot answers it, unless it is paused.
-  void on_human() {
-    const Val bots = room_.bots();
-    std::set<std::string> awake;
-    for (const auto &entry : bots.asArr()) {
-      if (jbool(entry, "enabled", true)) { awake.insert(jstr(entry, "id")); continue; }
+  // A message of Chris to this bot arrived: it answers, unless it is paused.
+  void on_human(const std::string &id) {
+    const Val me = room_.bot(id);
+    if (!jbool(me, "enabled", true)) {
       Val ev = Val::object();
-      ev["text"] = jstr(entry, "name") + " ist ausgeschaltet und antwortet nicht.";
+      ev["bot"] = id;
+      ev["text"] = jstr(me, "name") + " ist ausgeschaltet und antwortet nicht.";
       room_.bus.publish("notice", ev);
+      return;
     }
     std::lock_guard<std::mutex> lk(mu_);
-    for (auto &b : bots_) {
-      if (!awake.count(b->id)) continue;
-      // A job yields to Chris.
-      if (b->cancel && !b->warming && b->running == "routine") b->cancel->stop();
-      b->want = true;
-      b->reason = "human";
-    }
+    Bot *b = find(id);
+    if (!b) return;
+    // A job yields to Chris.
+    if (b->cancel && !b->warming && b->running == "routine") b->cancel->stop();
+    b->want = true;
+    b->reason = "human";
     cv_.notify_all();
   }
 
@@ -155,7 +176,7 @@ public:
 
   // May a job start now? Not while the model is away or the bot is at work.
   bool busy(const std::string &id) {
-    const bool ready = model_state(id) == "ready";
+    const bool ready = model_state() == "ready";
     std::lock_guard<std::mutex> lk(mu_);
     Bot *b = find(id);
     return !b || !ready || !jbool(room_.bot(id), "enabled", true) || b->want || !b->running.empty() || b->resetting ||
@@ -173,35 +194,30 @@ public:
     cv_.notify_all();
   }
 
-  // Trash button. Stops the turn, empties the room, resets the prompt log to
-  // the system prefix and erases the KV cache of the llama-server slot (then
+  // Trash button. Stops the bot's turn, empties its conversation, resets its
+  // prompt log to the system prefix and erases the KV cache of its slot (then
   // restores only the prefix state). The model is not reloaded.
-  // Returns per bot: "ok", "offline" (no server, nothing to erase) or an error.
-  Val clear(std::vector<Val> *removed = nullptr) {
+  // Returns "ok", "offline" (no server, nothing to erase) or an error.
+  std::string clear(const std::string &bot, std::vector<Val> *removed = nullptr) {
     uint64_t epoch;
+    Bot *b;
     {
       std::lock_guard<std::mutex> lk(mu_);
-      epoch = ++clear_epoch_;
-      for (auto &b : bots_) {
-        b->want = false;
-        if (b->cancel) b->cancel->stop();
-        b->reset_pending = true;
-        b->reset_result.clear();
-      }
+      if (!(b = find(bot))) return "Bot nicht gefunden";
+      epoch = ++b->clear_epoch;
+      b->clear_cursor = room_.last_id(); // what Chris writes from here on is answered
+      b->want = false;
+      if (b->cancel) b->cancel->stop();
+      b->reset_pending = true;
+      b->reset_result.clear();
     }
     cv_.notify_all();
-    // Messages go first: the UI is empty at once, whatever the servers do.
-    std::vector<Val> gone = room_.clear();
+    // Messages go first: the UI is empty at once, whatever the server does.
+    std::vector<Val> gone = room_.clear(bot);
     if (removed) *removed = gone;
-    Val report = Val::object();
     std::unique_lock<std::mutex> lk(mu_);
-    cv_.wait_for(lk, std::chrono::seconds(45), [&] {
-      for (auto &b : bots_)
-        if (b->reset_done < epoch) return false;
-      return true;
-    });
-    for (auto &b : bots_) report[b->id] = b->reset_done >= epoch ? b->reset_result : "läuft noch";
-    return report;
+    cv_.wait_for(lk, std::chrono::seconds(45), [&] { return b->reset_done >= epoch; });
+    return b->reset_done >= epoch ? b->reset_result : "läuft noch";
   }
 
   // A room message was deleted: it also leaves the bots' prompt logs.
@@ -213,10 +229,77 @@ public:
 
   void settings_changed() { publish_bots(true); }
 
-  // Called when a bot's answer is complete: (bot name, text, seconds, failed).
-  std::function<void(const std::string &, const std::string &, int64_t, bool)> on_answer;
-  // Called when a bot waits for the owner's approval: (bot name, what it wants to do).
-  std::function<void(const std::string &, const std::string &)> on_approval;
+  // Called when a bot's answer is complete: (bot name, message id, text, seconds, failed).
+  std::function<void(const std::string &, const std::string &, const std::string &, int64_t, bool)> on_answer;
+  // Called when a bot waits for the owner's approval: (bot name, message id, what it wants to do).
+  std::function<void(const std::string &, const std::string &, const std::string &)> on_approval;
+
+  // A new bot, ready to chat at once; its VM is made in the background
+  // (create_vm). "" with its record, or why not, in words.
+  std::string add_bot(const std::string &name, Val &made) {
+    int slots = slots_;
+    {
+      std::lock_guard<std::mutex> lk(models_mu_);
+      if (const Val *m = models_.find(model_id_); m && m->find("slots")) slots = (int)jnum(*m, "slots", 1); // what the server runs with
+    }
+    if (const std::string why = room_.add_bot(name, slots, made); !why.empty()) return why;
+    {
+      std::lock_guard<std::mutex> lk(mu_);
+      if (stop_) return "";
+      bots_.push_back(runtime(made));
+      // Everything written to it is new to it, also what comes before its worker has begun.
+      Val log = Val::object();
+      log["cursor"] = room_.last_id();
+      write_json(wire_path(*bots_.back()), log, 0600);
+      bots_.back()->worker = std::thread([this, bot = bots_.back().get()] { work(*bot); });
+    }
+    publish_bots(true);
+    create_vm(jstr(made, "id"));
+    return "";
+  }
+
+  // Removes a bot with everything that is its own: its conversation with the
+  // files and graphics jobs, its jobs, its VM with disk, saves, site, Git
+  // account and keys (magbot purge), what it remembers, its slot. Nothing is
+  // kept. The record goes last: until then it holds the names, and a removal
+  // that is cut off or fails at something goes on from there. "" or why not.
+  std::string remove_bot(const std::string &bot) {
+    {
+      std::lock_guard<std::mutex> lk(mu_);
+      Bot *b = find(bot);
+      if (!b) return "Bot nicht gefunden";
+      const Val all = room_.bots();
+      const Val *failed = nullptr;
+      int others = 0;
+      for (const auto &one : all.asArr()) {
+        if (jstr(one, "id") == bot) failed = one.find("removing");
+        else if (!one.find("removing")) ++others;
+      }
+      if (failed && jstr(*failed, "state") == "running") return "";
+      if (!others) return "Der letzte Bot bleibt.";
+      if (!failed) {
+        if (vm_notes_[bot] == "creating") return "Die VM wird gerade erstellt; danach geht es.";
+        if (b->saving) return "Die VM wird gerade gesichert; danach geht es.";
+        if (b->resetting) return "Die VM wird gerade zurückgesetzt oder wiederhergestellt; danach geht es.";
+      }
+      const bool saved = room_.update_bot(bot, [&](Val &c) {
+        Val step = Val::object();
+        step["state"] = "running";
+        step["step"] = "stop";
+        step["since"] = (double)now_s();
+        c["removing"] = step;
+      });
+      if (!saved) return "Der Auftrag konnte nicht gespeichert werden.";
+      b->resetting = true;
+      b->want = false;
+      if (b->cancel) b->cancel->stop();
+    }
+    cv_.notify_all();
+    publish_bots(true);
+    std::thread([this, bot] { run_remove(bot); }).detach();
+    return "";
+  }
+  bool removing(const std::string &bot) { return room_.bot(bot).find("removing") != nullptr; }
 
   // The owner resets one bot: completely back to its first day. Its turn is
   // cut off at once, its prompt log, its slot in the model server and its
@@ -227,8 +310,8 @@ public:
   // the room in the middle goes on with it; asking twice is asking once.
   // Returns "" or why not, in words.
   std::string reset_vm(const std::string &bot) {
-    if (const Val me = room_.bot(bot); me.find("restore") && jstr(*me.find("restore"), "state") == "running")
-      return "Die VM wird gerade wiederhergestellt.";
+    if (const Val me = room_.bot(bot); me.find("removing")) return "Der Bot wird gerade entfernt.";
+    else if (me.find("restore") && jstr(*me.find("restore"), "state") == "running") return "Die VM wird gerade wiederhergestellt.";
     // Save the room boundary BEFORE starting the reset. A human message
     // written while the VM is being rebuilt must survive the later KV wipe.
     // Persist this boundary with the reset so a room restart cannot lose it.
@@ -246,12 +329,7 @@ public:
       const Val me = room_.bot(bot);
       std::string vm = jstr(me, "vm");
       if (!vm::valid_name(vm)) vm = free_vm_name(jstr(me, "vm_lost"));
-      if (vm.empty()) {
-        std::lock_guard<std::mutex> lk(mu_);
-        find(bot)->resetting = false;
-        return "Kein VM-Name ist frei.";
-      }
-      room_.update_bot(bot, [&](Val &b) {
+      const bool saved = !vm.empty() && room_.update_bot(bot, [&](Val &b) {
         Val reset = Val::object();
         reset["state"] = "running";
         reset["step"] = "stop";
@@ -260,6 +338,11 @@ public:
         reset["since"] = (double)now_s();
         b["reset"] = reset;
       });
+      if (!saved) {
+        std::lock_guard<std::mutex> lk(mu_);
+        find(bot)->resetting = false;
+        return vm.empty() ? "Kein VM-Name ist frei." : "Der Auftrag konnte nicht gespeichert werden.";
+      }
     }
     publish_bots(true);
     std::thread([this, bot] { run_reset(bot); }).detach();
@@ -306,17 +389,19 @@ public:
   // Its turn ends and it gets none until the VM is back; what it remembers of
   // the chat stays. Persisted like a reset, so a restart goes on with it.
   std::string restore_vm(const std::string &bot, const std::string &id) {
-    const std::string vm = jstr(room_.bot(bot), "vm");
+    const Val me = room_.bot(bot);
+    const std::string vm = jstr(me, "vm");
+    if (const Val *back = me.find("restore"); back && jstr(*back, "state") == "running" && jstr(*back, "save") == id) return "";
     {
       std::lock_guard<std::mutex> lk(mu_);
       Bot *b = find(bot);
       if (!b) return "Bot nicht gefunden";
       if (!vm::valid_name(vm)) return "Dieser Bot hat keine VM.";
       if (b->saving) return "Die VM wird gerade gesichert.";
-      if (b->resetting) return "";
+      if (b->resetting) return "Die VM wird gerade zurückgesetzt oder wiederhergestellt.";
       b->resetting = true;
     }
-    room_.update_bot(bot, [&](Val &b) {
+    const bool saved = room_.update_bot(bot, [&](Val &b) {
       Val back = Val::object();
       back["state"] = "running";
       back["vm"] = vm;
@@ -325,6 +410,11 @@ public:
       back["since"] = (double)now_s();
       b["restore"] = back;
     });
+    if (!saved) {
+      std::lock_guard<std::mutex> lk(mu_);
+      find(bot)->resetting = false;
+      return "Der Auftrag konnte nicht gespeichert werden.";
+    }
     publish_bots(true);
     std::thread([this, bot] { run_restore(bot); }).detach();
     return "";
@@ -340,30 +430,43 @@ public:
     }
     publish_bots(true);
     std::thread([this, bot] {
-      std::string note = "error: keine freie VM";
-      std::string vm;
+      std::string note = "error: keine freie VM", vm;
+      bool reserved = false;
       {
         std::lock_guard<std::mutex> allocation(vm_alloc_mu_);
-        vm = free_vm_name(jstr(room_.bot(bot), "vm_lost"));
-        // Keep concurrent allocators and the host's orphan cleanup away
-        // from this name until spawn has returned and the VM can be bound.
-        if (!vm.empty()) room_.update_bot(bot, [&](Val &b) { b["vm_pending"] = vm; });
+        const Val me = room_.bot(bot);
+        vm = jstr(me, "vm_pending"); // one that failed and could not be cleared away: first that
+        if (!vm.empty() && guests_.purge(vm).code != 0) {
+          note = "error: Reste einer halb erstellten VM (" + vm + ") lassen sich nicht entfernen";
+        } else {
+          vm = free_vm_name(jstr(me, "vm_lost"));
+          // The name is this bot's from here on; without the note on disk no
+          // VM is made, for a restart would not know whose it is.
+          reserved = !vm.empty() && room_.update_bot(bot, [&](Val &b) { b["vm_pending"] = vm; });
+          if (!vm.empty() && !reserved) note = "error: die VM konnte nicht reserviert werden";
+        }
       }
-      if (!vm.empty()) {
+      // Nothing an earlier VM of this name left (saves, site, Git account,
+      // key) comes to a new bot. A bot whose VM got lost keeps its saves.
+      if (reserved && vm != jstr(room_.bot(bot), "vm_lost") && guests_.purge(vm).code != 0) {
+        note = "error: Reste einer früheren VM (" + vm + ") lassen sich nicht entfernen";
+        reserved = false;
+      }
+      if (reserved) {
         const RunResult r = guests_.spawn(vm);
-        room_.update_bot(bot, [&](Val &b) {
-          if (r.code == 0) {
+        if (r.code == 0) {
+          const bool bound = room_.update_bot(bot, [&](Val &b) {
             b["vm"] = vm;
             b["vm_lost"] = "";
-          }
-          b["vm_pending"] = "";
-        });
-        if (r.code == 0) {
-          sync_vm_context_one(bot, vm);
-          note.clear();
+            b["vm_pending"] = "";
+          });
+          if (bound) sync_vm_context_one(bot, vm);
+          note = bound ? "" : "error: die VM konnte dem Bot nicht zugeordnet werden";
         } else {
           note = "error: " + clip(trim(r.out), 300);
           logf("engine: VM " + vm + " for " + bot + " failed: " + clip(trim(r.out), 600));
+          // Whatever came of it goes; the reservation only with it.
+          if (guests_.purge(vm).code == 0) room_.update_bot(bot, [&](Val &b) { b["vm_pending"] = ""; });
         }
       }
       {
@@ -409,6 +512,8 @@ public:
         if (stop_) return;
       }
       const std::string vm = jstr(b, "vm");
+      const auto running = [&](const char *what) { const Val *v = b.find(what); return v && jstr(*v, "state") == "running"; };
+      if (b.find("removing") || running("reset") || running("restore")) continue;  // its VM is going or being made anew
       if (vm::valid_name(vm)) sync_vm_context_one(jstr(b, "id"), vm);
     }
   }
@@ -428,6 +533,7 @@ public:
     std::string id = current_message(bot);
     if (!id.empty() && room_.update(id, [&](Val &m) { m["attachments"].push(att); })) return;
     Val m = Val::object();
+    m["bot"] = bot;
     m["from"] = bot;
     m["role"] = "bot";
     m["text"] = fallback_text;
@@ -439,10 +545,13 @@ public:
 
   bool model_control(const std::string &bot, const std::string &verb) {
     static const std::set<std::string> verbs = {"start", "stop", "restart", "freeze", "thaw"};
-    if (!find(bot)) return false;
     if (!verbs.count(verb)) return false;
-    const bool ok = write_atomic(room_.cfg.models_control + "/" + bot, verb + "\n", 0660);
-    if (ok && (verb == "stop" || verb == "restart")) stop(bot);
+    {
+      std::lock_guard<std::mutex> lk(mu_);
+      if (!find(bot)) return false;
+    }
+    const bool ok = write_atomic(room_.cfg.models_control + "/" + model_id_, verb + "\n", 0660);
+    if (ok && (verb == "stop" || verb == "restart")) stop(); // it is everyone's model
     return ok;
   }
 
@@ -454,6 +563,7 @@ public:
     std::lock_guard<std::mutex> lk(mu_);
     Val out = Val::array();
     for (auto &b : bots_) {
+      if (b->gone) continue;
       Val v = Val::object();
       Val conf;
       for (auto &c : cfg.asArr())
@@ -469,10 +579,11 @@ public:
       if (const auto it = vm_notes_.find(b->id); it != vm_notes_.end() && !it->second.empty()) v["vm_note"] = it->second;
       if (const Val *reset = conf.find("reset")) v["reset"] = *reset;
       if (const Val *back = conf.find("restore")) v["restore"] = *back;
+      if (const Val *away = conf.find("removing")) v["removing"] = *away;
       v["saving"] = b->saving;
       if (!b->save_note.empty()) v["save_note"] = b->save_note;
       v["memory"] = conf.find("memory") ? (double)conf.find("memory")->size() : 0.0;
-      const Val *m = models.find(b->id);
+      const Val *m = models.find(model_id_);
       const Val model = m ? *m : offline_model();
       v["model"] = model;
       v["busy"] = !b->running.empty();
@@ -507,6 +618,7 @@ private:
   const std::string training_marker_ = env("MAG_TRAINING_MARKER", "/run/mag-lehrer-exclusive.json");
   struct Bot {
     std::string id;
+    bool gone = false;           // removed: its worker has ended; the struct stays, for whoever still holds it
     llm::Backend backend;
     std::mutex inference_mu; // one request at a time to its llama.cpp slot
     std::thread worker;
@@ -522,6 +634,8 @@ private:
     CancelPtr cancel;
     std::string message;         // room message of the running turn
     bool reset_pending = false;
+    uint64_t clear_epoch = 0;    // how often its conversation was emptied
+    std::string clear_cursor;    // the last message before that
     uint64_t reset_done = 0;
     std::string reset_result;
     std::vector<std::string> forget;
@@ -541,6 +655,8 @@ private:
     std::string save_note;       // how the last save ended, in words
     bool wipe_pending = false;   // ... and its prompt log and slot are to be emptied
     uint64_t wipes = 0;
+    std::string wipe_error;      // why the last of them did not empty the slot
+    int leaving = 0;             // the bot is removed: 1 its worker is to empty the slot and end, 2 it did
     // --- owned by the worker thread ---
     Val wire;                    // {prefix, cursor, pending[], messages[], model_since}
   };
@@ -553,7 +669,8 @@ private:
   std::mutex mu_;
   std::condition_variable cv_;
   bool stop_ = false;
-  uint64_t clear_epoch_ = 0;
+  std::string model_id_ = "lena"; // the one model server, its port and its slots
+  int model_port_ = 0, slots_ = 1;
   std::thread status_thread_;
   std::mutex models_mu_;
   Val models_ = Val::object();
@@ -566,9 +683,23 @@ private:
     for (auto &c : s) c = (char)toupper((unsigned char)c);
     return s;
   }
+  std::unique_ptr<Bot> runtime(const Val &record) {
+    auto rt = std::make_unique<Bot>();
+    rt->id = jstr(record, "id");
+    rt->backend.bot = rt->id;
+    rt->backend.model = model_id_;
+    rt->backend.slot = (int)jnum(record, "slot", 0);
+    rt->backend.port = model_port_;
+    rt->backend.gateway = room_.cfg.gateway;
+    // How much conversation the bot keeps. Reuse makes a turn cheap, but
+    // after a model restart the whole log is evaluated once (CPU: roughly
+    // a minute per 4000 tokens), so the budget stays moderate.
+    rt->budget = envl("MAG_ROOM_CTX_TOKENS", 16000);
+    return rt;
+  }
   Bot *find(const std::string &id) {
     for (auto &b : bots_)
-      if (b->id == id) return b.get();
+      if (b->id == id && !b->gone) return b.get();
     return nullptr;
   }
   static Val offline_model() {
@@ -580,18 +711,18 @@ private:
     std::lock_guard<std::mutex> lk(models_mu_);
     return models_;
   }
-  std::string model_state(const std::string &bot, double *since = nullptr) {
+  std::string model_state(double *since = nullptr) {
     std::lock_guard<std::mutex> lk(models_mu_);
-    const Val *m = models_.find(bot);
+    const Val *m = models_.find(model_id_);
     if (!m) return "unknown";
     if (since) *since = jnum(*m, "since", 0);
     return jstr(*m, "state", "unknown");
   }
 
   // The server's context in tokens (modeld status), 0 when unknown.
-  long model_ctx(const std::string &bot) {
+  long model_ctx() {
     std::lock_guard<std::mutex> lk(models_mu_);
-    const Val *m = models_.find(bot);
+    const Val *m = models_.find(model_id_);
     return m ? (long)jnum(*m, "ctx", 0) : 0;
   }
 
@@ -610,15 +741,18 @@ private:
 
   void start_background(Bot &b) {
     std::lock_guard<std::mutex> lk(mu_);
-    b.background_inference = write_atomic(room_.cfg.models_control + "/" + b.id + ".background", "1\n", 0660);
+    b.background_inference = write_atomic(background_file(), "1\n", 0660);
   }
 
   void clear_background(Bot &b) {
     std::lock_guard<std::mutex> lk(mu_);
     if (!b.background_inference) return;
     b.background_inference = false;
-    unlink((room_.cfg.models_control + "/" + b.id + ".background").c_str());
+    for (auto &other : bots_)
+      if (other->background_inference) return;
+    unlink(background_file().c_str());
   }
+  std::string background_file() const { return room_.cfg.models_control + "/" + model_id_ + ".background"; }
 
   void report_prefill(Bot &b, long done, long total, long cached) {
     bool publish;
@@ -663,15 +797,17 @@ private:
       const bool fresh = parsed.isObj() && now_s() - (int64_t)jnum(parsed, "updated") < 30;
       if (fresh && parsed.find("bots") && parsed.find("bots")->isObj()) bots = *parsed.find("bots");
       else if (room_.cfg.gateway.empty() || !exists(room_.cfg.models_status)) {
-        // No supervisor (tests, development): ask the servers themselves.
-        for (auto &b : bots_) {
-          Val v = Val::object();
-          const bool up = llm::healthy(b->backend);
-          v["state"] = up ? "ready" : "unknown";
-          v["label"] = b->id;
-          if (up) v["since"] = 1;
-          bots[b->id] = v;
-        }
+        // No supervisor (tests, development): ask the server itself.
+        llm::Backend server;
+        server.model = server.bot = model_id_;
+        server.port = model_port_;
+        server.gateway = room_.cfg.gateway;
+        Val v = Val::object();
+        const bool up = llm::healthy(server);
+        v["state"] = up ? "ready" : "unknown";
+        v["label"] = model_id_;
+        if (up) v["since"] = 1;
+        bots[model_id_] = v;
       }
       {
         std::lock_guard<std::mutex> lk(models_mu_);
@@ -681,10 +817,9 @@ private:
       {
         std::lock_guard<std::mutex> lk(mu_);
         for (auto &b : bots_) {
-          if (b->background_inference)
-            utimensat(AT_FDCWD, (room_.cfg.models_control + "/" + b->id + ".background").c_str(),
-                      nullptr, AT_SYMLINK_NOFOLLOW);
-          const Val *m = bots.find(b->id);
+          if (b->gone || b->leaving) continue;
+          if (b->background_inference) utimensat(AT_FDCWD, background_file().c_str(), nullptr, AT_SYMLINK_NOFOLLOW);
+          const Val *m = bots.find(model_id_);
           const bool ready = m && jstr(*m, "state") == "ready";
           const double since = m ? jnum(*m, "since", 0) : 0;
           if (ready && since != b->model_since) {
@@ -908,7 +1043,7 @@ private:
     std::string model;
     {
       std::lock_guard<std::mutex> lk(models_mu_);
-      if (const Val *m = models_.find(b.id)) {
+      if (const Val *m = models_.find(model_id_)) {
         // spec_hash covers pinned llama.cpp runtime revision, model launch
         // options, drafter and projector. Old slot files may be incompatible
         // after a runtime update despite identical weights and context size.
@@ -940,7 +1075,7 @@ private:
       std::string dir;
       {
         std::lock_guard<std::mutex> models(models_mu_);
-        if (const Val *m = models_.find(b.id)) dir = jstr(*m, "slot_dir");
+        if (const Val *m = models_.find(model_id_)) dir = jstr(*m, "slot_dir");
       }
       std::error_code ec;
       const bool can_inspect = !dir.empty() && std::filesystem::is_directory(dir, ec) && !ec;
@@ -1021,12 +1156,14 @@ private:
     ensure_wire(b, me, true);
     {
       std::lock_guard<std::mutex> lk(mu_);
+      b.wire["cursor"] = b.clear_cursor;
       b.ctx_tokens = 0;
       b.forget.clear();
     }
+    save_wire(b);
     std::string result = "offline";
     double since = 0;
-    if (model_state(b.id, &since) == "ready") {
+    if (model_state(&since) == "ready") {
       b.wire["model_since"] = since;
       save_wire(b);
       set_phase(b, "resetting", "KV-Cache leeren");
@@ -1313,7 +1450,7 @@ private:
       if (!room_.get(id.asStr(), m)) continue; // deleted meanwhile
       if (!take(m)) still.push(id);
     }
-    for (auto &m : room_.since(jstr(b.wire, "cursor"))) {
+    for (auto &m : room_.since(jstr(b.wire, "cursor"), b.id)) {
       if (!take(m)) still.push(jstr(m, "id"));
       b.wire["cursor"] = jstr(m, "id");
     }
@@ -1464,10 +1601,118 @@ private:
       b->wipe_pending = true;
       if (b->cancel) b->cancel->stop();
       cv_.notify_all();
-      cv_.wait_for(lk, std::chrono::seconds(90), [&] { return stop_ || b->wipes > before; });
+      const bool done = cv_.wait_for(lk, std::chrono::minutes(15), [&] { return stop_ || b->wipes > before; });
       if (stop_) return;
+      const std::string why = !done ? "Der laufende Schritt endet nicht." : b->wipe_error;
+      lk.unlock();
+      if (!why.empty()) return end("Die VM ist neu, aber das Gespräch ließ sich nicht vergessen: " + why);
     }
     end("");
+  }
+
+  // A removal from its beginning to its end (remove_bot). Every step can be
+  // done again, so this is also how it goes on after a restart or a failure.
+  void run_remove(const std::string &bot) {
+    const auto step = [&](const std::string &name) {
+      room_.update_bot(bot, [&](Val &b) {
+        b["removing"]["step"] = name;
+        b["removing"]["state"] = "running";
+        drop_key(b["removing"], "error");
+      });
+      publish_bots(true);
+    };
+    const auto fail = [&](const std::string &error) {
+      logf("engine: removal of " + bot + " stands still: " + error);
+      room_.update_bot(bot, [&](Val &b) {
+        b["removing"]["state"] = "failed";
+        b["removing"]["error"] = error;
+      });
+      publish_bots(true);
+    };
+    // 1. The turn ends; nothing of this bot starts any more.
+    step("stop");
+    {
+      std::unique_lock<std::mutex> lk(mu_);
+      Bot *b = find(bot);
+      if (!b) return;
+      b->want = false;
+      if (b->cancel) b->cancel->stop();
+      cv_.notify_all();
+      const bool ended = cv_.wait_for(lk, std::chrono::minutes(4), [&] { return stop_ || b->running.empty(); });
+      if (stop_) return;
+      lk.unlock();
+      if (!ended) return fail("Der laufende Schritt endet nicht.");
+    }
+    // 2. Its conversation, with what the graphics card holds for it, and its jobs.
+    step("chat");
+    for (const auto &m : room_.all(bot))
+      if (const std::string why = drop_job ? drop_job(m) : ""; !why.empty()) return fail(why);
+    room_.clear(bot);
+    if (assist && !assist->drop_bot(bot)) return fail("Die Jobs des Bots ließen sich nicht löschen.");
+    // 3. Its VM and everything on the host that carries its name.
+    step("vm");
+    const Val me = room_.bot(bot);
+    const Val *reset = me.find("reset");
+    for (const std::string &vm : std::set<std::string>{jstr(me, "vm"), jstr(me, "vm_pending"), reset ? jstr(*reset, "vm") : ""}) {
+      if (vm.empty()) continue;
+      const RunResult r = guests_.purge(vm);
+      {
+        std::lock_guard<std::mutex> lk(mu_);
+        if (stop_) return;
+      }
+      if (r.code != 0) {
+        std::string why = trim(r.out);
+        logf("engine: purge of " + vm + " failed: " + clip(why, 600));
+        if (const size_t line = why.find_last_of('\n'); line != std::string::npos) why = why.substr(line + 1);
+        return fail("Die VM ließ sich nicht ganz entfernen" + (why.empty() ? std::string(".") : ": " + clip(why, 240)));
+      }
+    }
+    // 4. What the model server and the prompt log hold of it.
+    step("memory");
+    {
+      std::unique_lock<std::mutex> lk(mu_);
+      Bot *b = find(bot);
+      if (!b) return;
+      if (b->leaving != 2) {
+        b->leaving = 1;
+        b->wipe_error.clear();
+        cv_.notify_all();
+        cv_.wait(lk, [&] { return stop_ || b->leaving != 1; });
+      }
+      if (stop_) return;
+      const bool left = b->leaving == 2;
+      const std::string why = b->wipe_error;
+      lk.unlock();
+      if (!left) return fail("Das Gespräch ließ sich im Modell nicht löschen: " + why);
+    }
+    // 5. Its name.
+    if (!room_.drop_bot(bot)) return fail("Der Eintrag des Bots ließ sich nicht löschen.");
+    {
+      std::lock_guard<std::mutex> lk(mu_);
+      if (stop_) return;
+      if (Bot *b = find(bot)) {
+        if (b->worker.joinable()) b->worker.join(); // it has ended already
+        b->gone = true;
+      }
+      vm_notes_.erase(bot);
+    }
+    logf("engine: bot " + bot + " removed");
+    publish_bots(true);
+  }
+  // The worker's part of it: the slot is empty and the prompt log is gone.
+  bool leave(Bot &b) {
+    std::string err;
+    if (model_state() == "ready") {
+      std::lock_guard<std::mutex> inference(b.inference_mu);
+      if (!llm::slot_erase(b.backend, &err)) {
+        std::lock_guard<std::mutex> lk(mu_);
+        b.wipe_error = clip(err, 200);
+        return false;
+      }
+    }
+    b.wire = Val();
+    unlink(wire_path(b).c_str());
+    return true;
   }
 
   // One restore from its beginning to its end (restore_vm); done again after
@@ -1494,8 +1739,10 @@ private:
       if (!b) return;
       if (b->cancel) b->cancel->stop();
       cv_.notify_all();
-      cv_.wait_for(lk, std::chrono::seconds(20), [&] { return stop_ || b->running.empty(); });
+      const bool ended = cv_.wait_for(lk, std::chrono::minutes(4), [&] { return stop_ || b->running.empty(); });
       if (stop_) return;
+      lk.unlock();
+      if (!ended) return end("Der laufende Schritt endet nicht; an der VM wurde nichts geändert.");
     }
     const RunResult r = guests_.restore(vm, id, token);
     {
@@ -1533,12 +1780,17 @@ private:
       b.forget.clear();
     }
     double since = 0;
-    if (model_state(b.id, &since) == "ready") {
+    if (model_state(&since) == "ready") {
       b.wire["model_since"] = since;
       save_wire(b);
       set_phase(b, "resetting", "KV-Cache leeren");
       std::string err;
-      if (llm::slot_erase(b.backend, &err)) {
+      const bool erased = llm::slot_erase(b.backend, &err);
+      {
+        std::lock_guard<std::mutex> lk(mu_);
+        b.wipe_error = erased ? "" : clip(err.empty() ? "der Modellserver antwortet nicht" : err, 200);
+      }
+      if (erased) {
         set_kv(b, "empty");
         warm_prefix(b, me, true);
       }
@@ -1690,12 +1942,12 @@ private:
   // approves (without a card when he switched "Ohne Rückfrage" on).
   tools::Result routine_call(Bot &b, const Val &args, const Cancel *cancel, const std::function<void(const Val &)> &card) {
     const std::string action = jstr(args, "action"), id = trim(jstr(args, "id"));
-    if (action == "list") return {assist->list_text(), true};
+    if (action == "list") return {assist->list_text(b.id), true};
     if (action == "add" || action == "update") {
       Val now;
       if (action == "update") {
         for (auto &r : assist->routines().asArr())
-          if (jstr(r, "id") == id || lower(jstr(r, "name")) == lower(id)) now = r;
+          if (jstr(r, "bot") == b.id && (jstr(r, "id") == id || lower(jstr(r, "name")) == lower(id))) now = r;
         if (!now.isObj()) return tools::fail("Diesen Job gibt es nicht. Sieh mit action list nach.");
       } else if (trim(jstr(args, "name")).empty() || trim(jstr(args, "instruction")).empty() || !args.find("when")) {
         return tools::fail("Ein Job braucht name, instruction und when.");
@@ -1714,7 +1966,7 @@ private:
       return {"Job »" + jstr(made, "name") + "« gespeichert: " + Assist::describe_when(made["when"]) + ".", true};
     }
     if (action == "remove" || action == "pause" || action == "resume" || action == "run") {
-      const std::string why = assist->act(id, action);
+      const std::string why = assist->act(id, action, b.id);
       if (!why.empty()) return tools::fail(why);
       return {action == "remove" ? "Job gelöscht." : action == "pause" ? "Job pausiert." : action == "resume" ? "Job läuft wieder." : "Job gestartet.", true};
     }
@@ -1767,7 +2019,7 @@ private:
   // renders body["messages"] anew from the log. False when it still does not
   // fit: `error` says so in words for Chris.
   bool fit_context(Bot &b, Val &body, const std::function<void()> &rebuild, std::string &error) {
-    long ctx = model_ctx(b.id);
+    long ctx = model_ctx();
     if (b.server_ctx > 0) ctx = ctx > 0 ? std::min(ctx, b.server_ctx) : b.server_ctx;
     const long budget = llm::context_budget(b.budget + plugins_.weight(), ctx);
     llm::PromptSize size = llm::prompt_size(b.backend, body);
@@ -1921,16 +2173,25 @@ private:
       bool warm = false, wiping = false;
       {
         std::unique_lock<std::mutex> lk(mu_);
-        cv_.wait(lk, [&] { return stop_ || (b.want && !b.resetting) || b.wipe_pending || b.reset_pending || b.warm_pending || !b.forget.empty(); });
+        cv_.wait(lk, [&] { return stop_ || b.leaving == 1 || (b.want && !b.resetting) || b.wipe_pending || b.reset_pending || b.warm_pending || !b.forget.empty(); });
         if (stop_) return;
         if (training()) {
           cv_.wait_for(lk, std::chrono::seconds(1), [&] { return stop_; });
           if (stop_) return;
           continue;
         }
+        if (b.leaving == 1) { // the bot is removed (run_remove)
+          lk.unlock();
+          const bool left = leave(b);
+          lk.lock();
+          b.leaving = left ? 2 : 0;
+          cv_.notify_all();
+          if (left) return;
+          continue;
+        }
         if (b.reset_pending) {
           b.reset_pending = b.warm_pending = false;
-          reset_epoch = clear_epoch_;
+          reset_epoch = b.clear_epoch;
         } else if (b.wipe_pending) {
           b.wipe_pending = false;
           wiping = true;
@@ -1973,7 +2234,7 @@ private:
   void warm_up(Bot &b) {
     const Val me = room_.bot(b.id);
     double since = 0;
-    if (!jbool(me, "enabled", true) || model_state(b.id, &since) != "ready") return;
+    if (!jbool(me, "enabled", true) || model_state(&since) != "ready") return;
     const std::string before = jstr(b.wire, "prefix");
     ensure_wire(b, me, false);
     const bool new_process = jnum(b.wire, "model_since", -2) != since, new_prompt = !before.empty() && before != jstr(b.wire, "prefix");
@@ -1987,7 +2248,7 @@ private:
   struct Turn {
     std::string token = new_id(); // marks this turn's entries in the prompt log
     std::string reason;
-    uint64_t epoch = 0;      // room generation (trash button) the turn belongs to
+    uint64_t epoch = 0;      // generation of the conversation (trash button) the turn belongs to
     std::string id;          // room message, created on the first visible output
     std::string held, tail;  // text not shown yet: it may still be a copied speaker tag
     std::string reasoning;
@@ -2065,14 +2326,15 @@ private:
     return t.empty() ? t : t + trailing;
   }
 
-  bool cleared(const Turn &t) {
+  bool cleared(const Bot &b, const Turn &t) {
     std::lock_guard<std::mutex> lk(mu_);
-    return clear_epoch_ != t.epoch;
+    return b.clear_epoch != t.epoch;
   }
 
   void ensure_message(Bot &b, Turn &t) {
-    if (!t.id.empty() || cleared(t)) return; // an emptied room gets nothing from an old turn
+    if (!t.id.empty() || cleared(b, t)) return; // an emptied chat gets nothing from an old turn
     Val m = Val::object();
+    m["bot"] = b.id;
     m["from"] = b.id;
     m["role"] = "bot";
     m["state"] = "streaming";
@@ -2232,7 +2494,7 @@ private:
     if (!me.isObj() || !jbool(me, "enabled", true)) return;
     const std::string name = jstr(me, "name");
     double since = 0;
-    if (model_state(b.id, &since) != "ready") {
+    if (model_state(&since) != "ready") {
       Val ev = Val::object();
       ev["bot"] = b.id;
       ev["text"] = name + " ist gerade nicht bereit.";
@@ -2245,7 +2507,7 @@ private:
     {
       std::lock_guard<std::mutex> lk(mu_);
       cancel = b.cancel;
-      t.epoch = clear_epoch_;
+      t.epoch = b.clear_epoch;
     }
     const Val tools = tools_for(me);
     std::set<std::string> offered;
@@ -2419,7 +2681,7 @@ private:
     ++t.steps;
     tools::Result result;
     if (bad_args) result = tools::fail("Die Argumente dieses Aufrufs waren kein gültiges JSON-Objekt; er wurde nicht ausgeführt. Rufe das Werkzeug mit vollständigen Argumenten auf.");
-    else if (const std::string why = needless(t, c.name, args); !why.empty()) {
+    else if (const std::string why = needless(b, t, c.name, args); !why.empty()) {
       result = tools::fail(why);
       result.shown = "Nicht ausgeführt: Der Auftrag läuft schon, das Ergebnis erscheint von selbst.";
       if (++t.refused >= 2) t.ending = "Der Auftrag läuft. Das Ergebnis erscheint hier, sobald es fertig ist.";
@@ -2448,13 +2710,13 @@ private:
   }
 
   // Why a call would only wait for the graphics card or repeat its order, "" otherwise.
-  std::string needless(const Turn &t, const std::string &name, const Val &args) {
+  std::string needless(const Bot &b, const Turn &t, const std::string &name, const Val &args) {
     static const char *kComes = " Das Ergebnis erscheint von selbst als eigene Nachricht im Chat. Beende deine Antwort jetzt mit einem Satz an Chris.";
     if (tools::is_job(name) && t.ordered.count(name + mj::dump(args))) return std::string("Das hast du gerade schon bestellt.") + kComes;
     if (name != "photo_to_3d" && !(name == "shell" && tools::only_waits(jstr(args, "command")))) return "";
     // Models of a picture take minutes and are always the same: one at a time.
     const std::string image = trim(jstr(args, "image"));
-    for (auto &m : room_.all()) {
+    for (auto &m : room_.all(b.id)) {
       const Val *job = m.find("model3d");
       if (!job || (jstr(*job, "state") != "queued" && jstr(*job, "state") != "running")) continue;
       if (name == "shell") return std::string("Warten ist nicht nötig: Der Auftrag der Grafikkarte läuft im Hintergrund.") + kComes;
@@ -2482,7 +2744,7 @@ private:
         else drop_key(s, "approval");
       });
       set_phase(b, !ask.isObj() ? "tool" : jstr(ask, "action") == "login" ? "login" : "approval", title);
-      if (ask.isObj() && on_approval) on_approval(jstr(me, "name"), title);
+      if (ask.isObj() && on_approval) on_approval(jstr(me, "name"), t.id, title);
     };
     if (Plugins::is_tool(name)) {
       const auto out = plugins_.call(b.id, name, args, cancel, ctx.web, card);
@@ -2522,7 +2784,7 @@ private:
   }
 
   void finish(Bot &b, Turn &t, const Val &me, bool cancelled, bool failed, std::string error) {
-    if (cleared(t)) return; // the room was emptied meanwhile: this turn never happened
+    if (cleared(b, t)) return; // the chat was emptied meanwhile: this turn never happened
     const std::string name = jstr(me, "name");
     if (!cancelled) {
       emit_text(b, t, "", name, true);
@@ -2554,7 +2816,7 @@ private:
     });
     tag_turn(b, t);
     if (cancelled) return;
-    if (on_answer) on_answer(name, failed ? error : text, (now_ms() - t.started) / 1000, failed);
+    if (on_answer) on_answer(name, t.id, failed ? error : text, (now_ms() - t.started) / 1000, failed);
     publish_pages(b, me, t.id, text);
   }
 
@@ -2610,7 +2872,7 @@ private:
   }
 
   // Links this turn's log entries to its room message (deleting the message
-  // removes them from the log too). A PASS has no room message.
+  // removes them from the log too).
   void tag_turn(Bot &b, const Turn &t) {
     Val &msgs = b.wire["messages"];
     for (auto &m : *msgs.arr) {

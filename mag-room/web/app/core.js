@@ -9,6 +9,19 @@
   const ui = document.querySelector('meta[name="mag-assets"]')?.content || '';
   MAG.assets = ui || MAG.version;   // the cache key of the page's files
 
+  // Private windows can deny Web Storage. Keep device preferences in this tab then.
+  const ephemeral = new Map();
+  MAG.prefs = {
+    getItem(key) {
+      if (ephemeral.has(key)) return ephemeral.get(key);
+      try { return localStorage.getItem(key); } catch { return null; }
+    },
+    setItem(key, value) {
+      try { localStorage.setItem(key, value); ephemeral.delete(key); }
+      catch { ephemeral.set(key, String(value)); }
+    },
+  };
+
   // ---- DOM helpers --------------------------------------------------------
   MAG.$ = (sel, root) => (root || document).querySelector(sel);
   MAG.el = function (tag, props, ...kids) {
@@ -53,6 +66,8 @@
     spark: svg('<path d="M12 4l1.9 5.1L19 11l-5.1 1.9L12 18l-1.9-5.1L5 11l5.1-1.9zM19 3v4M17 5h4"/>'),
     play: svg('<path d="M8 5.5v13l10.5-6.5z" fill="currentColor"/>'),
     share: svg('<path d="M12 15V3M8 7l4-4 4 4"/><path d="M6 11H5a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-8a1 1 0 0 0-1-1h-1"/>'),
+    keyboard: svg('<rect x="2" y="5" width="20" height="14" rx="2"/><path d="M6 9h.1M10 9h.1M14 9h.1M18 9h.1M6 12h.1M10 12h.1M14 12h.1M18 12h.1M8 15h8"/>'),
+    terminal: svg('<rect x="2.5" y="4" width="19" height="16" rx="3"/><path d="m7 9 3 3-3 3m6 0h4"/>'),
     globe: svg('<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>'),
   };
   MAG.icon = (name) => MAG.el('span', { class: 'ico', html: MAG.icons[name] }).firstChild;
@@ -108,7 +123,8 @@
   // a manual retry into a second order. Editing creates a new intent.
   MAG.messageSender = () => {
     let pending;
-    return async (body) => {
+    return async (order) => {
+      const body = { bot: MAG.selectedBot, ...order };   // whose chat it is written in
       const signature = JSON.stringify(body);
       if (pending?.signature !== signature)
         pending = { signature, id: crypto.randomUUID?.() || String(Math.random()) };
@@ -324,6 +340,7 @@
     const m = ev.id ? S.messages.get(ev.id) : null;
     switch (ev.t) {
       case 'message':
+        if (ev.m.bot && ev.m.bot !== S.bot) break;   // another bot's chat
         S.messages.set(ev.m.id, ev.m);
         emit('message', ev.m);
         break;
@@ -353,6 +370,7 @@
         emit('gone', ev.id);
         break;
       case 'cleared':
+        if (ev.bot && ev.bot !== S.bot) break;
         chatCursor = '';
         S.messages.clear();
         S.more = false;
@@ -360,7 +378,8 @@
         break;
       case 'bots':
         S.bots = ev.bots;
-        emit('bots');
+        if (S.bot && S.bots.length && !MAG.bot(S.bot)) MAG.select(S.bots[0].id);   // the open one was removed
+        else emit('bots');
         break;
       case 'settings':
         S.settings = ev.settings;
@@ -376,11 +395,27 @@
   // only newer events are applied. A reconnect repeats this, so the view
   // always equals the server's state and nothing is lost or doubled.
   let source = null, buffer = null, retry = 0, chatCursor = '';
+  // Each bot has its own chat; the page shows one. This device remembers which.
+  // A link of a notification names a message: the chat it is in opens.
+  MAG.selectedBot = MAG.prefs.getItem('mag-bot') || '';
+  let target = new URLSearchParams(location.search).get('m') || '';
+  MAG.select = function (id, message) {
+    target = message || '';
+    if (id) MAG.selectedBot = id;
+    if (!target && MAG.bot(id)) emit('bots');
+    if (!target && id === S.bot) return;
+    if (!S.ready || source?.readyState !== EventSource.OPEN) return;   // the stream syncs when it opens
+    clearTimeout(retrySync);
+    buffer = [];
+    sync(++generation);
+  };
   let generation = 0, reconnect, retrySync;
   async function sync(epoch) {
     if (epoch !== generation) return;
     try {
-      const snap = await MAG.api('GET', '/api/state?limit=150');
+      // As much as is loaded, so that a reader further up stays where they are.
+      const limit = S.bot === MAG.selectedBot ? Math.min(500, Math.max(150, S.messages.size)) : 150;
+      const snap = await MAG.api('GET', '/api/state?limit=' + limit + '&bot=' + encodeURIComponent(MAG.selectedBot) + (target ? '&m=' + encodeURIComponent(target) : ''));
       if (epoch !== generation) return;
       if (snap.token) token = snap.token;
       if (snap.version) MAG.version = snap.version;
@@ -391,7 +426,10 @@
       }
       S.messages = new Map(snap.messages.map((m) => [m.id, m]));
       chatCursor = snap.messages?.[0]?.id || '';
-      Object.assign(S, { bots: snap.bots, settings: snap.settings, you: snap.you, features: snap.features, zone: snap.zone, seq: snap.seq, more: snap.more, ready: true });
+      target = '';
+      if (snap.bot && snap.bot !== MAG.selectedBot) MAG.selectedBot = snap.bot;
+      if (snap.bot) MAG.prefs.setItem('mag-bot', snap.bot);
+      Object.assign(S, { bot: snap.bot, bots: snap.bots, settings: snap.settings, you: snap.you, features: snap.features, zone: snap.zone, seq: snap.seq, more: snap.more, ready: true });
       emit('reset');
       emit('bots');
       emit('settings');
@@ -427,7 +465,7 @@
       if (stream !== source) return;
       let ev;
       try { ev = JSON.parse(e.data); } catch { return; }
-      if (buffer) buffer.push(ev);
+      if (buffer) { if (buffer.push(ev) > 5000) MAG.connect(); }   // no snapshot for that long: begin again
       else apply(ev);
     };
     stream.onerror = () => {
@@ -447,7 +485,7 @@
   MAG.loadOlder = async function () {
     if (!chatCursor) return;
     const epoch = generation, cursor = chatCursor;
-    const page = await MAG.api('GET', '/api/messages?limit=150&before=' + cursor);
+    const page = await MAG.api('GET', '/api/messages?limit=150&bot=' + encodeURIComponent(S.bot || '') + '&before=' + cursor);
     if (generation !== epoch || cursor !== chatCursor) return;
     if (page.messages?.length) chatCursor = page.messages[0].id;
     for (const m of page.messages || []) S.messages.set(m.id, m);

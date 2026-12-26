@@ -55,6 +55,11 @@ jobs:
           python3 mag-room/tests/test_native.py \
             RoomContract.test_a_message_of_chris_is_answered_once_and_the_room_rests \
             RoomContract.test_the_room_reaches_its_one_model_through_the_audit_gateway \
+            RoomContract.test_two_bots_have_a_chat_a_computer_and_a_slot_each \
+            RoomContract.test_a_removed_bot_leaves_nothing_and_the_others_keep_everything \
+            RoomContract.test_adding_and_removing_a_bot_go_on_after_a_crash \
+            RoomContract.test_what_cannot_be_read_is_never_taken_for_empty \
+            RoomContract.test_every_video_goes_on_and_a_long_chain_stays_one_story \
             RoomContract.test_a_bot_without_a_vm_gets_one_with_tools_and_pages \
             RoomContract.test_html_preview_prompt_without_vm \
             RoomContract.test_an_invented_look_up_is_taken_back_and_done_for_real \
@@ -99,6 +104,7 @@ jobs:
         if: env.FULL_CI == 'true'
         run: |
           python3 ops/idol/tests/test_worker.py
+          python3 ops/idol/tests/test_h3chain.py
           python3 ops/idol/tests/test_unwrap.py
           python3 ops/idol/tests/test_surface.py
           python3 ops/idol/tests/test_photo.py

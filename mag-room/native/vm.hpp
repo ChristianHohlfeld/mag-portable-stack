@@ -159,7 +159,7 @@ public:
     return st;
   }
 
-  // Is this VM registered on the host? 0 = yes, 3 = no such VM, else unknown.
+  // Is this VM on the host? 0 = yes, 3 = nothing of it is there, else unknown.
   int verify(const std::string &vm) {
     if (!valid_name(vm)) return 3;
     RunOptions opt;
@@ -182,6 +182,17 @@ public:
     RunOptions opt;
     opt.timeout_s = 2700; // another bot's reset may be ahead of it
     const RunResult r = mag::run(wrapper({cfg_.agent_ctl, "reset", vm}), opt);
+    forget(vm);
+    return r;
+  }
+  // Everything the host has of this VM, for good: unit, domain, disk, saves,
+  // site, Git account and keys. The host refuses a VM that belongs to a bot
+  // which is not being removed. Nothing there is success.
+  RunResult purge(const std::string &vm) {
+    forget(vm);
+    RunOptions opt;
+    opt.timeout_s = 1200;
+    const RunResult r = mag::run(wrapper({cfg_.agent_ctl, "purge", vm}), opt);
     forget(vm);
     return r;
   }

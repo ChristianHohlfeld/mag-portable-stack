@@ -8,6 +8,7 @@
 #include <pty.h>
 #include <stdexcept>
 #include <string>
+#include <vector>
 #include <sys/ioctl.h>
 #include <sys/wait.h>
 #include <termios.h>
@@ -16,6 +17,22 @@
 class GuestPTY {
   int master_ = -1;
   pid_t child_ = -1;
+  std::string unsent_;            // keys the terminal did not take yet
+  std::vector<pid_t> ended_;      // shells hung up on, not yet collected
+
+  void collect() {
+    for (size_t i = 0; i < ended_.size();)
+      if (waitpid(ended_[i], nullptr, WNOHANG) != 0) ended_.erase(ended_.begin() + (long)i);
+      else ++i;
+  }
+  void flush() {
+    while (master_ >= 0 && !unsent_.empty()) {
+      const ssize_t n = ::write(master_, unsent_.data(), unsent_.size());
+      if (n > 0) unsent_.erase(0, (size_t)n);
+      else if (n < 0 && errno == EINTR) continue;
+      else break; // full: the rest goes with the next round of the daemon's loop
+    }
+  }
 
 public:
   GuestPTY() = default;
@@ -37,7 +54,7 @@ public:
     if (child_ == 0) {
       setenv("TERM", "xterm-256color", 1);
       setenv("COLORTERM", "truecolor", 1);
-      if (getenv("HOME")) chdir(getenv("HOME"));
+      if (getenv("HOME") && chdir(getenv("HOME")) != 0) {} // stays where it is
       char bash[] = "/bin/bash";
       char interactive[] = "-i";
       char *args[]{bash, interactive, nullptr};
@@ -50,8 +67,11 @@ public:
 
   void input(const std::string &data) {
     if (master_ < 0 || data.empty() || data.size() > 600) return;
-    // Keep the daemon's CDP loop responsive if a command floods the TTY.
-    (void)::write(master_, data.data(), data.size());
+    // Never wait here: the daemon's CDP loop stays responsive if a command
+    // floods the TTY. A paste larger than the TTY's buffer goes in pieces.
+    if (unsent_.size() + data.size() > 65536) return;
+    unsent_ += data;
+    flush();
   }
 
   void resize(unsigned cols, unsigned rows) {
@@ -74,7 +94,9 @@ public:
   }
 
   std::string output() {
+    collect();
     if (master_ < 0) return "";
+    flush();
     char data[512];
     ssize_t n = ::read(master_, data, sizeof(data));
     if (n > 0) return std::string(data, static_cast<size_t>(n));
@@ -90,8 +112,10 @@ public:
     if (child_ > 0) {
       kill(child_, SIGHUP);
       // Do not block the browser controller waiting for a child process.
-      waitpid(child_, nullptr, WNOHANG);
+      ended_.push_back(child_);
       child_ = -1;
     }
+    unsent_.clear();
+    collect();
   }
 };

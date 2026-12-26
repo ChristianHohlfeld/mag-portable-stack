@@ -8,7 +8,7 @@
 #include <vector>
 
 // Shared audit routing. The suffix selects the corresponding ID and label;
-// each server has its own llama slot 0.
+// a server's KV slots are the bots' (MAG_ROOM_MODEL_SLOTS).
 struct RoomModel {
   struct Backend { int port; std::string id, label; };
   std::string id, label;

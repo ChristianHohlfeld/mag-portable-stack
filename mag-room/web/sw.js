@@ -54,7 +54,7 @@ self.addEventListener('fetch', (event) => {
       const hit = await cache.match(event.request);
       if (hit) return hit;
       const res = await fetch(event.request);
-      if (res.ok) cache.put(event.request, res.clone());
+      if (res.ok) event.waitUntil(cache.put(event.request, res.clone()).catch(() => {}));   // a full disk costs only the copy
       return res;
     })());
     return;
@@ -62,7 +62,7 @@ self.addEventListener('fetch', (event) => {
   if (event.request.mode === 'navigate') {
     event.respondWith(fetch(event.request).catch(() => new Response(
       '<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>MAG</title>' +
-      '<body style="font:16px system-ui;background:#0c0d10;color:#ececf0;display:grid;place-items:center;height:100vh;margin:0">' +
+      '<body style="font:16px system-ui;background:#121212;color:#ececf0;display:grid;place-items:center;height:100vh;margin:0">' +
       '<p>MAG ist gerade nicht erreichbar.</p>', { status: 503, headers: { 'Content-Type': 'text/html; charset=utf-8' } })));
   }
 });

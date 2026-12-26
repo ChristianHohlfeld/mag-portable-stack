@@ -119,7 +119,8 @@
         const since = this.waitAt < 0 ? 0 : now - this.waitAt;
         const fb = pictureFallback(!!open, since);
         if (fb === 'https') this.startHttp(this.frameAt ? 'UDP-Bild stockt' : 'UDP nicht erreichbar');
-        else if (fb === 'wait' && !this.frameAt) this.sayScreen('WebRTC/UDP · ' + this.vm + ' · warte auf Bild');
+        else if (fb === 'wait' && (!this.frameAt || now - this.frameAt >= 5000))
+          this.sayScreen('WebRTC/UDP · ' + this.vm + (this.frameAt ? ' · Bild stockt' : ' · warte auf Bild'));
       }
       if (this.console?.readyState === 'open' && this.hbAt && now - this.hbAt > 6000 && !document.hidden) {
         this.hbAt = 0;
@@ -137,11 +138,12 @@
       if (this.control?.readyState === 'open') this.control.send(SUBSCRIBE);
     }
     watch(screen) {
+      if (!this.screen) this.waitAt = performance.now();
       this.screens.add(screen);
       this.wantFrames();
       this.use();
       // Where UDP did not get through last time, HTTPS starts at once.
-      if (this.httpBefore) this.startHttp();
+      if (this.httpBefore && this.control?.readyState !== 'open') this.startHttp();
     }
     unwatch(screen) {
       this.screens.delete(screen);
@@ -196,7 +198,7 @@
       let bitmap = null;
       try {
         bitmap = await createImageBitmap(new Blob(parts, { type: 'image/jpeg' }));
-        if (gen !== this.gen || seq < this.lastSeq || !this.screen) return;
+        if (gen !== this.gen || seq < this.lastSeq || !this.screen || document.hidden) return;
         this.paint(bitmap);
         this.lastSeq = seq;
         this.frameAt = performance.now();
@@ -205,7 +207,7 @@
         if (this.http) this.stopHttp();
         this.sayScreen('WebRTC/UDP · ' + this.vm + ' · live');
       } catch (err) { this.sayScreen('Bild: ' + err.message); }
-      finally { bitmap?.close(); this.painting = false; }
+      finally { bitmap?.close(); if (gen === this.gen) this.painting = false; }
     }
     paint(bitmap) {
       // One transport and one decode for the panel, timeline and login card.
@@ -238,7 +240,7 @@
           if (!res.ok) throw new Error(res.status >= 502 && res.status <= 504 ? 'VM-Browser noch nicht erreichbar (HTTP ' + res.status + ')' : 'Browserbild fehlgeschlagen (HTTP ' + res.status + ')');
           const bitmap = await createImageBitmap(await res.blob());
           try {
-            if (this.http === session && this.screen) {
+            if (this.http === session && this.screen && !document.hidden) {
               this.paint(bitmap);
               session.failures = 0;
               this.sayScreen('Browser über HTTPS · ' + this.vm + ' · ' + why);
@@ -274,7 +276,15 @@
       return true;
     }
     attachTerminal(view) { this.term = view; this.openTerminal(); }
-    detachTerminal(view) { if (this.term === view) this.term = null; }
+    detachTerminal(view) {
+      if (this.term !== view) return;
+      this.term = null;
+      // Do not replay unsent input into a later viewer or a replacement PTY.
+      if (this.pending.length) {
+        this.pending = [];
+        MAG.toast('Nicht gesendete Terminaleingabe verworfen.', true);
+      }
+    }
     // A terminal view attached, or the channel just opened: start the shell in
     // the VM (a running one repaints), tell it the size and hand in what was
     // typed meanwhile, unless that is long ago.
@@ -282,16 +292,31 @@
       if (!this.term || !this.sendConsole('terminal_open')) return;
       this.term.opened();
       const queued = this.pending.filter((p) => Date.now() - p.at < 20000);
-      this.pending = [];
-      for (const { data } of queued) this.sendConsole('terminal_input', { data });
+      if (queued.length !== this.pending.length) {
+        this.pending = [];
+        MAG.toast('Terminaleingabe abgelaufen. Bitte erneut eingeben.', true);
+      } else {
+        while (this.pending.length && this.sendConsole('terminal_input', { data: this.pending[0].data })) this.pending.shift();
+      }
       this.sayTerm(this.termOutput ? 'Shell · ' + (MAG.bot(this.bot)?.name || this.bot) + ' · verbunden' : 'Warte auf die Shell …');
     }
     typed(text) {
       const bytes = utf8.encode(text);
+      if (this.pending.length + Math.ceil(bytes.length / 300) > 64 &&
+          (this.pending.length || this.console?.readyState !== 'open' || (this.hbAt && performance.now() - this.hbAt > 3000))) {
+        this.pending = [];
+        MAG.toast('Terminal nicht erreichbar. Eingabe verworfen.', true);
+        return;
+      }
       for (let offset = 0; offset < bytes.length; offset += 300) {
         const data = btoa(String.fromCharCode(...bytes.subarray(offset, offset + 300)));
-        if (this.sendConsole('terminal_input', { data })) continue;
-        if (this.pending.length < 64) this.pending.push({ data, at: Date.now() });
+        if (!this.pending.length && this.sendConsole('terminal_input', { data })) continue;
+        if (this.pending.length >= 64) {
+          this.pending = [];
+          MAG.toast('Terminalpuffer voll. Rest der Eingabe verworfen.', true);
+          return;
+        }
+        this.pending.push({ data, at: Date.now() });
         this.sayTerm('Shell verbindet neu … Eingabe wird nachgereicht');
         // Still connecting is not a reason to start over.
         if (this.console?.readyState === 'open' || gone(this.pc)) this.scheduleReconnect();
@@ -365,6 +390,7 @@
         if (!this.frameAt) this.sayScreen('WebRTC/UDP · verbunden');
       };
       pc.ondatachannel = (e) => {
+        if (gen !== this.gen) return;
         if (e.channel.label === 'console') {
           this.console = e.channel;
           const arm = () => {
@@ -853,7 +879,7 @@
       el('form', { class: 'url', onsubmit: (e) => { e.preventDefault(); go(); } },
         back, forward, nav('↻', 'Neu laden', 'reload'), address,
         lens,
-        el('button', { type: 'button', class: 'pill kbd', text: '⌨', title: 'Tastatur', 'aria-label': 'Tastatur', onclick: () => focusKeys(true) }),
+        el('button', { type: 'button', class: 'pill kbd', html: MAG.icons.keyboard, title: 'Tastatur', 'aria-label': 'Tastatur', onclick: () => focusKeys(true) }),
         el('button', { type: 'button', class: 'pill', 'aria-label': 'Vollbild', title: 'Vollbild', html: fullIcon, onclick: () => full.toggle() })),
       el('div', { class: 'view' }, canvas, wait, keys),
       status);

@@ -8,6 +8,7 @@
 // A direct loopback request without identity headers (local tools, the
 // recovery port) is "local": it may read and chat, nothing destructive.
 #pragma once
+#include <array>
 #include "http.hpp"
 #include "room.hpp"
 
@@ -120,7 +121,7 @@ private:
   const std::string secret_, ui_token_;
   std::mutex mu_;
   std::vector<std::string> owners_;
-  int64_t owners_mtime_ = -1;
+  std::array<int64_t, 5> owners_from_{}; // which file they were read from
 
   std::string proof(const std::string &login, const std::string &ip, int64_t minute) const {
     return hmac_sha256_hex(secret_, login + "\n\n" + ip + "\n\n" + std::to_string(minute));
@@ -144,10 +145,12 @@ private:
     struct stat st{};
     const bool have = stat(cfg_.access_file.c_str(), &st) == 0;
     std::lock_guard<std::mutex> lk(mu_);
-    if (!have) { owners_.clear(); owners_mtime_ = -1; return false; }
-    if (st.st_mtime != owners_mtime_) {
+    if (!have) { owners_.clear(); owners_from_ = {}; return false; }
+    // Two changes within one second are two changes.
+    const std::array<int64_t, 5> from = {(int64_t)st.st_dev, (int64_t)st.st_ino, (int64_t)st.st_size, (int64_t)st.st_mtim.tv_sec, (int64_t)st.st_mtim.tv_nsec};
+    if (from != owners_from_) {
       owners_.clear();
-      owners_mtime_ = st.st_mtime;
+      owners_from_ = from;
       if (st.st_size <= 65536) {
         const Val root = read_json(cfg_.access_file);
         if (const Val *list = root.find("owners"); list && list->isArr())

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
-<meta name="theme-color" content="#17181b">
+<meta name="theme-color" content="#121212">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="MAG">
@@ -32,8 +32,8 @@
   <header><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 19V5l9 10 9-10v14M8 19v-2m8 2v-2"/></svg>MAG
     <button class="icon-btn" id="dismissBots" aria-label="Botliste schließen"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"/></svg></button>
   </header>
-  <h2>Bots</h2><nav id="roster" aria-label="Computer auswählen"></nav>
-  <small id="shared" hidden>Alle Bots teilen diesen Chat.</small>
+  <h2>Bots</h2><nav id="roster" aria-label="Bot auswählen"></nav>
+  <button id="addBot" type="button" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Bot hinzufügen</button>
 </aside>
 <div id="shade" hidden></div>
 <div id="app">
@@ -60,7 +60,7 @@
         <div id="staged"></div>
         <div class="row">
           <button id="attach" class="icon-btn" aria-label="Anhängen"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
-          <textarea id="input" rows="1" placeholder="Nachricht" autocomplete="off" enterkeyhint="enter" aria-label="Nachricht"></textarea>
+          <textarea id="input" rows="1" placeholder="Nachricht schreiben" autocomplete="off" enterkeyhint="enter" aria-label="Nachricht"></textarea>
           <button id="mic" class="icon-btn" aria-label="Diktieren" title="Diktieren" aria-pressed="false" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button>
           <button id="send" aria-label="Senden" disabled></button>
         </div>

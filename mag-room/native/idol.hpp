@@ -2,7 +2,8 @@
 // A job is one message from "idol": it shows the progress while the worker
 // runs and carries the results (GLB, STL, PLY) as attachments afterwards, so
 // a 3D result is stored, ordered, reloadable and deletable like any message.
-// Deleting the message also deletes the job directory of the worker.
+// Deleting the message also deletes the job directory of the worker. `chat`
+// names the bot in whose conversation the order was given.
 #pragma once
 #include "http.hpp"
 #include "room.hpp"
@@ -22,7 +23,7 @@ public:
   // the 3D message, or "" with `error`.
   // `into`: a message that already stands for the order; it becomes the
   // job's message instead of a new one.
-  std::string start(const Val &image, const std::string &quality, std::string &error, const std::string &into = "") {
+  std::string start(const std::string &chat, const Val &image, const std::string &quality, std::string &error, const std::string &into = "") {
     if (quality != "fast" && quality != "normal" && quality != "high") { error = "Qualität muss fast, normal oder high sein."; return ""; }
     const std::string path = room_.file_path(jstr(image, "file"));
     std::string bytes;
@@ -37,13 +38,7 @@ public:
       error = res.error.empty() ? jstr(job, "error", "3D-Dienst hat den Auftrag abgelehnt.") : "3D-Dienst nicht erreichbar.";
       return "";
     }
-    Val m = Val::object();
-    m["from"] = "idol";
-    m["role"] = "service";
-    m["state"] = "streaming";
-    m["text"] = "";
-    m["attachments"] = Val::array();
-    Val m3 = Val::object();
+    Val m = message(chat), m3 = Val::object();
     m3["job"] = jstr(job, "id");
     m3["state"] = "queued";
     m3["stage"] = "Warteschlange";
@@ -74,7 +69,7 @@ public:
   // is there at once with its place in the line and its progress, and
   // becomes the video, marked as made by AI with MiniMax H3. Returns the
   // message id, or "" with `error`.
-  std::string film(const Val &image, const std::string &prompt, const std::string &by, std::string &error,
+  std::string film(const std::string &chat, const Val &image, const std::string &prompt, const std::string &by, std::string &error,
                    int seconds = 5, const std::string &use = "first") {
     std::string bytes;
     if (image.isObj()) {
@@ -95,12 +90,7 @@ public:
       error = res.error.empty() ? jstr(job, "error", "Der Videodienst hat den Auftrag abgelehnt.") : "3D-Dienst nicht erreichbar.";
       return "";
     }
-    Val m = Val::object(), m3 = Val::object();
-    m["from"] = "idol";
-    m["role"] = "service";
-    m["state"] = "streaming";
-    m["text"] = "";
-    m["attachments"] = Val::array();
+    Val m = message(chat), m3 = Val::object();
     m3["kind"] = "video";
     m3["job"] = jstr(job, "id");
     m3["state"] = "queued";
@@ -121,88 +111,70 @@ public:
     return id;
   }
 
-  // An H3 video of the chat goes on (the owner's "Fortsetzen", a bot's
-  // video_generate with `continue`): its last frame begins a new part of
-  // `seconds` that does what `prompt` says, and the new message holds the
-  // whole video, joined without a seam (the worker does it, resumable like
-  // every video). `name`: the video's file name as the chat shows it, or ""
-  // for the newest. Returns the new message's id, or "" with `error`.
-  std::string video_to_continue(const std::string &name, std::string &error) {
-    const std::vector<Val> all = room_.all();
-    for (size_t i = all.size(); i-- > 0;) {
-      const Val &m = all[i];
-      const Val *m3 = m.find("model3d");
-      if (!m3 || jstr(*m3, "kind") != "video" || jstr(*m3, "model") != "h3" || jstr(*m3, "state") != "done") continue;
-      if (const Val *atts = m.find("attachments"); atts && atts->isArr())
-        for (auto &a : atts->asArr())
-          if (jstr(a, "kind") == "video" &&
-              (name.empty() || jstr(a, "name") == name || jstr(a, "file") == name)) return jstr(m, "id");
-    }
-    error = name.empty() ? "Im Chat ist kein fertiges H3-Video." : "Im Chat gibt es kein fertiges H3-Video " + name + ".";
-    return "";
+  // Every video of the chat can go on: one H3 made, one that is a
+  // continuation already, one Chris uploaded or a bot attached (the owner's
+  // "Fortsetzen", a bot's video_generate with `continue`). Its last frame
+  // begins a new part of `seconds` that does what `prompt` says, and the new
+  // message holds the whole video, joined without a seam (the worker does it,
+  // resumable like every video). The new message keeps the directions of every
+  // part before it (`story`), so a long chain stays one story, also when
+  // earlier messages are deleted.
+  //
+  // The newest video of the conversation `chat`, or the one of that file name
+  // as the chat shows it: {message, file}. Not an object, with `error`, when
+  // there is none.
+  Val video_to_continue(const std::string &chat, const std::string &name, std::string &error) {
+    const std::vector<Val> all = room_.all(chat);
+    for (size_t i = all.size(); i-- > 0;)
+      for (const auto &a : videos_of(all[i]))
+        if (name.empty() || jstr(a, "name") == name || jstr(a, "file") == name) {
+          Val found = Val::object();
+          found["message"] = jstr(all[i], "id");
+          found["file"] = jstr(a, "file");
+          return found;
+        }
+    error = name.empty() ? "Im Chat ist kein fertiges Video." : "Im Chat gibt es kein fertiges Video " + name + ".";
+    return Val();
   }
 
-  std::string extend(const std::string &message_id, const std::string &prompt, const std::string &by, std::string &error, int seconds = 5) {
-    Val before;
-    if (!room_.get(message_id, before) || !before.find("model3d") || jstr(before["model3d"], "kind") != "video" ||
-        jstr(before["model3d"], "model") != "h3" || jstr(before["model3d"], "state") != "done") {
-      error = "Fortgesetzt wird ein fertiges H3-Video.";
-      return "";
-    }
-    Val video;
-    if (const Val *atts = before.find("attachments"); atts && atts->isArr())
-      for (auto &a : atts->asArr())
-        if (jstr(a, "kind") == "video") { video = a; break; }
+  // `file`: which video of the message, "" for its first.
+  std::string extend(const std::string &message_id, const std::string &file, const std::string &prompt, const std::string &by, std::string &error, int seconds = 5) {
+    Val before, video;
+    if (!room_.get(message_id, before) || !(video = video_of(before, file)).isObj()) { error = "Dieses Video gibt es nicht (mehr)."; return ""; }
     std::string bytes;
-    const std::string path = video.isObj() ? room_.file_path(jstr(video, "file")) : "";
+    const std::string path = room_.file_path(jstr(video, "file"));
     if (path.empty() || !read_file(path, bytes, 500u << 20) || bytes.size() < 8) { error = "Das Video fehlt oder ist größer als 500 MB."; return ""; }
     const std::string said = clip(trim(prompt), 6000, "");   // H3's own prompts are long
     if (said.empty()) { error = "Was soll im nächsten Teil geschehen?"; return ""; }
-    // A worker from before continuing (in the minute of a deploy between the
-    // room and the worker) would take the video for a picture and refuse it
-    // as one: it is asked first, and the owner is told in words.
-    {
-      http::ClientOptions probe;
-      probe.timeout_s = 3;
-      probe.connect_timeout_s = 2;
-      probe.headers.push_back({"X-Mag-Idol-UI", "1"});
-      if (!jbool(jparse(http::fetch(room_.cfg.idol_url + "/api/idol/health", probe).body), "continue")) {
-        error = "Der Videodienst wird gerade aktualisiert; bitte in einer Minute noch einmal.";
-        return "";
-      }
-    }
+    const std::vector<std::string> told = story_to(before);
     http::ClientOptions opt = options("POST");
     opt.body = bytes;
     opt.headers.push_back({"Content-Type", "application/octet-stream"});
     opt.timeout_s = 120;
     const std::string ask = "/api/idol/videos?continue=1&prompt=" + url_encode(said) + "&seed=" +
-                            std::to_string(random_bytes(2)[0] * 256 + random_bytes(2)[1] + 1) + "&seconds=" + (seconds < 10 ? "5" : "10");
+                            std::to_string(random_bytes(2)[0] * 256 + random_bytes(2)[1] + 1) + "&seconds=" + (seconds < 10 ? "5" : "10") + earlier(told);
     const auto res = http::fetch(room_.cfg.idol_url + ask, opt);
     const Val job = jparse(res.body);
     if (res.status != 202 || jstr(job, "id").empty()) {
       error = res.error.empty() ? jstr(job, "error", "Der Videodienst hat den Auftrag abgelehnt.") : "3D-Dienst nicht erreichbar.";
       return "";
     }
-    const Val &old = before["model3d"];
-    const double total = (jnum(old, "total_seconds") > 0 ? jnum(old, "total_seconds") : jnum(old, "seconds", 5)) + (seconds < 10 ? 5 : 10);
-    Val m = Val::object(), m3 = Val::object();
-    m["from"] = "idol";
-    m["role"] = "service";
-    m["state"] = "streaming";
-    m["text"] = "";
-    m["attachments"] = Val::array();
+    Val m = message(jstr(before, "bot")), m3 = Val::object(), story = Val::array();
+    for (const auto &one : told) story.push(one);
     m3["kind"] = "video";
     m3["job"] = jstr(job, "id");
     m3["state"] = "queued";
     m3["stage"] = "Warteschlange";
     m3["progress"] = 0;
     m3["prompt"] = said;
+    m3["story"] = story;                   // what happened before, oldest first
     m3["source"] = jstr(video, "name");
-    if (!jstr(old, "image").empty()) m3["image"] = jstr(old, "image");
+    if (const Val *old = before.find("model3d"); old && !jstr(*old, "image").empty()) m3["image"] = jstr(*old, "image");
     m3["continues"] = message_id;          // the video it goes on from
+    m3["continues_file"] = jstr(video, "file");
     m3["model"] = "h3";
     m3["seconds"] = (double)(seconds < 10 ? 5 : 10);
-    m3["total_seconds"] = total;           // the whole joined video
+    m3["total_seconds"] = length_of(before, path) + (seconds < 10 ? 5 : 10); // the whole joined video
     m3["by"] = by;
     m["model3d"] = m3;
     const std::string id = jstr(room_.add(m), "id");
@@ -212,38 +184,34 @@ public:
 
   // A suggestion for what happens in a video, for the owner to change before
   // he orders it (the worker's director.py, a small model on the CPU): what
-  // comes after a finished H3 video (`message_id`), another version of a part
-  // (`again`), or what a picture of the chat (`image`) could do. It gets the
-  // directions of every part so far, oldest first. Orders nothing. Returns ""
-  // with the `text`, or why not, in words.
-  std::string suggest(const std::string &message_id, bool again, const Val &image, int seconds, const std::string &use, std::string &text) {
+  // comes after a video of the chat (`message_id`, `video`: which of its
+  // files), another version of a part (`again`), or what a picture (`image`)
+  // could do. It sees the end of the video and reads the directions of the
+  // parts so far. Orders nothing. Returns "" with the `text`, or why not, in
+  // words.
+  std::string suggest(const std::string &message_id, const std::string &video, bool again, const Val &image, int seconds, const std::string &use, std::string &text) {
     std::string mode = "picture", file = jstr(image, "file"), shown = use, ask;
     if (!image.isObj()) {
       Val part;
-      if (!room_.get(message_id, part) || !part.find("model3d") || jstr(part["model3d"], "kind") != "video") return "Video nicht gefunden.";
-      std::string source = message_id;
-      if (again) {
-        const Val &m3 = part["model3d"];
-        ask += "&instead=" + url_encode(clip(jstr(m3, "prompt"), 1500, ""));
-        seconds = (int)jnum(m3, "seconds", 5);
-        source = jstr(m3, "continues");
-        file = jstr(m3, "image");
-        shown = jstr(m3, "use", "first");
-        if (source.empty() && file.empty()) mode = "words";
-      }
-      if (!source.empty()) {
-        mode = "continue";
-        file = "";
-        std::vector<std::string> told;
-        Val at;
-        for (std::string id = source; !id.empty() && told.size() < 6 && room_.get(id, at) && at.find("model3d"); id = jstr(at["model3d"], "continues")) {
-          if (told.empty())
-            if (const Val *atts = at.find("attachments"); atts && atts->isArr())
-              for (auto &a : atts->asArr())
-                if (file.empty() && jstr(a, "kind") == "video") file = jstr(a, "file");
-          told.push_back(clip(jstr(at["model3d"], "prompt"), 800, ""));
+      if (!room_.get(message_id, part)) return "Video nicht gefunden.";
+      mode = "continue";
+      if (!again) {
+        file = jstr(video_of(part, video), "file");
+        ask = earlier(story_to(part));
+      } else {
+        const Val *m3 = part.find("model3d");
+        if (!m3 || jstr(*m3, "kind") != "video") return "Video nicht gefunden.";
+        ask = "&instead=" + url_encode(clip(jstr(*m3, "prompt"), 1500, ""));
+        seconds = (int)jnum(*m3, "seconds", 5);
+        Val before;
+        if (jstr(*m3, "continues").empty()) {
+          file = jstr(*m3, "image");
+          shown = jstr(*m3, "use", "first");
+          mode = file.empty() ? "words" : "picture";
+        } else if (room_.get(jstr(*m3, "continues"), before)) {
+          file = jstr(video_of(before, jstr(*m3, "continues_file")), "file");
+          ask += earlier(story_of(part));
         }
-        for (auto it = told.rbegin(); it != told.rend(); ++it) ask += "&earlier=" + url_encode(*it);
       }
     }
     http::ClientOptions opt = options("POST");
@@ -266,7 +234,7 @@ public:
   // go on to photo to 3D. Returns the message id, or "" with `error`.
   // `then_video`: what should happen in a video made from the picture as
   // soon as it is there (text to video: the picture comes first).
-  std::string imagine(const std::string &prompt, int width, int height, const std::string &by, std::string &error,
+  std::string imagine(const std::string &chat, const std::string &prompt, int width, int height, const std::string &by, std::string &error,
                       const std::string &then_video = "") {
     if (trim(prompt).empty()) { error = "Was soll auf dem Bild sein?"; return ""; }
     http::ClientOptions opt = options("POST");
@@ -283,12 +251,7 @@ public:
       error = res.error.empty() ? jstr(job, "error", "Der Bilddienst hat den Auftrag abgelehnt.") : "3D-Dienst nicht erreichbar.";
       return "";
     }
-    Val m = Val::object(), m3 = Val::object();
-    m["from"] = "idol";
-    m["role"] = "service";
-    m["state"] = "streaming";
-    m["text"] = "";
-    m["attachments"] = Val::array();
+    Val m = message(chat), m3 = Val::object();
     m3["kind"] = "image";
     m3["job"] = jstr(job, "id");
     m3["state"] = "queued";
@@ -311,7 +274,7 @@ public:
     const std::string prompt = jstr(m["model3d"], "then_video");
     if (prompt.empty() || !jstr(m["model3d"], "video").empty()) return;
     std::string error;
-    const std::string id = film(png, prompt, jstr(m["model3d"], "by", "chris"), error);
+    const std::string id = film(jstr(m, "bot"), png, prompt, jstr(m["model3d"], "by", "chris"), error);
     room_.update(message_id, [&](Val &msg) {
       Val &m3 = msg["model3d"];
       m3.obj->erase(std::remove_if(m3.obj->begin(), m3.obj->end(), [](const auto &kv) { return kv.first == "then_video"; }), m3.obj->end());
@@ -378,12 +341,18 @@ public:
     return "";
   }
 
-  // The message is gone: remove what the worker keeps for it.
-  void forget(const Val &removed) {
-    const Val *m3 = job_of(removed);
-    if (!m3) return;
-    const std::string job = jstr(*m3, "job");
-    std::thread([this, job] { http::fetch(room_.cfg.idol_url + "/api/idol/jobs/" + job, options("DELETE")); }).detach();
+  // These messages are gone: remove what the worker keeps for them.
+  void forget(const std::vector<Val> &removed) {
+    std::vector<std::string> jobs;
+    for (const auto &m : removed)
+      if (const Val *m3 = job_of(m)) jobs.push_back(jstr(*m3, "job"));
+    if (jobs.empty()) return;
+    std::thread([this, jobs] { for (const auto &job : jobs) drop(job); }).detach();
+  }
+  // The same, and only "" when nothing of the job is left with the worker.
+  std::string drop(const std::string &job) {
+    const auto res = http::fetch(room_.cfg.idol_url + "/api/idol/jobs/" + job, options("DELETE"));
+    return res.status == 200 || res.status == 404 ? "" : "Der Auftrag " + job.substr(0, 6) + " der Grafikkarte ließ sich nicht löschen.";
   }
   // The room was emptied: no job has a message any more.
   void purge() {
@@ -401,9 +370,9 @@ public:
         Val image = Val::object();
         image["file"] = jstr(*waiting, "image");
         image["name"] = jstr(*waiting, "source");
-        std::thread([this, id = jstr(m, "id"), image, quality = jstr(*waiting, "quality", "normal")] {
+        std::thread([this, id = jstr(m, "id"), chat = jstr(m, "bot"), image, quality = jstr(*waiting, "quality", "normal")] {
           std::string error;
-          if (start(image, quality, error, id).empty()) finish(id, "error", error);
+          if (start(chat, image, quality, error, id).empty()) finish(id, "error", error);
         }).detach();
         continue;
       }
@@ -423,8 +392,73 @@ public:
     return http::fetch(room_.cfg.idol_url + "/api/idol/health", opt).status == 200;
   }
 
+  // The finished videos of a message, whoever made them.
+  static std::vector<Val> videos_of(const Val &m) {
+    std::vector<Val> out;
+    if (jstr(m, "state") == "streaming") return out;
+    if (const Val *atts = m.find("attachments"); atts && atts->isArr())
+      for (const auto &a : atts->asArr())
+        if (jstr(a, "kind") == "video") out.push_back(a);
+    return out;
+  }
+
 private:
   Room &room_;
+
+  static Val video_of(const Val &m, const std::string &file) {
+    for (const auto &a : videos_of(m))
+      if (file.empty() || jstr(a, "file") == file) return a;
+    return Val();
+  }
+  // The empty message of an order, in the conversation it belongs to.
+  static Val message(const std::string &chat) {
+    Val m = Val::object();
+    m["bot"] = chat;
+    m["from"] = "idol";
+    m["role"] = "service";
+    m["state"] = "streaming";
+    m["text"] = "";
+    m["attachments"] = Val::array();
+    return m;
+  }
+  // The directions of every part before this one, oldest first. A part from
+  // before they were kept with it is followed back through the chat.
+  std::vector<std::string> story_of(const Val &part) {
+    std::vector<std::string> told;
+    const Val *m3 = part.find("model3d");
+    if (!m3 || jstr(*m3, "kind") != "video") return told;
+    if (const Val *kept = m3->find("story"); kept && kept->isArr()) {
+      for (const auto &one : kept->asArr()) told.push_back(one.asStr());
+      return told;
+    }
+    Val before;
+    const std::string from = jstr(*m3, "continues");
+    if (!from.empty() && from < jstr(part, "id") && room_.get(from, before)) return story_to(before);
+    return told;
+  }
+  // ... with this part's own.
+  std::vector<std::string> story_to(const Val &part) {
+    std::vector<std::string> told = story_of(part);
+    if (const Val *m3 = part.find("model3d"); m3 && jstr(*m3, "kind") == "video")
+      if (const std::string own = trim(jstr(*m3, "prompt")); !own.empty()) told.push_back(own);
+    return told;
+  }
+  // The story for the worker: how it began (who is in it, how it looks) and
+  // the parts right before the new one.
+  static std::string earlier(const std::vector<std::string> &told) {
+    std::string ask;
+    for (size_t i = 0; i < told.size(); ++i)
+      if (i == 0 || i + 5 >= told.size()) ask += "&earlier=" + url_encode(clip(told[i], 800, ""));
+    return ask;
+  }
+  // How long a video is, in seconds: what its message says, else its file.
+  static double length_of(const Val &m, const std::string &path) {
+    if (const Val *m3 = m.find("model3d"); m3 && jstr(*m3, "kind") == "video")
+      return jnum(*m3, "total_seconds") > 0 ? jnum(*m3, "total_seconds") : jnum(*m3, "seconds", 5);
+    RunOptions opt;
+    opt.timeout_s = 20;
+    return std::round(std::max(0.0, atof(run({"ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", path}, opt).out.c_str())));
+  }
 
   static http::ClientOptions options(const std::string &method) {
     http::ClientOptions opt;

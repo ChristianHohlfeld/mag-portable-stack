@@ -593,19 +593,19 @@
   // A picture of the chat goes on: to a 3D model or to a
   // video. Both are jobs of the MI50's one line.
   function makeModel(a) {
-    MAG.api('POST', '/api/image/act', { file: a.file, do: '3d', quality: localStorage.getItem('mag-3d-quality') || 'normal' })
+    MAG.api('POST', '/api/image/act', { file: a.file, do: '3d', quality: MAG.prefs.getItem('mag-3d-quality') || 'normal' })
       .then(() => MAG.scrollToEnd(), (x) => MAG.toast(x.message, true));
   }
   // A video with its sound (HyperFlow H3 Flash): 5 or 10 seconds, and a
   // picture as its first frame or as who is in it. Kept on the device.
   MAG.videoChoice = (onChange) => {
-    const pick = { seconds: +(localStorage.getItem('mag-video-seconds') || 5), use: localStorage.getItem('mag-video-use') || 'first' };
+    const pick = { seconds: +(MAG.prefs.getItem('mag-video-seconds') || 5), use: MAG.prefs.getItem('mag-video-use') || 'first' };
     const box = el('div', { class: 'video-choice' });
     const seg = (label, key, options) => {
       const s = el('div', { class: 'seg', role: 'group', 'aria-label': label });
       for (const [value, text] of options)
         s.append(el('button', { type: 'button', class: pick[key] === value ? 'on' : '', text, onclick: () => {
-          pick[key] = value; localStorage.setItem('mag-video-' + key, value); paint(); onChange?.(pick); } }));
+          pick[key] = value; MAG.prefs.setItem('mag-video-' + key, value); paint(); onChange?.(pick); } }));
       return s;
     };
     const paint = () => box.replaceChildren(seg('Dauer', 'seconds', [[5, '5 s'], [10, '10 s']]));
@@ -669,7 +669,7 @@
       hint: () => MAG.videoHint(choice.pick), suggest: { file: a.file },
       send: (prompt, { seconds, use }) => MAG.api('POST', '/api/image/act', { file: a.file, do: 'video', prompt, seconds, use }) });
   }
-  function buildAttachment(a) {
+  function buildAttachment(a, m) {
     if (a.kind === 'image') {
       const pic = el('button', { class: 'att-img', title: a.name, onclick: () => lightbox(fileUrl(a), a.name) },
         el('img', { src: fileUrl(a), alt: a.name, loading: 'lazy' }));
@@ -679,7 +679,13 @@
         el('button', { class: 'pill', title: 'Video aus diesem Bild', onclick: () => makeVideo(a) }, MAG.icon('play'), el('b', { text: 'Video' }))));
     }
     if (a.kind === 'audio') return el('audio', { controls: true, preload: 'none', src: fileUrl(a) });
-    if (a.kind === 'video') return el('video', { controls: true, preload: 'metadata', src: fileUrl(a), playsInline: true });
+    if (a.kind === 'video') {
+      const video = el('video', { controls: true, preload: 'metadata', src: fileUrl(a), playsInline: true });
+      if (S.you?.role !== 'owner' || m.state === 'streaming') return video;
+      // Every video goes on, whoever made it: a new part from its last frame, the whole video as a new message.
+      return el('div', { class: 'att-pic' }, video, el('div', { class: 'pic-acts' },
+        el('button', { class: 'pill go-on', title: 'Das Video ab seinem letzten Bild weiterführen', onclick: () => continueVideo(m.id, a.file) }, MAG.icon('play'), el('b', { text: 'Fortsetzen' }))));
+    }
     return el('a', { class: 'att-file', href: fileUrl(a, '?download=1'), download: a.name }, MAG.icon(a.kind === 'model' ? 'cube' : 'file'),
       el('span', { text: a.name }), el('small', { text: MAG.bytes(a.size) }));
   }
@@ -741,6 +747,7 @@
     if (typeof e.data?.show !== 'string') return;
     pushTarget = e.data.show;
     showPushTarget();
+    if (pushTarget) MAG.select('', pushTarget);   // perhaps in another bot's chat
   });
   const quality = { fast: 'Schnell', normal: 'Normal', high: 'Hoch' };
   const kinds = { glb: 'Modell mit Textur', stl: 'für den 3D-Druck', ply: 'Punktwolke (Gaussian Splat)' };
@@ -815,19 +822,15 @@
       card.append(el('div', { class: 'prog' }, el('div', { class: 'segs' }, el('i', { style: 'width:' + Math.round(100 * part) + '%' }))));
     }
     if (m3.state === 'queued') card.append(lineActs(m));
-    // A finished H3 video goes on: a new part from its last frame, the whole video as a new message.
-    if (h3 && m3.state === 'done' && S.you?.role === 'owner')
-      card.append(el('div', { class: 'line-acts go' }, el('button', { class: 'pill', title: 'Das Video ab seinem letzten Bild weiterführen', onclick: () => continueVideo(m) },
-        MAG.icon('play'), el('b', { text: 'Fortsetzen' }))));
     return card;
   }
-  function continueVideo(m) {
+  function continueVideo(message, video) {
     const choice = MAG.videoChoice(() => choice.onpick?.());
     videoSheet({ title: 'Video fortsetzen', label: 'Fortsetzen', choice,
       placeholder: 'Was passiert als Nächstes, was hört man? Figuren, Ort und Klang bleiben.',
       hint: () => 'Der neue Teil (' + choice.pick.seconds + ' s) beginnt mit dem letzten Bild; das ganze Video kommt als neue Nachricht, nahtlos zusammengefügt.',
-      suggest: { message: m.id },
-      send: (prompt, { seconds }) => MAG.api('POST', '/api/video/continue', { message: m.id, prompt, seconds }) });
+      suggest: { message, video },
+      send: (prompt, { seconds }) => MAG.api('POST', '/api/video/continue', { message, video, prompt, seconds }) });
   }
   MAG.continueVideo = continueVideo;   // also from the files (files.js)
   function build3d(m) {
@@ -938,7 +941,7 @@
       dataset: { id: m.id, from: m.from, state: m.state || '' } });
     const picture = m.model3d?.kind === 'image' || m.model3d?.kind === 'video';   // its result is an ordinary image or video
     const files = m.model3d && !picture ? [] : m.attachments || [];
-    const atts = files.length ? el('div', { class: 'atts' }, files.map((a) => buildAttachment(a))) : null;
+    const atts = files.length ? el('div', { class: 'atts' }, files.map((a) => buildAttachment(a, m))) : null;
     if (user) {
       // The bubble, what was attached, and below them the actions.
       // A routine that came due speaks like a request, marked as the routine's.
@@ -1009,9 +1012,8 @@
       }
       if (text === before) break;
     }
-    // The room's markers and a lone PASS are for the room (it takes them out too; this is for a page from before).
+    // The room's markers are for the room (it takes them out too; this is for a page from before).
     text = text.replace(/\[\[MAG:[^\]]*\]\]/g, '');
-    if (/^[\s*_`"'.()[\]]*pass[\s*_`"'.!()[\]]*$/i.test(text)) return '';
     // Thoughts, closed or not: <thought, <think>, <thinking>, and an analysis channel.
     // A "<thought" that never got its ">" still hides everything after it.
     text = text.replace(/<\|channel\|>\s*analysis\b[\s\S]*?(?:<\|end\|>|<\|start\|>|$)/gi, '');
@@ -1182,7 +1184,13 @@
     MAG.speaking?.paint();
   }
 
+  let shown;   // whose chat is drawn
   function renderAll() {
+    // The same chat again after a break in the connection: who reads further up stays there.
+    const top = scroller.getBoundingClientRect().top;
+    const anchor = shown === S.bot && !pinned ? [...list.children].find((n) => S.messages.has(n.dataset.id) && n.getBoundingClientRect().bottom > top) : null;
+    const id = anchor?.dataset.id, at = anchor?.getBoundingClientRect().top;
+    shown = S.bot;
     list.replaceChildren();
     nodes.clear();
     dirty.clear();
@@ -1191,7 +1199,9 @@
     paintEmpty();
     olderBtn.hidden = !S.more;
     paintDays();
-    toBottom();
+    if (!id) return toBottom();
+    setScrollTop(scroller.scrollTop + nodes.get(id).getBoundingClientRect().top - at);
+    paintJump();
   }
 
   // Streamed text: re-render the touched part at most once per frame.

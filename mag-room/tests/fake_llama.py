@@ -67,7 +67,7 @@ class FakeLlama:
             def do_POST(self):
                 length = int(self.headers.get("Content-Length", "0"))
                 raw = self.rfile.read(length) if length else b""
-                if self.path.startswith("/slots/0"):
+                if self.path.startswith("/slots/"):
                     action = self.path.split("action=")[-1]
                     filename = (json.loads(raw or b"{}") or {}).get("filename", "")
                     with fake.lock:
@@ -77,7 +77,7 @@ class FakeLlama:
                         known = filename in fake.saved
                     if action == "restore" and not known:
                         return self._json(400, {"error": {"message": "invalid slot save file"}})
-                    return self._json(200, {"id_slot": 0, "action": action})
+                    return self._json(200, {"id_slot": int(self.path.split("/")[2].split("?")[0]), "action": action})
                 if self.path in ("/apply-template", "/tokenize") and not fake.counting:
                     return self._json(404, {"error": {"code": 404, "message": "File Not Found"}})
                 if self.path == "/apply-template":

@@ -73,7 +73,7 @@
         el('p', { class: 'fine', text: [f.title, MAG.name(f.from), when(f.ts), MAG.bytes(f.size)].filter(Boolean).join(' · ') }),
         el('div', { class: 'btns files-acts' },
           f.continue && MAG.state.you?.role === 'owner' ? el('button', { class: 'pill on', title: 'Das Video ab seinem letzten Bild weiterführen',
-            onclick: () => { close(); done?.(); MAG.continueVideo({ id: f.message }); } }, MAG.icon('play'), 'Fortsetzen') : null,
+            onclick: () => { close(); done?.(); MAG.continueVideo(f.message, f.file); } }, MAG.icon('play'), 'Fortsetzen') : null,
           el('button', { class: 'pill', onclick: () => MAG.share([f]) }, MAG.icon('share'), 'Teilen'),
           el('a', { class: 'pill', href: fileUrl(f, '?download=1'), download: f.name }, MAG.icon('down'), 'Herunterladen'),
           el('a', { class: 'pill', href: fileUrl(f, '?view=1'), target: '_blank', rel: 'noopener' }, MAG.icon('open'), 'In neuem Tab öffnen'),
@@ -82,6 +82,7 @@
   }
 
   function open() {
+    const bot = MAG.selectedBot;   // the files of the chat that is open
     let all = [], group = '', query = '';
     MAG.sheet('Dateien', (content, sheet, close) => {
       const search = el('input', { type: 'search', placeholder: 'Suchen …', 'aria-label': 'Dateien suchen', value: query });
@@ -110,12 +111,12 @@
         // Each new selection gets an immutable server snapshot. The browser
         // download manager can reuse this exact URL for every Range request.
         const snapshot = crypto.randomUUID?.() || Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('');
-        zip.href = '/api/files.zip?snapshot=' + encodeURIComponent(snapshot) +
+        zip.href = '/api/files.zip?bot=' + encodeURIComponent(bot) + '&snapshot=' + encodeURIComponent(snapshot) +
           (list.length === all.length ? '' : '&files=' + list.map((f) => encodeURIComponent(f.file)).join(','));
       };
       search.addEventListener('input', () => { query = search.value.trim().toLowerCase(); draw(); });
       foot.textContent = 'Lädt …';
-      MAG.api('GET', '/api/files').then((out) => { all = out.files || []; draw(); }, (x) => { foot.textContent = x.message; });
+      MAG.api('GET', '/api/files?bot=' + encodeURIComponent(bot)).then((out) => { all = out.files || []; draw(); }, (x) => { foot.textContent = x.message; });
     });
   }
 

@@ -197,7 +197,7 @@ class FakeBrowser:
 class Room:
     """One magroom process with scripted model servers."""
 
-    def __init__(self, connect_events=True, vm="agent1", provision_vm=False, gateway=False, **env):
+    def __init__(self, connect_events=True, vm="agent1", provision_vm=False, gateway=False, vms=False, **env):
         self.connect_events = connect_events
         self.tmp = pathlib.Path(tempfile.mkdtemp(prefix="magroom-"))
         self.lena, self.idol = FakeLlama("Gemma"), FakeIdol()
@@ -208,6 +208,7 @@ class Room:
         self.env = dict(os.environ, MAG_ROOM_STATE=str(self.tmp / "state"), MAG_ROOM_WEB=str(ROOT / "mag-room/web"),
                         MAG_ROOM_PORT=str(self.port), MAG_ROOM_BRIDGE_PORT="0", MAG_ROOM_GATEWAY="direct",
                         MAG_LLM_PORT_LENA=str(self.lena.port),
+                        MAG_ROOM_MODELS_CONFIG=str(ROOT / "ops/models/models.json"),
                         MAG_MODELS_STATUS=str(self.tmp / "no-status.json"), MAG_MODELS_CONTROL=str(self.tmp / "control"),
                         MAG_IDOL_URL="http://127.0.0.1:%d" % self.idol.port,
                         MAG_TEST_ALLOW_LOCAL_OWNER="1", MAG_ROOM_VERSION="test",
@@ -220,12 +221,15 @@ class Room:
         (self.tmp / "control").mkdir()
         (self.tmp / "state").mkdir()
         # The room's one bot: id lena, shown as Gemma, with a (fake) VM. `vm=""`
-        # is the bot without one; `provision_vm` lets the room make it one.
+        # is the bot without one; `provision_vm` lets the room make it one, and
+        # with `vms` the host can make and remove VMs (a folder each).
         bots = [{"id": "lena", "name": "Gemma", "vm": "" if provision_vm else vm, "enabled": True,
                  "thinking": False, "persona": "", "memory": []}]
-        if provision_vm:
+        if provision_vm or vms:
             guests = self.tmp / "guests"
             guests.mkdir()
+            if not provision_vm and vm:
+                (guests / vm).mkdir()
             ctl = self.tmp / "agent-ctl"
             ctl.write_text("""#!/bin/bash
 set -e
@@ -234,15 +238,20 @@ case "$1" in
   verify) [[ -d $guest ]] || exit 3 ;;
   spawn)
     sleep 0.2
+    [[ ! -e $FAKE_GUEST_HOME/fail-spawn ]] || { echo "Kein Platz"; exit 1; }
     mkdir "$guest"
     printf '%s\\n' 'ls www > published.txt' > "$guest/publish-site"
     echo "$2" >> "$FAKE_GUEST_HOME/spawned"
     ;;
+  purge)
+    while [[ -e $FAKE_GUEST_HOME/hold-purge ]]; do sleep 0.05; done
+    [[ ! -e $FAKE_GUEST_HOME/fail-purge ]] || { echo "Der Host sagt nein"; exit 1; }
+    rm -rf "$guest"; echo "$2" >> "$FAKE_GUEST_HOME/purged" ;;
   *) exit 1 ;;
 esac
 """)
             ctl.chmod(0o755)
-            self.env.update(MAG_ROOM_AUTO_VM="1", MAG_ROOM_AGENT_CTL=str(ctl),
+            self.env.update(MAG_ROOM_AUTO_VM="1" if provision_vm else "0", MAG_ROOM_AGENT_CTL=str(ctl),
                             MAG_ROOM_GUEST_HOME=str(guests / "agent1"))
         (self.tmp / "state" / "bots.json").write_text(json.dumps(bots))
         self.gateway = None
@@ -256,7 +265,7 @@ esac
                 MAG_AUDIT_LISTEN_PORT=str(port), MAG_AUDIT_LOG_DIR=str(self.tmp / "audit"),
                 MAG_AUDIT_SECRETS_FILE=str(self.tmp / "no-secrets"), MAG_MODELS_STATUS_FILE=str(self.tmp / "no-status.json"),
                 MAG_ROOM_BOTS_FILE=str(self.tmp / "state/bots.json"), MAG_ROOM_MODEL_ID="lena",
-                MAG_ROOM_MODEL_PORTS=f"{self.lena.port}:0", MAG_ROOM_MODEL_ID_0="lena"))
+                MAG_ROOM_MODEL_PORTS=f"{self.lena.port}:0", MAG_ROOM_MODEL_ID_0="lena", MAG_ROOM_MODEL_SLOTS="4"))
         self.proc = None
         self.start()
         # The supervisor marks a model ready before its asynchronous slot
@@ -405,6 +414,20 @@ class RoomContract(unittest.TestCase):
         self.assertEqual(len(r.lena.chats()), 1)
         self.assertTrue(any(action == "save" for action, _ in r.lena.slot_actions))
         # Only the configured model is served: no other name, no other slot, no fallback.
+        # Every bot has a slot of its own at the server; the gateway passes no other.
+        code, out = r.api("POST", "/api/bots", {"name": "Zwei"})
+        self.assertEqual(code, 201, out)
+        r.wait(lambda: all(b["kv"] == "warm" for b in r.state()["bots"]), "both prefixes")
+        r.say("und du?", bot=out["id"])
+        r.idle()
+        self.assertEqual([c["id_slot"] for c in r.lena.chats()], [0, 1])
+        for slot, expected in (("1", 200), ("4", 400), ("x", 400), ("-1", 400)):
+            req = urllib.request.Request(r.gateway_url + "/props", headers={"X-Mag-Model": "lena", "X-Mag-KV-Slot": slot})
+            try:
+                with urllib.request.urlopen(req, timeout=5) as response:
+                    self.assertEqual(response.status, expected, slot)
+            except urllib.error.HTTPError as error:
+                self.assertEqual(error.code, expected, slot)
         for headers, expected in [({"X-Mag-Model": "lena"}, 200),
                                   ({"X-Mag-Slot": "0"}, 200),
                                   ({"X-Mag-Slot": "1"}, 400),
@@ -415,6 +438,222 @@ class RoomContract(unittest.TestCase):
                     self.assertEqual(response.status, expected, headers)
             except urllib.error.HTTPError as error:
                 self.assertEqual(error.code, expected, headers)
+
+    # ---- more than one bot --------------------------------------------------
+    @staticmethod
+    def chat(r, bot):
+        return r.api("GET", "/api/state?bot=" + bot)[1]["messages"]
+
+    @staticmethod
+    def record(r, bot):
+        return next((b for b in r.state()["bots"] if b["id"] == bot), None)
+
+    def add_bot(self, r, name="Zwei", first=""):
+        code, out = r.api("POST", "/api/bots", {"name": name})
+        self.assertEqual(code, 201, out)
+        if first:   # written before the bot has done anything
+            r.say(first, bot=out["id"])
+        r.wait(lambda: self.record(r, out["id"])["vm"], "the new bot's VM")
+        r.wait(lambda: self.record(r, out["id"])["kv"] == "warm", "the new bot's prefix")
+        return out["id"]
+
+    @staticmethod
+    def traces(r, *words):
+        """Files of the room that still hold or are named by one of the words."""
+        found = []
+        for path in (r.tmp / "state").rglob("*"):
+            if path.is_file() and any(w in path.name or w.encode() in path.read_bytes() for w in words):
+                found.append(str(path.relative_to(r.tmp)))
+        return found
+
+    def test_two_bots_have_a_chat_a_computer_and_a_slot_each(self):
+        r = Room(vms=True)
+        self.addCleanup(r.close)
+        two = self.add_bot(r, first="gleich eine Frage")
+        r.idle()
+        self.assertEqual([m["text"] for m in self.chat(r, two)], ["gleich eine Frage", "Hallo von Gemma."])
+        self.assertEqual(r.api("POST", "/api/room/clear", {"bot": two})[0], 200)
+        self.assertEqual([(b["name"], b["vm"]) for b in r.state()["bots"]], [("Gemma", "agent1"), ("Zwei", "agent2")])
+        r.lena.reply = lambda body: {"content": "", "tool_calls": [{"name": "shell", "arguments": {"command": "echo hier > spur.txt"}}]} \
+            if "Spur legen" in text_of(body["messages"][-1]["content"]) else "Fertig."
+        r.say("Hallo Gemma")
+        r.idle()
+        r.say("Spur legen", bot=two)
+        r.idle()
+        # Each chat holds its own words only, and so does what each bot is sent.
+        self.assertEqual([m["text"] for m in self.chat(r, "lena")], ["Hallo Gemma", "Fertig."])
+        self.assertEqual([m["from"] for m in self.chat(r, two)], ["chris", two])
+        self.assertTrue(all(m["bot"] == two for m in self.chat(r, two)))
+        sent = {slot: json.dumps([c["messages"] for c in r.lena.chats() if c["id_slot"] == slot], ensure_ascii=False) for slot in (0, 1)}
+        self.assertTrue("Hallo Gemma" in sent[0] and "Spur" not in sent[0] and "Spur" in sent[1] and "Hallo Gemma" not in sent[1], sent)
+        self.assertTrue((r.tmp / "guests/agent2/spur.txt").exists())
+        self.assertFalse((r.tmp / "guests/agent1/spur.txt").exists())
+        # A message's link opens the chat it is in; the events say whose they are.
+        there = self.chat(r, two)[-1]["id"]
+        self.assertEqual(r.api("GET", "/api/state?m=" + there)[1]["bot"], two)
+        self.assertTrue(any(e.get("t") == "message" and e["m"]["bot"] == two for e in r.events))
+        # Files and jobs of one are not shown to the other.
+        photo = r.api("POST", "/api/upload?name=zwei.png", raw=PNG)[1]
+        r.say("mein Bild", bot=two, attachments=[photo["file"]])
+        r.idle()
+        self.assertEqual([len(r.api("GET", "/api/files?bot=" + b)[1]["files"]) for b in ("lena", two)], [0, 1])
+        # Emptying one chat leaves the other, in the room and in the server.
+        before = len([a for a, _ in r.lena.slot_actions if a == "erase"])
+        self.assertEqual(r.api("POST", "/api/room/clear", {})[0], 404, "with two bots it has to be said whose chat")
+        self.assertEqual(r.api("POST", "/api/room/clear", {"bot": two})[0], 200)
+        self.assertEqual((len(self.chat(r, two)), len(self.chat(r, "lena"))), (0, 2))
+        self.assertGreater(len([a for a, _ in r.lena.slot_actions if a == "erase"]), before)
+        # Names are addresses: no two alike; what is no name is refused; the server has four slots.
+        self.assertEqual([r.api("POST", "/api/bots", {"name": n})[0] for n in ("zwei", "", "a b!")], [409, 400, 400])
+        self.assertEqual(r.api("PUT", "/api/bot/" + two, {"name": "Gemma"})[0], 409)
+        for name in ("Drei", "Vier"):
+            self.add_bot(r, name)
+        self.assertEqual(r.api("POST", "/api/bots", {"name": "Neun"})[0], 409)
+        self.assertEqual(len(r.state()["bots"]), 4)
+
+    def test_a_removed_bot_leaves_nothing_and_the_others_keep_everything(self):
+        r = Room(vms=True)
+        self.addCleanup(r.close)
+        two, guests = self.add_bot(r), r.tmp / "guests"
+        r.say("Gemma bleibt")
+        r.api("POST", "/api/bot/lena/memory", {"text": "Gemma merkt sich Tee"})
+        r.api("POST", "/api/routines", {"name": "Gemmas Job", "instruction": "tu es", "when": {"daily": "07:00"}, "bot": "lena"})
+        photo = r.api("POST", "/api/upload?name=zwei.png", raw=PNG)[1]["file"]
+        r.say("Kennwort Quastenflosser", bot=two, attachments=[photo])
+        r.api("POST", "/api/bot/%s/memory" % two, {"text": "Quastenflosser schwimmen"})
+        r.api("POST", "/api/routines", {"name": "Zweiter Job", "instruction": "Quastenflosser füttern", "when": {"daily": "07:00"}, "bot": two})
+        r.idle()
+        r.idol.hold = True
+        video = r.api("POST", "/api/image/act", {"file": photo, "do": "video", "prompt": "Quastenflosser tauchen"})[1]["model3d"]
+        job = next(m for m in self.chat(r, two) if m["id"] == video)["model3d"]["job"]
+        keep, keep_jobs = self.chat(r, "lena"), [j for j in r.api("GET", "/api/routines")[1]["routines"] if j["bot"] == "lena"]
+        self.assertTrue(self.traces(r, "Quastenflosser", two))
+
+        # The host refuses: the bot stays, says why, takes no orders, and Gemma works on.
+        (guests / "fail-purge").touch()
+        self.assertEqual(r.api("DELETE", "/api/bot/" + two)[0], 200)
+        r.wait(lambda: self.record(r, two)["removing"]["state"] == "failed", "the refusal")
+        self.assertIn("Der Host sagt nein", self.record(r, two)["removing"]["error"])
+        self.assertTrue((guests / "agent2").exists())
+        self.assertEqual([r.api("POST", "/api/message", {"text": "hallo", "bot": two})[0], r.api("PUT", "/api/bot/" + two, {"name": "Neu"})[0],
+                          r.api("POST", "/api/bot/%s/vm" % two)[0]], [409, 409, 409])
+        self.assertEqual(r.api("DELETE", "/api/bot/lena")[0], 409, "the last bot stays")
+        r.say("noch da?")
+        r.idle()
+
+        # Again, and it is done: chat, files, jobs, memory, VM, slot and name.
+        (guests / "fail-purge").unlink()
+        self.assertEqual(r.api("DELETE", "/api/bot/" + two)[0], 200)
+        r.wait(lambda: not self.record(r, two), "the bot gone")
+        self.assertEqual(self.traces(r, "Quastenflosser", two, photo), [])
+        self.assertFalse((guests / "agent2").exists())
+        self.assertTrue((guests / "agent1").exists())
+        self.assertEqual((guests / "purged").read_text().split()[-1], "agent2")
+        self.assertNotIn("agent1", (guests / "purged").read_text().split())
+        self.assertIn(job, r.idol.deleted)
+        self.assertEqual(r.idol.purges, 0, "the other bots' graphics jobs stay")
+        self.assertEqual(self.chat(r, "lena")[:len(keep)], keep)
+        self.assertEqual(r.api("GET", "/api/routines")[1]["routines"], keep_jobs)
+        self.assertEqual([m["text"] for m in r.api("GET", "/api/bot/lena/memory")[1]["memory"]], ["Gemma merkt sich Tee"])
+        self.assertEqual(r.api("DELETE", "/api/bot/" + two)[0], 404)
+        # The name and the place are free: the next one begins with nothing.
+        r.idol.hold = False
+        new = self.add_bot(r)
+        self.assertNotEqual(new, two)
+        self.assertEqual((self.chat(r, new), r.api("GET", "/api/bot/%s/memory" % new)[1]["memory"], self.record(r, new)["vm"]), ([], [], "agent2"))
+
+    def test_adding_and_removing_a_bot_go_on_after_a_crash(self):
+        r = Room(vms=True)
+        self.addCleanup(r.close)
+        guests = r.tmp / "guests"
+
+        def crash():
+            r.proc.kill()
+            r.proc.wait()
+            if r.stream is not None:
+                r.stream.close()
+            r.log.close()
+        # Killed while the VM is removed: after the start it is removed, and nobody was asked again.
+        two = self.add_bot(r)
+        r.say("weg damit", bot=two)
+        r.idle()
+        (guests / "hold-purge").touch()
+        r.api("DELETE", "/api/bot/" + two)
+        r.wait(lambda: self.record(r, two)["removing"]["step"] == "vm", "the VM's turn")
+        crash()
+        (guests / "hold-purge").unlink()
+        r.start()
+        r.wait(lambda: not self.record(r, two), "removed after the crash")
+        self.assertFalse((guests / "agent2").exists())
+        self.assertEqual(self.traces(r, two, "weg damit"), [])
+        # Killed while a VM is made: what there was of it goes, and the bot gets one when it is asked for.
+        (guests / "agent2").mkdir()
+        bots = json.loads((r.tmp / "state/bots.json").read_text())
+        crash()
+        bots.append(dict(bots[0], id="b1", name="Halb", vm="", vm_pending="agent2", slot=1))
+        (r.tmp / "state/bots.json").write_text(json.dumps(bots))
+        r.start()
+        r.wait(lambda: not (guests / "agent2").exists() and self.record(r, "b1").get("vm_note", "") == "", "the half-made VM gone")
+        self.assertEqual(self.record(r, "b1")["vm"], "")
+        # A VM that cannot be made leaves the bot without one and nothing on the host.
+        (guests / "fail-spawn").touch()
+        self.assertEqual(r.api("POST", "/api/bot/b1/vm")[0], 200)
+        r.wait(lambda: "Kein Platz" in self.record(r, "b1").get("vm_note", ""), "why there is no VM")
+        self.assertFalse((guests / "agent2").exists())
+        self.assertNotIn("vm_pending", {k for b in json.loads((r.tmp / "state/bots.json").read_text()) for k, v in b.items() if v})
+        (guests / "fail-spawn").unlink()
+        self.assertEqual(r.api("POST", "/api/bot/b1/vm")[0], 200)
+        r.wait(lambda: self.record(r, "b1")["vm"] == "agent2", "the VM at the second try")
+
+    def test_what_cannot_be_read_is_never_taken_for_empty(self):
+        r = self.room
+        photo = r.api("POST", "/api/upload?name=bild.png", raw=PNG)[1]["file"]
+        r.say("mit Bild", attachments=[photo])
+        r.idle()
+        message = next((r.tmp / "state/messages").rglob(r.messages()[0]["id"] + ".json"))
+        whole = message.read_bytes()
+        r.stop()
+        message.write_bytes(whole[:40])   # a message cut off by a full disk
+        r.start()
+        self.assertEqual(message.read_bytes(), whole[:40], "it stays for a repair")
+        self.assertEqual(r.api("GET", "/api/file/" + photo)[0], 200, "so do the files it may name")
+        r.stop()
+        message.write_bytes(whole)
+        registry = r.tmp / "state/bots.json"
+        good = registry.read_bytes()
+        for bad in (b"", b"[]", b"{", good[:-5], b'[{"name":"ohne"}]'):
+            registry.write_bytes(bad)
+            done = subprocess.run([str(BIN)], env=r.env, capture_output=True, timeout=20)
+            self.assertNotEqual(done.returncode, 0, bad)
+            self.assertEqual(registry.read_bytes(), bad, "a registry that cannot be read is not replaced")
+        registry.write_bytes(good)
+        r.start()
+        self.assertEqual([m["text"] for m in r.messages()][0], "mit Bild")
+
+    def test_every_video_goes_on_and_a_long_chain_stays_one_story(self):
+        r = self.room
+        message = lambda i: next(m for m in r.messages() if m["id"] == i)
+        clip = r.api("POST", "/api/upload?name=handy.webm", raw=b"\x1aE\xdf\xa3" + b"v" * 60)[1]
+        self.assertEqual(clip["kind"], "video")
+        mine = r.say("mein Clip", attachments=[clip["file"]])["id"]
+        r.idle()
+        self.assertEqual([(f["message"], f.get("continue")) for f in r.api("GET", "/api/files")[1]["files"]], [(mine, True)])
+        self.assertEqual(r.api("POST", "/api/video/continue", {"message": mine, "video": "gibtsnicht.mp4", "prompt": "x"})[0], 409)
+        last, file, told = mine, clip["file"], []
+        for i in range(1, 9):
+            part = r.api("POST", "/api/video/continue", {"message": last, "video": file, "prompt": "Teil %d." % i})[1]["model3d"]
+            r.wait(lambda: message(part)["model3d"]["state"] == "done", "part %d" % i)
+            asked, body = r.idol.videos[-1]
+            # The worker is told how it began and what came last, and gets the whole video so far.
+            self.assertEqual(asked.get("earlier", []), told if len(told) <= 6 else told[:1] + told[-5:])
+            self.assertEqual(body, b"\x1aE\xdf\xa3" + b"v" * 60 if i == 1 else b"glTF-fake")
+            told.append("Teil %d." % i)
+            if i > 1:   # an earlier part may go: the story stays with the later ones
+                self.assertEqual(r.api("DELETE", "/api/message/" + last)[0], 200)
+            last, file = part, message(part)["attachments"][0]["file"]
+        self.assertEqual(message(last)["model3d"]["story"], told[:-1])
+        r.api("POST", "/api/video/suggest", {"message": last, "video": file})
+        self.assertEqual(r.idol.suggested[-1][0]["earlier"], ["Teil 1."] + told[-5:])
 
     def test_a_bot_without_a_vm_gets_one_with_tools_and_pages(self):
         r = Room(provision_vm=True)
@@ -1758,13 +1997,13 @@ class RoomContract(unittest.TestCase):
         self.assertEqual(r.api("POST", "/api/vm/nobody/reset")[0], 404)
         self.assertEqual(r.api("POST", "/api/vm/lena/reset")[0], 200)
         self.assertEqual(r.api("POST", "/api/vm/lena/reset")[0], 200)      # asked twice: one reset
-        r.wait(lambda: bot("lena").get("reset", {}).get("step") == "vm" and resets() == ["agent1"], "the VM is being made anew")
+        r.wait(lambda: bot("lena").get("reset", {}).get("step") == "vm" and resets() == ["agent1"] and not (guests / "agent1").exists(), "the VM is being made anew")
         go.set()
         self.assertEqual((bot("lena")["busy"], bot("lena")["vm"], (guests / "agent1").exists()), (False, "agent1", False))
         self.assertIn("Erzähl", json.dumps(log("lena"), ensure_ascii=False),
                       "old model context survives until VM replacement succeeds")
         self.assertEqual(r.api("POST", "/api/bot/lena/vm")[0], 409)        # no second VM beside it
-        # The host's clean-up of unreferenced VMs is told that this one is spoken for.
+        # What the host's services read (agents.json) says that this one is spoken for.
         self.assertEqual([a.get("pending_vm") for a in json.loads((state / "agents.json").read_text())], ["agent1"])
         # What Chris writes meanwhile waits for her; she takes no turn while she has no VM.
         asked, before = r.say("bist du da?"), len(r.lena.chats())

@@ -27,10 +27,10 @@ struct Ctx {
   std::function<std::string(const std::string &, int, int, const std::string &, std::string &, const std::string &)> imagine; // ..., then_video
   // A video with its sound (the Idol worker's HyperFlow H3 Flash): (picture's name or "", prompt, by, error, seconds, use) -> message id.
   std::function<std::string(const std::string &, const std::string &, const std::string &, std::string &, int, const std::string &)> film; // picture, prompt, by, error, seconds, use
-  // An H3 video of the chat goes on (Idol::extend): (video's name or "", prompt, by, error, seconds) -> message id.
+  // A video of the chat goes on (Idol::extend): (video's name or "", prompt, by, error, seconds) -> message id.
   std::function<std::string(const std::string &, const std::string &, const std::string &, std::string &, int)> extend;
-  // A 3D model from a picture of the chat (photo to 3D): (picture's name, quality, error) -> message id.
-  std::function<std::string(const std::string &, const std::string &, std::string &)> model;
+  // A 3D model from a picture of the chat (photo to 3D): (picture's name, quality, by, error) -> message id.
+  std::function<std::string(const std::string &, const std::string &, const std::string &, std::string &)> model;
 };
 
 struct Result {
@@ -136,7 +136,7 @@ inline Val schemas(bool has_vm, bool phone = false) {
                R"j({"type":"object","properties":{"image":{"type":"string","description":"file name of the picture; default the newest"},"quality":{"type":"string","enum":["fast","normal","high"]}}})j"));
   list.push(fn("video_generate",
                "Make a video with sound (480p). Takes minutes in the background and posts itself. From words alone, from a picture of the chat, or "
-               "longer from an earlier video (continue). The prompt is English, only spoken words stay in their language, in three paragraphs: "
+               "longer from any video of the chat (continue: the prompt goes on with the story, same people, place and look). The prompt is English, only spoken words stay in their language, in three paragraphs: "
                "\"integrated_multimodal_description: [Shot 1] <style>, <shot and camera>, <who is where and does what>\", "
                "\"overall_soundscape: <sounds>\", \"non_diegetic_music: <music or N/A>\". Speech: the man with a deep voice (S1) says: "
                "<d>[German] Komm her!</d>. Put in only what Chris asked for; a picture's people are \"the man in <Picture 1>\".",
@@ -627,7 +627,7 @@ inline Result call(const std::string &name, const Val &args, Ctx &ctx) {
   if (name == "photo_to_3d") {
     if (!ctx.model) return fail("Foto zu 3D ist hier nicht eingerichtet.");
     std::string error;
-    const std::string id = ctx.model(jstr(args, "image"), jstr(args, "quality", "normal"), error);
+    const std::string id = ctx.model(jstr(args, "image"), jstr(args, "quality", "normal"), jstr(ctx.bot, "id"), error);
     if (id.empty()) return fail(error.empty() ? "Das Modell wurde nicht in Auftrag gegeben." : error);
     return told("Bestellt: Das Ergebnis erscheint von selbst im Chat. Warte nicht darauf; sag Chris in einem Satz, dass es läuft, und beende deine Antwort.", "Das 3D-Modell entsteht in einigen Minuten und erscheint als eigene Nachricht.");
   }

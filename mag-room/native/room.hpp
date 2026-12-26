@@ -1,6 +1,7 @@
 // Room state: configuration, the event bus and the single message store.
 // Everything in the timeline is a message (text, bot work, files, 3D results);
 // each one is a JSON file under STATE/messages, attachments under STATE/files.
+// Every bot has a conversation of its own: `bot` of a message names whose it is.
 #pragma once
 #include "reply_filter.hpp"
 #include "util.hpp"
@@ -109,13 +110,40 @@ inline std::string attachment_kind(const std::string &mime, const std::string &n
 }
 
 
+// What is wrong with a list of bots, "" when nothing is. The list decides which
+// VM belongs to whom, so one that is not whole is never worked with.
+inline std::string registry_problem(const Val &bots) {
+  if (!bots.isArr() || bots.asArr().empty()) return "keine Liste von Bots";
+  std::set<std::string> ids, vms;
+  std::set<int> slots;
+  const auto vm_ok = [](const std::string &vm) {
+    return vm.empty() || (vm.size() >= 6 && vm.size() <= 12 && vm.compare(0, 5, "agent") == 0 && vm.find_first_not_of("0123456789", 5) == std::string::npos);
+  };
+  for (const auto &b : bots.asArr()) {
+    if (!b.isObj()) return "ein Eintrag ist kein Objekt";
+    const std::string id = jstr(b, "id");
+    if (id.size() < 2 || id.size() > 16 || !(id[0] >= 'a' && id[0] <= 'z') || id.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789") != std::string::npos)
+      return "ein Bot ohne gültige Kennung";
+    if (!ids.insert(id).second) return "die Kennung " + id + " gibt es zweimal";
+    if (!slots.insert((int)jnum(b, "slot", 0)).second) return "zwei Bots teilen einen Platz im Modell";
+    const Val *reset = b.find("reset");
+    std::set<std::string> own = {jstr(b, "vm"), jstr(b, "vm_pending"), reset ? jstr(*reset, "vm") : ""};
+    own.erase("");
+    for (const auto &vm : own) {
+      if (!vm_ok(vm)) return "ungültiger VM-Name bei " + id;
+      if (!vms.insert(vm).second) return "die VM " + vm + " gehört zwei Bots";
+    }
+  }
+  return "";
+}
+
 class Room {
 public:
   Config cfg;
   Bus bus;
 
   explicit Room(Config c) : cfg(std::move(c)) {
-    for (const char *sub : {"", "/messages", "/files", "/wire", "/uploads", "/text"})
+    for (const char *sub : {"", "/messages", "/files", "/wire", "/uploads", "/text", "/thumbs"})
       fs::create_directories(cfg.state_dir + sub);
     load();
   }
@@ -319,36 +347,58 @@ public:
     return true;
   }
 
-  // Empties the room: every message and every attachment. Returns what was
-  // removed (for Idol cleanup).
-  std::vector<Val> clear() {
+  // Empties a bot's conversation: its messages and their files. Returns what
+  // was removed (for Idol cleanup).
+  std::vector<Val> clear(const std::string &bot) {
     std::lock_guard<std::mutex> lk(mu_);
     std::vector<Val> gone;
-    for (auto &kv : messages_) gone.push_back(kv.second);
-    messages_.clear();
-    accepted_.clear();
-    staged_.clear();
-    std::error_code ec;
-    for (const char *sub : {"/messages", "/files", "/uploads", "/text"}) {
-      fs::remove_all(cfg.state_dir + sub, ec);
-      fs::create_directories(cfg.state_dir + sub, ec);
+    for (auto it = messages_.begin(); it != messages_.end();) {
+      if (jstr(it->second, "bot") != bot) { ++it; continue; }
+      gone.push_back(it->second);
+      drop_files_locked(it->second);
+      accepted_.erase(jstr(it->second, "client_id"));
+      unlink((cfg.state_dir + "/messages/" + it->first + ".json").c_str());
+      it = messages_.erase(it);
     }
-    bus.publish("cleared", Val::object());
+    // With one bot the chat is everything there is: nothing unreadable or unsent stays either.
+    if (bots_.asArr().size() < 2) {
+      staged_.clear();
+      std::error_code ec;
+      for (const char *sub : {"/messages", "/files", "/uploads", "/text", "/thumbs"}) {
+        fs::remove_all(cfg.state_dir + sub, ec);
+        fs::create_directories(cfg.state_dir + sub, ec);
+      }
+    }
+    Val ev = Val::object();
+    ev["bot"] = bot;
+    bus.publish("cleared", ev);
     return gone;
   }
 
-  std::vector<Val> all() {
+  // Every message, or those of one bot's conversation, oldest first.
+  std::vector<Val> all(const std::string &bot = "") {
     std::lock_guard<std::mutex> lk(mu_);
     std::vector<Val> out;
-    for (auto &kv : messages_) out.push_back(kv.second);
+    for (auto &kv : messages_)
+      if (bot.empty() || jstr(kv.second, "bot") == bot) out.push_back(kv.second);
     return out;
   }
-  // Messages with id > after, oldest first.
-  std::vector<Val> since(const std::string &after) {
+  // Messages of a bot's conversation with id > after, oldest first.
+  std::vector<Val> since(const std::string &after, const std::string &bot) {
     std::lock_guard<std::mutex> lk(mu_);
     std::vector<Val> out;
-    for (auto it = messages_.upper_bound(after); it != messages_.end(); ++it) out.push_back(it->second);
+    for (auto it = messages_.upper_bound(after); it != messages_.end(); ++it)
+      if (jstr(it->second, "bot") == bot) out.push_back(it->second);
     return out;
+  }
+  // Whose conversation a file is in, "" when it is in none.
+  std::string bot_of_file(const std::string &stored) {
+    std::lock_guard<std::mutex> lk(mu_);
+    for (auto &kv : messages_)
+      if (const Val *atts = kv.second.find("attachments"); atts && atts->isArr())
+        for (auto &a : atts->asArr())
+          if (jstr(a, "file") == stored) return jstr(kv.second, "bot");
+    return "";
   }
   std::string last_id() {
     std::lock_guard<std::mutex> lk(mu_);
@@ -359,19 +409,21 @@ public:
     return messages_.size();
   }
 
-  // Newest `limit` messages (before `before` when given), oldest first, with
-  // the event sequence the page reflects.
-  Val page(const std::string &before, size_t limit, uint64_t *seq = nullptr, bool *more = nullptr) {
+  // Newest `limit` messages of a bot's conversation (before `before` when
+  // given), oldest first, with the event sequence the page reflects.
+  Val page(const std::string &bot, const std::string &before, size_t limit, uint64_t *seq = nullptr, bool *more = nullptr) {
     std::lock_guard<std::mutex> lk(mu_);
     if (seq) *seq = bus.seq();
     auto end = before.empty() ? messages_.end() : messages_.lower_bound(before);
     std::vector<const Val *> picked;
     auto it = end;
-    while (it != messages_.begin() && picked.size() < limit) {
+    if (more) *more = false;
+    while (it != messages_.begin()) {
       --it;
+      if (jstr(it->second, "bot") != bot) continue;
+      if (picked.size() == limit) { if (more) *more = true; break; }
       picked.push_back(&it->second);
     }
-    if (more) *more = it != messages_.begin();
     Val out = Val::array();
     for (auto r = picked.rbegin(); r != picked.rend(); ++r) out.push(**r);
     return out;
@@ -412,7 +464,7 @@ public:
     // Forget (and delete) uploads nobody sent within a day.
     for (auto it = staged_.begin(); it != staged_.end();) {
       if (now_s() - it->second.second > 86400) {
-        unlink((cfg.files_dir + "/" + it->first).c_str());
+        drop_file(it->first);
         it = staged_.erase(it);
       } else ++it;
     }
@@ -446,6 +498,44 @@ public:
       }
     return false;
   }
+  // A new bot: takes a free name and a free slot of the model server (`slots`
+  // of them). The record is complete once this returns ""; its VM follows.
+  std::string add_bot(const std::string &name, int slots, Val &made) {
+    std::lock_guard<std::mutex> lk(mu_);
+    std::set<int> used;
+    std::set<std::string> ids;
+    for (const auto &b : bots_.asArr()) {
+      used.insert((int)jnum(b, "slot", 0));
+      ids.insert(jstr(b, "id"));
+      if (lower(jstr(b, "name")) == lower(name)) return "Diesen Namen hat schon ein Bot.";
+    }
+    int slot = 0;
+    while (used.count(slot)) ++slot;
+    if (slot >= slots) return "Mehr als " + std::to_string(slots) + " Bots trägt das Modell nicht.";
+    std::string id;
+    do id = "b" + random_hex(4); while (ids.count(id));
+    // The new name is this bot's address now: an earlier bearer gives it up.
+    Val before = bots_;
+    for (auto &b : *bots_.arr)
+      if (Val *old = b.find("aliases"); old && old->isArr())
+        old->arr->erase(std::remove_if(old->arr->begin(), old->arr->end(), [&](const Val &a) { return a.asStr() == lower(name); }), old->arr->end());
+    made = default_bot(id, name);
+    made["slot"] = (double)slot;
+    bots_.push(made);
+    if (!save_bots_locked()) { bots_ = std::move(before); return "Der Bot konnte nicht gespeichert werden."; }
+    return "";
+  }
+  // The last trace of a removed bot: its record.
+  bool drop_bot(const std::string &id) {
+    std::lock_guard<std::mutex> lk(mu_);
+    Val before = bots_, kept = Val::array();
+    for (const auto &b : bots_.asArr())
+      if (jstr(b, "id") != id) kept.push(b);
+    if (kept.asArr().empty() || kept.asArr().size() == bots_.asArr().size()) return false;
+    bots_ = std::move(kept);
+    if (!save_bots_locked()) { bots_ = std::move(before); return false; }
+    return true;
+  }
   Val settings() {
     std::lock_guard<std::mutex> lk(mu_);
     return settings_;
@@ -473,6 +563,7 @@ private:
     if (jstr(m, "id").empty()) m["id"] = new_id();
     if (!m.find("ts")) m["ts"] = (double)now_ms();
     if (!m.find("state")) m["state"] = "done";
+    if (jstr(m, "bot").empty()) m["bot"] = owner_locked(m);
     const std::string id = jstr(m, "id");
     if (!write_json(cfg.state_dir + "/messages/" + id + ".json", m)) {
       if (require_store) return Val();
@@ -485,6 +576,14 @@ private:
     return m;
   }
 
+
+  // Whose conversation a message is that does not say so (one from before there were several).
+  std::string owner_locked(const Val &m) const {
+    const std::string from = jstr(m, "from");
+    for (const auto &b : bots_.asArr())
+      if (jstr(b, "id") == from) return from;
+    return bots_.asArr().empty() ? "" : jstr(bots_.asArr()[0], "id");
+  }
 
   std::map<std::string, std::pair<Val, int64_t>> staged_;
   Val bots_ = Val::array(), settings_ = Val::object();
@@ -517,17 +616,29 @@ private:
 
   void drop_files_locked(const Val &m) {
     if (const Val *atts = m.find("attachments"); atts && atts->isArr())
-      for (auto &a : atts->asArr()) {
-        const std::string path = file_path(jstr(a, "file"));
-        if (path.empty()) continue;
-        unlink(path.c_str());
-        unlink((cfg.state_dir + "/text/" + jstr(a, "file") + ".txt").c_str());   // what a document says
-      }
+      for (auto &a : atts->asArr()) drop_file(jstr(a, "file"));
+  }
+  // A file of the chat with what was made from it: a document's text, its preview.
+  void drop_file(const std::string &stored) const {
+    const std::string path = file_path(stored);
+    if (path.empty()) return;
+    unlink(path.c_str());
+    unlink((cfg.state_dir + "/text/" + stored + ".txt").c_str());
+    unlink((cfg.state_dir + "/thumbs/" + stored + ".png").c_str());
   }
 
   bool save_bots_locked() {
+    if (const std::string why = registry_problem(bots_); !why.empty()) {
+      logf("room: bots.json not written: " + why);
+      return false;
+    }
     if (!write_json(cfg.state_dir + "/bots.json", bots_)) return false;
-    // The WebRTC gateway and the boot helper read agents.json: [{id, vm, ...}].
+    mirror_bots_locked();
+    return true;
+  }
+  // agents.json is made from bots.json and never read back: [{id, vm, ...}]
+  // for the WebRTC gateway and the boot helper.
+  void mirror_bots_locked() {
     Val agents = Val::array();
     for (auto &b : bots_.asArr()) {
       Val a = Val::object();
@@ -535,18 +646,16 @@ private:
       a["name"] = jstr(b, "name");
       a["vm"] = jstr(b, "vm");
       a["enabled"] = jbool(b, "enabled", true);
-      // A VM that is being made anew is this bot's already: the host's
-      // clean-up of unreferenced VMs (agent-drift) must leave it alone.
       const std::string pending = jstr(b, "vm_pending");
       if (!pending.empty()) a["pending_vm"] = pending;
       if (const Val *reset = b.find("reset")) a["pending_vm"] = jstr(*reset, "vm");
       agents.push(a);
     }
-    if (!write_json(cfg.state_dir + "/agents.json", agents)) logf("room: agents.json sync failed");
-    return true;
+    if (mj::dump(read_json(cfg.state_dir + "/agents.json")) != mj::dump(agents) && !write_json(cfg.state_dir + "/agents.json", agents))
+      logf("room: agents.json sync failed");
   }
 
-  static Val default_bot(const char *id, const char *name) {
+  static Val default_bot(const std::string &id, const std::string &name) {
     Val b = Val::object();
     b["id"] = id;
     b["name"] = name;
@@ -557,13 +666,56 @@ private:
     return b;
   }
 
-  void load() {
+  // The bots first: they say whose the messages are. A list that is damaged,
+  // or missing where there was one, is never replaced: the VMs and the chats
+  // of the bots in it would lose their owner. The room does not start then.
+  void load_bots() {
+    const std::string file = cfg.state_dir + "/bots.json";
     std::error_code ec;
-    for (auto &entry : fs::directory_iterator(cfg.state_dir + "/messages", ec)) {
+    if (!fs::exists(file, ec) && !ec) {
+      for (const char *sub : {"/messages", "/wire"})
+        if (!fs::is_empty(cfg.state_dir + sub, ec) || ec) throw std::runtime_error("bots.json fehlt, aber es gibt Daten von Bots; aus einer Sicherung zurückholen");
+      if (fs::exists(cfg.state_dir + "/agents.json", ec) || ec) throw std::runtime_error("bots.json fehlt, aber agents.json ist da; aus einer Sicherung zurückholen");
+      // One model, one bot to begin with (ops/models/models.json). Its internal
+      // id stays "lena": the saved messages carry it.
+      bots_ = Val::array();
+      bots_.push(default_bot("lena", "Nemotron"));
+      if (!save_bots_locked()) throw std::runtime_error("bots.json lässt sich nicht schreiben");
+      return;
+    }
+    bots_ = read_json(file);
+    if (const std::string why = registry_problem(bots_); !why.empty()) throw std::runtime_error("bots.json ist beschädigt (" + why + "); nichts geändert");
+    bool changed = false;
+    for (auto &b : *bots_.arr) {
+      // Of features and settings that are gone.
+      const size_t kept = b.obj->size();
+      b.obj->erase(std::remove_if(b.obj->begin(), b.obj->end(),
+                                  [](const auto &kv) { return kv.first == "self" || kv.first == "plugins" || kv.first == "thinking"; }), b.obj->end());
+      changed = changed || b.obj->size() != kept;
+    }
+    if (changed) save_bots_locked();
+    else mirror_bots_locked();
+  }
+
+  void load() {
+    load_bots();
+    // Files are only cleaned up when every message could be read: what a
+    // damaged one refers to is not known, so nothing is taken for unused.
+    bool whole = true;
+    std::error_code ec;
+    fs::directory_iterator listed(cfg.state_dir + "/messages", ec), end;
+    if (ec) whole = false;
+    for (; !ec && listed != end; listed.increment(ec)) {
+      const auto &entry = *listed;
       if (entry.path().extension() != ".json") continue;
       Val m = read_json(entry.path().string());
       const std::string id = jstr(m, "id");
-      if (!m.isObj() || id.empty()) continue;
+      const Val *atts = m.find("attachments");
+      if (!m.isObj() || id != entry.path().stem().string() || (atts && !atts->isArr())) {
+        logf("room: message " + entry.path().filename().string() + " is not readable; it stays, and no file is cleaned up");
+        whole = false;
+        continue;
+      }
       // A bot answer that was still streaming when the process ended is final
       // now. A job of the graphics card is not: it runs in its worker,
       // which neither knows nor cares that the room restarted. Its message
@@ -575,22 +727,14 @@ private:
             if (jstr(p, "k") == "step" && jstr(p, "state") == "running") p["state"] = "cancelled";
         write_json(entry.path().string(), m);
       }
+      if (jstr(m, "bot").empty()) m["bot"] = owner_locked(m);
       messages_[id] = m;
       if (m.find("request_hash")) accepted_[jstr(m, "client_id")] = id;
     }
-    // Files nobody references any more (an upload that was never sent, a
-    // crash between store and message) do not pile up.
-    std::set<std::string> used;
-    for (auto &kv : messages_)
-      if (const Val *atts = kv.second.find("attachments"); atts && atts->isArr())
-        for (auto &a : atts->asArr()) used.insert(jstr(a, "file"));
-    for (auto &entry : fs::directory_iterator(cfg.files_dir, ec))
-      if (!used.count(entry.path().filename().string())) fs::remove(entry.path(), ec);
+    if (ec) whole = false;
+    if (whole) tidy_files();
+    else logf("room: files are not cleaned up at this start");
     for (auto &entry : fs::directory_iterator(cfg.state_dir + "/uploads", ec)) fs::remove(entry.path(), ec);
-    for (auto &entry : fs::directory_iterator(cfg.state_dir + "/text", ec)) {
-      const std::string name = entry.path().filename().string();
-      if (name.size() < 5 || !used.count(name.substr(0, name.size() - 4))) fs::remove(entry.path(), ec);
-    }
     // Two switches, nothing else: may the bot use the internet, and may it act
     // without asking first (buying always asks).
     const Val saved = read_json(cfg.state_dir + "/settings.json");
@@ -600,30 +744,31 @@ private:
     settings_["assist"]["auto"] = assist && jbool(*assist, "auto", false);
     // What earlier versions kept there goes from the file, too.
     if (saved.isObj() && mj::dump(saved) != mj::dump(settings_)) write_json(cfg.state_dir + "/settings.json", settings_);
+  }
 
-    bots_ = read_json(cfg.state_dir + "/bots.json");
-    bool changed = false;
-    if (!bots_.isArr() || bots_.asArr().empty()) {
-      bots_ = Val::array();
-      // One model, one bot (ops/models/models.json). Its internal id stays
-      // "lena": the model unit, its slot and the saved messages carry it.
-      bots_.push(default_bot("lena", "Nemotron"));
-      changed = true;
+  // Files nobody references: an upload of today that is not sent yet can still
+  // be sent; anything older (a crash between store and message) goes.
+  void tidy_files() {
+    std::error_code ec;
+    std::set<std::string> used;
+    for (auto &kv : messages_)
+      if (const Val *atts = kv.second.find("attachments"); atts && atts->isArr())
+        for (auto &a : atts->asArr()) used.insert(jstr(a, "file"));
+    for (auto &entry : fs::directory_iterator(cfg.files_dir, ec)) {
+      const std::string stored = entry.path().filename().string();
+      if (used.count(stored)) continue;
+      struct stat st{};
+      const size_t cut = stored.find('_');
+      if (stat(entry.path().c_str(), &st) == 0 && now_s() - st.st_mtime < 86400 && cut != std::string::npos) {
+        staged_[stored] = {attachment(stored, stored.substr(cut + 1), st.st_size, "chris"), st.st_mtime};
+        used.insert(stored);
+      } else fs::remove(entry.path(), ec);
     }
-    for (auto &b : *bots_.arr) {
-      // An interrupted spawn never assigned an owned VM to this bot.
-      // Leave any half-created guest to the host's orphan cleanup.
-      if (!jstr(b, "vm_pending").empty()) {
-        b["vm_pending"] = "";
-        changed = true;
+    for (const char *sub : {"/text", "/thumbs"}) // <file>.txt, <file>.png
+      for (auto &entry : fs::directory_iterator(cfg.state_dir + sub, ec)) {
+        const std::string name = entry.path().filename().string();
+        if (name.size() < 5 || !used.count(name.substr(0, name.size() - 4))) fs::remove(entry.path(), ec);
       }
-      // Of features and settings that are gone.
-      const size_t kept = b.obj->size();
-      b.obj->erase(std::remove_if(b.obj->begin(), b.obj->end(),
-                                  [](const auto &kv) { return kv.first == "self" || kv.first == "plugins" || kv.first == "thinking"; }), b.obj->end());
-      changed = changed || b.obj->size() != kept;
-    }
-    if (changed) save_bots_locked();
   }
 };
 

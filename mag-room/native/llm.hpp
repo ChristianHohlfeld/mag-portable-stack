@@ -1,13 +1,15 @@
 // llama-server client. Every call goes through the audit gateway (which picks
 // the bot's server by model ID) or, without a gateway, straight to the port.
-// One slot per server: slot 0 holds exactly this bot's conversation.
+// The bots share the server; the KV slot of a bot holds exactly its conversation.
 #pragma once
 #include "http.hpp"
 
 namespace mag::llm {
 
 struct Backend {
-  std::string bot;     // stable bot ID, also used for audited routing
+  std::string bot;     // stable bot ID, for the audit log
+  std::string model;   // the served model's ID, for the routing
+  int slot = 0;        // the bot's KV slot in that server
   int port = 0;        // llama-server port, used when there is no gateway
   std::string gateway; // e.g. http://127.0.0.1:8080, empty = direct
   std::string url(const std::string &path) const {
@@ -16,8 +18,9 @@ struct Backend {
   http::Headers headers() const {
     http::Headers h;
     if (!gateway.empty()) {
-      h.push_back({"X-Mag-Model", bot});
+      h.push_back({"X-Mag-Model", model});
       h.push_back({"X-Mag-Bot", bot});
+      h.push_back({"X-Mag-Kv-Slot", std::to_string(slot)});
     }
     return h;
   }
@@ -367,13 +370,13 @@ inline std::string error_text(const http::ClientResult &r) {
 inline ChatResult chat(const Backend &be, Val body, const Cancel *cancel, const ChatCallbacks &cb,
                        int budget_s = 3600) {
   ChatResult out;
-  body["model"] = be.bot;
+  body["model"] = be.model;
   body["stream"] = true;
   Val so = Val::object();
   so["include_usage"] = true;
   body["stream_options"] = so;
   body["cache_prompt"] = true;
-  body["id_slot"] = 0;
+  body["id_slot"] = be.slot;
   body["return_progress"] = true;
   if (cb.on_tokens) body["timings_per_token"] = true;
 
@@ -784,7 +787,7 @@ inline bool slot_action(const Backend &be, const std::string &action, const std:
   if (!filename.empty()) body["filename"] = filename;
   opt.body = mj::dump(body);
   opt.timeout_s = timeout_s;
-  const auto res = http::fetch(be.url("/slots/0?action=" + action), opt);
+  const auto res = http::fetch(be.url("/slots/" + std::to_string(be.slot) + "?action=" + action), opt);
   if (res.ok()) return true;
   if (error) *error = error_text(res);
   return false;
@@ -807,15 +810,6 @@ inline bool healthy(const Backend &be) {
   opt.timeout_s = 4;
   opt.connect_timeout_s = 2;
   return http::fetch(be.url("/health"), opt).status == 200;
-}
-
-inline Val props(const Backend &be) {
-  http::ClientOptions opt;
-  opt.headers = be.headers();
-  opt.timeout_s = 6;
-  opt.connect_timeout_s = 2;
-  const auto res = http::fetch(be.url("/props"), opt);
-  return res.ok() ? jparse(res.body) : Val();
 }
 
 } // namespace mag::llm

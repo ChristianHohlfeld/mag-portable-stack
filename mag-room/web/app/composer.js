@@ -12,8 +12,8 @@
   let modeImage = false;      // a picture from words (FLUX.2 klein on the MI50)
   let modeVideo = false;      // a video with its sound (H3): from words alone, or with a picture as its start or its figure
   let videoPick = { seconds: 5, use: 'first' };   // its length and what the picture is, set where the order is painted
-  let shape = localStorage.getItem('mag-image-shape') || 'square';
-  let quality = localStorage.getItem('mag-3d-quality') || 'normal';
+  let shape = MAG.prefs.getItem('mag-image-shape') || 'square';
+  let quality = MAG.prefs.getItem('mag-3d-quality') || 'normal';
 
   // One line to about seven; beyond that the text scrolls (without a bar).
   function resize() {
@@ -29,7 +29,7 @@
     const training = MAG.state.bots.some(b => b.training);
     // While the bot works and there is nothing to send, the same button stops it.
     stops = !sending && !uploading && !failed.length && !staged.length && !input.value.trim() && !mode3d && !modeImage && !modeVideo &&
-      MAG.state.bots.some((b) => b.busy);
+      !!MAG.bot(MAG.selectedBot)?.busy;
     sendBtn.classList.toggle('stop', stops);
     sendBtn.disabled = stops ? false : training || sending || uploading > 0 || failed.length > 0 || (mode3d ? !has3dImage : modeImage ? !input.value.trim()
       : modeVideo ? !input.value.trim() : !input.value.trim() && !staged.length);
@@ -61,7 +61,7 @@
     if (modeImage) {
       const seg = el('div', { class: 'seg', role: 'group', 'aria-label': 'Format' });
       for (const [key, label] of [['square', 'Quadrat'], ['wide', 'Quer'], ['tall', 'Hoch']])
-        seg.append(el('button', { class: key === shape ? 'on' : '', text: label, onclick: () => { shape = key; localStorage.setItem('mag-image-shape', key); paintStaged(); } }));
+        seg.append(el('button', { class: key === shape ? 'on' : '', text: label, onclick: () => { shape = key; MAG.prefs.setItem('mag-image-shape', key); paintStaged(); } }));
       stagedBox.append(el('div', { class: 'staged' }, MAG.icon('image'), el('span', { text: 'Bild erzeugen' }), seg,
         el('button', { class: 'x', 'aria-label': 'Bild abbrechen', html: MAG.icons.x, onclick: () => { modeImage = false; paintStaged(); } })));
     }
@@ -82,7 +82,7 @@
     if (mode3d) {
       const seg = el('div', { class: 'seg', role: 'group', 'aria-label': 'Qualität' });
       for (const [key, label] of [['fast', 'Schnell'], ['normal', 'Normal'], ['high', 'Hoch']])
-        seg.append(el('button', { class: key === quality ? 'on' : '', text: label, onclick: () => { quality = key; localStorage.setItem('mag-3d-quality', key); paintStaged(); } }));
+        seg.append(el('button', { class: key === quality ? 'on' : '', text: label, onclick: () => { quality = key; MAG.prefs.setItem('mag-3d-quality', key); paintStaged(); } }));
       stagedBox.append(el('div', { class: 'staged' }, MAG.icon('cube'), el('span', { text: 'Foto zu 3D' }), seg,
         el('button', { class: 'x', 'aria-label': '3D abbrechen', html: MAG.icons.x, onclick: () => { mode3d = false; paintStaged(); } })));
       // The photo comes from the gallery or straight from the camera.
@@ -437,8 +437,7 @@
     });
     sendBtn.addEventListener('click', () => {
       if (!stops) { sentAt = Date.now(); return send(); }
-      const target = MAG.state.bots.find(b => b.busy && b.id === MAG.selectedBot) || MAG.state.bots.find(b => b.busy);
-      if (target && Date.now() - sentAt > 800) MAG.api('POST', '/api/stop', { bot: target.id }).catch((err) => MAG.toast(err.message, true));
+      if (Date.now() - sentAt > 800) MAG.api('POST', '/api/stop', { bot: MAG.selectedBot }).catch((err) => MAG.toast(err.message, true));
     });
     $('#attach').addEventListener('click', (e) => MAG.menu(e.currentTarget, [
       // An empty accept makes Android offer Files only. The gallery needs image types,

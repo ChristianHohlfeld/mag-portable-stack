@@ -179,7 +179,7 @@ public:
     const bool ready = model_state() == "ready";
     std::lock_guard<std::mutex> lk(mu_);
     Bot *b = find(id);
-    return !b || !ready || !jbool(room_.bot(id), "enabled", true) || b->want || !b->running.empty() || b->resetting ||
+    return !b || !ready || !jbool(room_.bot(id), "enabled", true) || b->want || b->waiting || !b->running.empty() || b->resetting ||
            b->reset_pending || b->wipe_pending || b->warming || b->warm_pending;
   }
 
@@ -188,7 +188,7 @@ public:
     std::lock_guard<std::mutex> lk(mu_);
     for (auto &b : bots_) {
       if (!bot.empty() && b->id != bot) continue;
-      b->want = false;
+      b->want = b->waiting = false;
       if (b->cancel) b->cancel->stop();
     }
     cv_.notify_all();
@@ -206,7 +206,7 @@ public:
       if (!(b = find(bot))) return "Bot nicht gefunden";
       epoch = ++b->clear_epoch;
       b->clear_cursor = room_.last_id(); // what Chris writes from here on is answered
-      b->want = false;
+      b->want = b->waiting = false;
       if (b->cancel) b->cancel->stop();
       b->reset_pending = true;
       b->reset_result.clear();
@@ -550,8 +550,30 @@ public:
       std::lock_guard<std::mutex> lk(mu_);
       if (!find(bot)) return false;
     }
+    const bool ends = verb == "stop" || verb == "restart";
+    double since = -1;
+    if (ends && model_state(&since) == "ready") {
+      // Until the supervisor has acted the status still says "ready": nothing
+      // may start on the server that is about to go.
+      std::lock_guard<std::mutex> lk(models_mu_);
+      going_ = since;
+      going_until_ = mono_ms() + 60000;
+    }
     const bool ok = write_atomic(room_.cfg.models_control + "/" + model_id_, verb + "\n", 0660);
-    if (ok && (verb == "stop" || verb == "restart")) stop(); // it is everyone's model
+    std::lock_guard<std::mutex> lk(mu_);
+    if (!ok) {
+      std::lock_guard<std::mutex> models(models_mu_);
+      going_until_ = 0;
+    } else if (ends) {
+      // It is everyone's model: every running answer ends. A message that waits
+      // for its turn (written during a reset) stays, and so does one of whose
+      // answer nothing could be seen yet: both are answered once it is back.
+      for (auto &b : bots_) {
+        if (!b->running.empty() && b->message.empty()) b->waiting = true;
+        if (b->cancel) b->cancel->stop();
+      }
+      cv_.notify_all();
+    }
     return ok;
   }
 
@@ -629,6 +651,7 @@ private:
     double server_ctx_since = -1;
     // --- guarded by Engine::mu_ ---
     bool want = false;
+    bool waiting = false;        // its turn came while the model was away: it gets one as soon as the model is ready
     std::string reason;          // why the next turn runs: human | routine
     std::string running;         // reason of the running turn, "" when idle
     CancelPtr cancel;
@@ -674,6 +697,8 @@ private:
   std::thread status_thread_;
   std::mutex models_mu_;
   Val models_ = Val::object();
+  double going_ = -1;        // the server process Chris just stopped or restarted (its `since`) ...
+  int64_t going_until_ = 0;  // ... counts as gone at once, until another one runs or the order came to nothing
   std::string last_bots_event_;
   int64_t last_bots_ms_ = 0;
   std::mutex vm_alloc_mu_;  // reserve VM names before provisioning or resetting
@@ -715,7 +740,9 @@ private:
     std::lock_guard<std::mutex> lk(models_mu_);
     const Val *m = models_.find(model_id_);
     if (!m) return "unknown";
-    if (since) *since = jnum(*m, "since", 0);
+    const double process = jnum(*m, "since", 0);
+    if (since) *since = process;
+    if (process == going_ && mono_ms() < going_until_) return "stopping";
     return jstr(*m, "state", "unknown");
   }
 
@@ -813,6 +840,7 @@ private:
         std::lock_guard<std::mutex> lk(models_mu_);
         models_ = bots;
       }
+      const bool usable = model_state() == "ready";
       // A server that (re)started has an empty slot: bring the prefix back.
       {
         std::lock_guard<std::mutex> lk(mu_);
@@ -831,6 +859,10 @@ private:
               b->cut_off > 0 && !b->want && b->running.empty()) {
             b->want = true;
             b->reason = "human";
+          }
+          if (usable && b->waiting && b->running.empty()) {
+            b->waiting = false;
+            b->want = true;
           }
           if (!ready) b->kv = "unknown";
         }
@@ -2510,9 +2542,13 @@ private:
     const std::string name = jstr(me, "name");
     double since = 0;
     if (model_state(&since) != "ready") {
+      {
+        std::lock_guard<std::mutex> lk(mu_);
+        if (!b.cancel->stopped()) b.waiting = true; // Stop and the trash button drop it
+      }
       Val ev = Val::object();
       ev["bot"] = b.id;
-      ev["text"] = name + " ist gerade nicht bereit.";
+      ev["text"] = name + " ist gerade nicht bereit und antwortet, sobald das Modell läuft.";
       room_.bus.publish("notice", ev);
       return;
     }
@@ -2679,6 +2715,8 @@ private:
       }
     }
     finish(b, t, me, cancelled, failed, error);
+    std::lock_guard<std::mutex> lk(mu_);
+    if (cancelled && t.id.empty() && b.waiting) b.wire["fresh"] = true; // the model went away: the same question again (saved by AtWork)
   }
 
   // Runs one call as a step of the answer and returns what the bot reads.

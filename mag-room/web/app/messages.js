@@ -613,7 +613,7 @@
     return { box, pick, uses: (picture) => picture ? seg('Bild als', 'use', [['first', 'Anfang'], ['ref', 'Figur']]) : null };
   };
   MAG.videoHint = (pick) => 'HyperFlow H3 Flash (MiniMax H3): mit Ton, ' + pick.seconds + ' s, 480p, als KI-generiert gekennzeichnet. '
-    + 'Gesprochenes in Anführungszeichen („…“) wird wörtlich gesprochen, nicht übersetzt. '
+    + 'Gesprochenes in Anführungszeichen ("…") wird wörtlich gesprochen, nicht übersetzt. '
     + (pick.seconds > 5 ? 'Dauert etwa dreimal so lange wie 5 s.' : 'Läuft auf der Grafikkarte, wenn sie frei ist.');
   // The one sheet for a video's words: a picture that moves, a video that goes
   // on, a part made anew. `suggest`: what the suggestion needs to know. It
@@ -622,7 +622,7 @@
   // was written there before comes back with a tap.
   function videoSheet({ title, picture, text, placeholder, label, choice, uses, hint, send, suggest }) {
     MAG.sheet(title, (content, _, close) => {
-      const words = el('textarea', { rows: 4, maxLength: 6000, placeholder, value: text || '', 'aria-label': 'Was im Video geschieht' });
+      const words = el('textarea', { rows: 4, maxLength: 6000, placeholder, value: MAG.straight(text), 'aria-label': 'Was im Video geschieht' });
       const go = el('button', { class: 'pill on', type: 'submit' }, MAG.icon('play'), el('b', { text: label }));
       const line = el('p', { class: 'hint' }), use = el('div'), wait = el('small', { class: 'fine' });
       const paint = () => { line.textContent = hint(); if (uses) use.replaceChildren(choice.uses(true)); };
@@ -640,7 +640,7 @@
         MAG.api('POST', '/api/video/suggest', { ...suggest, ...(choice?.pick || {}) }).then((out) => {
           if (!words.isConnected) return;
           if (words.value.trim() && words.value !== given) mine = words.value;
-          words.value = given = out.text;
+          words.value = given = MAG.straight(out.text);
           words.style.height = 'auto';
           words.style.height = Math.min(words.scrollHeight + 2, 320) + 'px';
           back.hidden = mine === null;
@@ -653,7 +653,7 @@
         if (go.disabled) return;
         if (!words.value.trim()) return void words.focus();
         go.disabled = true;
-        send(words.value.trim(), choice?.pick).then((out) => {
+        send(MAG.straight(words.value).trim(), choice?.pick).then((out) => {
           close();
           if (out?.reused) MAG.toast('Dieser Teil wird mit diesem Text schon neu generiert.');
           MAG.scrollToEnd();
@@ -665,7 +665,7 @@
   function makeVideo(a) {
     const choice = MAG.videoChoice(() => choice.onpick?.());
     videoSheet({ title: 'Video aus dem Bild', picture: fileUrl(a), label: 'Video erzeugen', choice, uses: true,
-      placeholder: 'Was passiert, was hört man? z. B. „dreht sich lächelnd zur Kamera und sagt: Hallo!“',
+      placeholder: 'Was passiert, was hört man? Zum Beispiel: Sie dreht sich lächelnd zur Kamera und sagt: "Hallo!"',
       hint: () => MAG.videoHint(choice.pick), suggest: { file: a.file },
       send: (prompt, { seconds, use }) => MAG.api('POST', '/api/image/act', { file: a.file, do: 'video', prompt, seconds, use }) });
   }
@@ -791,7 +791,7 @@
     const remade = () => S.messages.get(S.messages.get(m.id)?.video_retry_id)?.model3d?.state;
     const open = () => videoSheet({ title: 'Neu generieren', text: m.model3d.prompt, label: 'Neu generieren', placeholder: 'Was passiert, was hört man?',
       hint: () => (['queued', 'running'].includes(remade()) ? 'Dieser Teil wird gerade schon neu generiert; ein anderer Text geht erst, wenn das fertig oder abgebrochen ist. ' : '')
-        + 'Nur dieser Teil (' + (m.model3d.seconds || 5) + ' s) entsteht neu und kommt als neue Nachricht, das bisherige Video bleibt. Gesprochenes in Anführungszeichen („…“) wird wörtlich gesprochen.',
+        + 'Nur dieser Teil (' + (m.model3d.seconds || 5) + ' s) entsteht neu und kommt als neue Nachricht, das bisherige Video bleibt. Gesprochenes in Anführungszeichen ("…") wird wörtlich gesprochen.',
       suggest: { message: m.id, again: true },
       send: (prompt) => MAG.api('POST', '/api/video/retry', { message: m.id, prompt }) });
     return el('button', { class: 'icon-btn video-retry', type: 'button', title: 'Diesen Videoteil neu generieren, mit änderbarem Text',
@@ -814,7 +814,7 @@
     const canRetryVideo = h3 && S.you?.role === 'owner' &&
       (m3.state === 'done' || m3.state === 'error' || m3.state === 'cancelled');
     card.append(el('div', { class: 'head' }, src,
-      el('div', { class: 'txt' }, el('b', { text: m3.prompt || (video ? 'Video' : 'Bild') }), el('small', { text: sub + next })),
+      el('div', { class: 'txt' }, el('b', { text: (video ? MAG.straight(m3.prompt) : m3.prompt) || (video ? 'Video' : 'Bild') }), el('small', { text: sub + next })),
       canRetryVideo ? retryVideoPart(m) : running ? el('button', { class: 'pill danger', text: 'Abbrechen', onclick: () => MAG.api('POST', '/api/3d/' + m.id + '/cancel').catch((x) => MAG.toast(x.message, true)) })
         : m3.state === 'error' || m3.state === 'cancelled' ? el('button', { class: 'pill', text: 'Noch einmal', onclick: jobAction('/api/3d/' + m.id + '/retry') }) : null));
     if (running) {

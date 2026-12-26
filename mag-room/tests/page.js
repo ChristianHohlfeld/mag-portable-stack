@@ -115,12 +115,12 @@ async function main() {
     // A finished video: its text can be changed and suggested, and it goes on from the files, too.
     await page.waitForSelector('.m3 .video-retry');
     await page.click('.m3 .video-retry');
-    assert.equal(await page.inputValue('.video-ask textarea'), 'Ein Fuchs läuft. Er sagt: „Kalt!“');
+    assert.equal(await page.inputValue('.video-ask textarea'), 'Ein Fuchs läuft. Er sagt: "Kalt!"');
     await page.click('.video-ask button:has-text("Vorschlag")');
     await page.waitForFunction(() => document.querySelector('.video-ask textarea').value.includes('Hopp!'));
     await shot(page, 'video-again');
     await page.click('.video-ask button:has-text("Mein Text")');
-    assert.equal(await page.inputValue('.video-ask textarea'), 'Ein Fuchs läuft. Er sagt: „Kalt!“');
+    assert.equal(await page.inputValue('.video-ask textarea'), 'Ein Fuchs läuft. Er sagt: "Kalt!"');
     await page.fill('.video-ask textarea', 'Ein Fuchs springt.');
     await page.click('.video-ask button[type="submit"]');
     await page.waitForSelector('.m3 .head b:has-text("Ein Fuchs springt.")');

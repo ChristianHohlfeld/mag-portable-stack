@@ -892,7 +892,8 @@ did, with the same names; and in a second call puts the text into
 German; free text and German at once were tried and lost the picture or the
 language. Sounds come from a fixed list with their German names. It takes 25-60 s and only fills the field: nothing is ordered, what
 was typed comes back with "Mein Text", and in another version of a part its
-spoken line stays word for word. What is spoken always stands in „…“: the code
+spoken line stays word for word. What is spoken always stands in straight marks, "…":
+the room, the page and the worker make every typed „…“, “…” or »…« straight, the code
 sets the marks, not the model; an idea with speech in its action is asked for
 again (three times, then that part goes), a translation that loses the marks is
 done part by part, and a text whose speech H3's stage would read differently is

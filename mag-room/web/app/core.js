@@ -73,6 +73,8 @@
   MAG.icon = (name) => MAG.el('span', { class: 'ico', html: MAG.icons[name] }).firstChild;
 
   // ---- formatting ---------------------------------------------------------
+  // What is spoken in a video stands in straight marks, whatever the keyboard typed: with a low one H3 misses speech.
+  MAG.straight = (text) => String(text || '').replace(/[„“”‟«»]/g, '"');
   MAG.clock = (ms) => new Date(ms).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
   MAG.day = (ms) => new Date(ms).toLocaleDateString('de-DE', { weekday: 'short', day: '2-digit', month: '2-digit' });
   MAG.dur = function (ms) {

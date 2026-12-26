@@ -6,6 +6,7 @@ is lost, and what a phone or a browser records is taken as well."""
 import json
 import array
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -120,6 +121,12 @@ def main():
     assert h3gen.GOES_ON + " " + seen in text, text
     assert h3gen.looks(story, "Bruno bellt.", small([])) == "" == h3gen.looks(story, "Bruno bellt.", lambda *_, **__: "kein JSON")
     assert h3gen.looks(story, "Bruno bellt.", small([*english], "a woman\nand much\nmore")) == ""
+    # However speech is marked, H3 gets it as speech, word for word, and no other mark than a straight one.
+    for said in ('"Na, du?"', "„Na, du?“", "„Na, du?”", '„Na, du?"', "“Na, du?”", "»Na, du?«", "«Na, du?»"):
+        for text in (h3gen.context("Er winkt und sagt: %s Dann geht er." % said, True, True), h3gen.dialogue("Er winkt und sagt: %s Dann geht er." % said)):
+            assert "sagt (S1): <d>[German] Na, du?</d> Dann geht er." in text and not re.search("[„“”‟«»]", text), (said, text)
+        assert h3gen.straight(said) == '"Na, du?"' and h3gen.spoken_lines("Er sagt: " + said) == ["Na, du?"], said
+    assert "„" not in h3gen.REWRITE_RULES
     # What was said in an earlier part is no line of the new one.
     assert not h3gen.holds("Er sagt: „Jetzt!“", "integrated_multimodal_description: [Shot 1] He says <d>[German] Damals!</d> <d>[German] Jetzt!</d>\n"
                            "overall_soundscape: x\nnon_diegetic_music: N/A")

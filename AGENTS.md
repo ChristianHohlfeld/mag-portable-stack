@@ -234,7 +234,9 @@ stage ("Noch einmal").
 
 - "Vorschlag" at a video's text: Qwen3-VL-4B (Apache-2.0) for some seconds on
   CPUs 28-55 (`ops/idol/director.py`). It fills the field and orders nothing;
-  what is spoken always stands in „…“, set and checked by code;
+  what is spoken in a video always stands in straight marks, "…", never „…“ or
+  »…« (H3 misses speech after a low mark; Chris, 2026-12-26): set and checked by
+  code, and whatever is typed is made straight (`straight`);
   never on the card, the bot's server or the phone's vision service.
 
 Hunyuan models are not to be fetched (licence). This repository is public:

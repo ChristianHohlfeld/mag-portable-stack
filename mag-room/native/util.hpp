@@ -80,6 +80,12 @@ inline void replace_all(std::string &s, const std::string &from, const std::stri
   for (size_t p = 0; (p = s.find(from, p)) != std::string::npos; p += to.size())
     s.replace(p, from.size(), to);
 }
+// What is spoken in a video stands in straight marks ("..."), whatever the
+// keyboard typed: with a low opening mark H3 misses speech (Chris, 2026-12-26).
+inline std::string straight_quotes(std::string s) {
+  for (const char *mark : {"„", "“", "”", "‟", "«", "»"}) replace_all(s, mark, "\"");
+  return s;
+}
 // At most max bytes, never splitting a code point, with a visible marker.
 inline std::string clip(const std::string &s, size_t max, const std::string &marker = "") {
   if (s.size() <= max) return mj::utf8_fix(s);

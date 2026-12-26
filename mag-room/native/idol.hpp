@@ -76,7 +76,7 @@ public:
       const std::string path = room_.file_path(jstr(image, "file"));
       if (path.empty() || !read_file(path, bytes, 20u << 20) || bytes.size() < 8) { error = "Bild fehlt oder ist größer als 20 MB."; return ""; }
     }
-    const std::string said = clip(trim(prompt), 6000, "");   // H3's own prompts are long
+    const std::string said = clip(trim(straight_quotes(prompt)), 6000, "");   // H3's own prompts are long
     if (said.empty()) { error = "Was soll im Video geschehen?"; return ""; }
     http::ClientOptions opt = options("POST");
     opt.body = bytes;
@@ -144,7 +144,7 @@ public:
     std::string bytes;
     const std::string path = room_.file_path(jstr(video, "file"));
     if (path.empty() || !read_file(path, bytes, 500u << 20) || bytes.size() < 8) { error = "Das Video fehlt oder ist größer als 500 MB."; return ""; }
-    const std::string said = clip(trim(prompt), 6000, "");   // H3's own prompts are long
+    const std::string said = clip(trim(straight_quotes(prompt)), 6000, "");   // H3's own prompts are long
     if (said.empty()) { error = "Was soll im nächsten Teil geschehen?"; return ""; }
     const std::vector<std::string> told = story_to(before);
     http::ClientOptions opt = options("POST");
@@ -201,7 +201,7 @@ public:
       } else {
         const Val *m3 = part.find("model3d");
         if (!m3 || jstr(*m3, "kind") != "video") return "Video nicht gefunden.";
-        ask = "&instead=" + url_encode(clip(jstr(*m3, "prompt"), 1500, ""));
+        ask = "&instead=" + url_encode(clip(straight_quotes(jstr(*m3, "prompt")), 1500, ""));
         seconds = (int)jnum(*m3, "seconds", 5);
         Val before;
         if (jstr(*m3, "continues").empty()) {
@@ -224,7 +224,7 @@ public:
     const auto res = http::fetch(room_.cfg.idol_url + "/api/idol/suggest?mode=" + mode + "&seconds=" + (seconds < 10 ? "5" : "10") +
                                      "&use=" + (shown == "ref" ? "ref" : "first") + ask, opt);
     const Val out = jparse(res.body);
-    if (res.status == 200 && !(text = trim(jstr(out, "text"))).empty()) return "";
+    if (res.status == 200 && !(text = trim(straight_quotes(jstr(out, "text")))).empty()) return "";
     return res.error.empty() ? jstr(out, "error", "Es kam kein Vorschlag zustande.") : "Videodienst nicht erreichbar.";
   }
 
@@ -428,7 +428,7 @@ private:
     const Val *m3 = part.find("model3d");
     if (!m3 || jstr(*m3, "kind") != "video") return told;
     if (const Val *kept = m3->find("story"); kept && kept->isArr()) {
-      for (const auto &one : kept->asArr()) told.push_back(one.asStr());
+      for (const auto &one : kept->asArr()) told.push_back(straight_quotes(one.asStr()));
       return told;
     }
     Val before;
@@ -440,7 +440,7 @@ private:
   std::vector<std::string> story_to(const Val &part) {
     std::vector<std::string> told = story_of(part);
     if (const Val *m3 = part.find("model3d"); m3 && jstr(*m3, "kind") == "video")
-      if (const std::string own = trim(jstr(*m3, "prompt")); !own.empty()) told.push_back(own);
+      if (const std::string own = trim(straight_quotes(jstr(*m3, "prompt"))); !own.empty()) told.push_back(own);
     return told;
   }
   // The story for the worker: how it began (who is in it, how it looks) and

@@ -8,6 +8,9 @@ hand, a minor version for new features, a patch for fixes.
 
 ## Unreleased
 
+- Videos: what is spoken stands in straight marks ("…") everywhere: in
+  suggestions, in the field, in stored texts and in what H3 gets. Typographic
+  marks („…“, “…”, »…«, «…») are still understood and made straight.
 - Several bots on the one model: "Bot hinzufügen" and "Bot entfernen" on the
   page. Each bot has its own chat, prompt log, memories, jobs, slot of the model
   server and VM (disk, browser, terminal, live key, site, Git account). A

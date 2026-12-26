@@ -201,12 +201,18 @@ def by_h3d(job, prompt, width, height, frames, seed, picture, use):
         time.sleep(2)
 
 
-QUOTES = re.compile(r'„([^“”"]+)[“”"]|“([^”"]+)[”"]|»([^«]+)«|"([^"]+)"')
+def straight(text):
+    """What is spoken stands in straight marks ("..."), whatever a keyboard or a
+    model typed: with a low opening mark H3 misses speech (Chris, 2026-12-26)."""
+    return re.sub("[„“”‟«»]", '"', text)
+
+
+QUOTES = re.compile(r'"([^"]+)"')
 ENGLISH = re.compile(r"\b(the|you|your|i'm|i am|is|are|was|what|where|why|how|hello|hi|yes|no|please|thank|thanks|watch|look|come|go|it's|don't|let's|we|they|my|this|that)\b", re.I)
 # Speech without quotation marks: "sagt hallo Maxim ich liebe dich!", "ruft zu ihr: Komm!"
 # (the verb, at most four words and a colon, then the words up to the end of the sentence)
 SAYS = re.compile(r"\b(sagt|sage|ruft|flüstert|schreit|fragt|antwortet|says|shouts|whispers|asks|calls out)\b"
-                  r"((?:\s+[^\s:.!?„“\"»]+){0,4}\s*:)?\s+(?![„“\"»])([^.!?„“\"»<]+[.!?]?)", re.I)
+                  r"((?:\s+[^\s:.!?\"]+){0,4}\s*:)?\s+(?!\")([^.!?\"<]+[.!?]?)", re.I)
 GERMAN = re.compile(r"[äöüÄÖÜß]|\b(ich|du|wir|ihr|nicht|und|der|die|das|ist|bin|bist|sind|mein|dein|hallo|ja|nein|was|wie|wo|warum|komm|geh)\b", re.I)
 
 
@@ -214,22 +220,23 @@ def dialogue(prompt):
     """Speech in the form of MiniMax's prompt guide (VIDEO_PROMPT_WRITING_GUIDE_base_en):
     who speaks and the speaker ID outside, then ": <d>[Language] the words</d>",
     the words verbatim and never translated. A prompt that has <d> already is
-    left as it is; otherwise every quoted passage („...", "...", »...«) becomes
+    left as it is; otherwise every quoted passage (however it is marked, straight()) becomes
     one line of speech, and when no speaker ID is given it is (S1). Nothing is
     made up."""
+    prompt = straight(prompt)
     if "<d>" in prompt:
         return prompt
 
-    def line(found):
-        text = next(g for g in found.groups() if g is not None).strip()
+    def line(text):
+        text = text.strip()
         english = ENGLISH.search(text) and not GERMAN.search(text)   # German unless it is plainly English
         return ": <d>[%s] %s</d>" % ("English" if english else "German", text)
     if QUOTES.search(prompt):
-        spoken = re.sub(r"\s*:?\s*(?=„|“|»|\")", "", prompt)
-        spoken = QUOTES.sub(line, spoken)
+        spoken = re.sub(r"\s*:?\s*(?=\")", "", prompt)
+        spoken = QUOTES.sub(lambda m: line(m.group(1)), spoken)
     else:
         spoken = SAYS.sub(lambda m: m.group(1) + (m.group(2) or "")[:-1 if m.group(2) else None].rstrip()
-                          + line(type("L", (), {"groups": lambda self: (m.group(3),)})()), prompt)
+                          + line(m.group(3)), prompt)
     if spoken != prompt and not re.search(r"\(S\d+(,S\d+)*\)", spoken):
         spoken = spoken.replace(": <d>", " (S1): <d>")
     return spoken
@@ -289,7 +296,7 @@ Strict rules:
 - overall_soundscape: only the sounds of the described actions in one short sentence; never speech or music.
 - non_diegetic_music: what the user asked for, else N/A.
 
-Example. User (first frame given): Er winkt und ruft „Komm rein!“, dann fliegen Konfetti.
+Example. User (first frame given): Er winkt und ruft "Komm rein!", dann fliegen Konfetti.
 integrated_multimodal_description: [Shot 1] The man in <Picture 1> waves and (S1) calls out: <d>[German] Komm rein!</d> Then confetti flies through the air.
 
 overall_soundscape: The rustle of falling confetti.
@@ -404,6 +411,7 @@ def rewrite(job, prompt, first_frame, continuing, earlier=()):
             proc.wait(timeout=20)
         except (OSError, subprocess.TimeoutExpired):
             proc.kill()
+    text = straight(text)
     if not holds(prompt, text):
         print("MAG-NOTE Regie in der festen Form (der Übersetzer hielt sich nicht an die Form)", flush=True)
         return None
@@ -416,7 +424,7 @@ def holds(asked, text):
     words: inside <d> nothing that was not in what he typed."""
     if not all(f in text for f in ("integrated_multimodal_description:", "overall_soundscape:", "non_diegetic_music:")):
         return False
-    plain = re.sub(r"\s+", " ", asked)
+    plain = re.sub(r"\s+", " ", straight(asked))
     for line in re.findall(r"<d>\s*(?:\[[^\]]*\])?\s*(.*?)</d>", text, re.S):
         if re.sub(r"\s+", " ", line).strip() not in plain:
             return False
@@ -429,10 +437,11 @@ def holds(asked, text):
 
 
 def spoken_lines(asked):
+    asked = straight(asked)
     if "<d>" in asked:
         return []
     if QUOTES.search(asked):
-        return [next(g for g in m.groups() if g is not None).strip() for m in QUOTES.finditer(asked)]
+        return [m.group(1).strip() for m in QUOTES.finditer(asked)]
     return [m.group(3).strip() for m in SAYS.finditer(asked)]
 
 
@@ -576,9 +585,9 @@ def run(job, command, env):
 def main():
     job = Path(sys.argv[1])
     asked = json.loads((job / "prompt.json").read_text())
-    prompt = str(asked.get("prompt", "")).strip()[:6000]
+    prompt = straight(str(asked.get("prompt", ""))).strip()[:6000]
     seconds = 10 if int(asked.get("seconds", 5) or 5) >= 10 else 5
-    earlier = [str(one).strip() for one in asked.get("earlier", []) if str(one).strip()]
+    earlier = [straight(str(one)).strip() for one in asked.get("earlier", []) if str(one).strip()]
     previous = None
     if asked.get("continues"):
         previous = prepared(job)

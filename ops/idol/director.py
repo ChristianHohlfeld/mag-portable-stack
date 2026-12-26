@@ -10,7 +10,7 @@ idea.json ({"text"}), German, for the owner to change before anything starts.
 Qwen3-VL-4B (Apache-2.0, ops/video/h3/fetch-director.sh) looks at the last
 pictures and invents in English, which it does best, in fixed fields so that
 it stays with what is there; then it puts the text into German. What is
-spoken stands in quotation marks („…“), which is how H3 knows it (h3gen.py):
+spoken stands in straight quotation marks ("…"), which is how H3 knows it (h3gen.py):
 the marks are set here, never by the model, and an answer with speech
 anywhere else is not taken. A server of
 its own on the worker's CPU cores for these seconds: never the graphics card,
@@ -58,11 +58,11 @@ SOUNDS = {"footsteps": "Schritte", "running steps": "schnelle Schritte", "a dull
           "waves": "Wellenrauschen", "crackling fire": "Knistern von Feuer", "crunching snow": "knirschender Schnee", "an engine": "ein Motor",
           "traffic": "Straßenlärm", "a siren": "eine Sirene", "a machine": "Maschinengeräusche", "a bell": "eine Glocke", "a whoosh": "ein Rauschen"}
 
-TRANSLATE = """You translate stage directions from English into flawless, natural German, the way a German scriptwriter writes them. Present tense, short main sentences, correct articles and capital letters for nouns. Keep the layout and the marks „“ exactly. Spoken words become casual spoken German. Leave no English word. Answer with the German text only."""
+TRANSLATE = """You translate stage directions from English into flawless, natural German, the way a German scriptwriter writes them. Present tense, short main sentences, correct articles and capital letters for nouns. Keep the layout and the straight marks "" exactly. Spoken words become casual spoken German. Leave no English word. Answer with the German text only."""
 EXAMPLE = ("The old man puts down his cup and stands up. He points at the door.\n"
-           "The old man says: „You better leave now, buddy.“",
+           'The old man says: "You better leave now, buddy."',
            "Der alte Mann stellt seine Tasse ab und steht auf. Er zeigt auf die Tür.\n"
-           "Der alte Mann sagt: „Du gehst jetzt besser, Freundchen.“")
+           'Der alte Mann sagt: "Du gehst jetzt besser, Freundchen."')
 
 
 def fail(text):
@@ -107,7 +107,7 @@ def pictures(folder, mode):
 
 
 def question(asked, count):
-    mode, earlier, instead = asked["mode"], asked.get("earlier", []), asked.get("instead", "")
+    mode, earlier, instead = asked["mode"], [h3gen.straight(one) for one in asked.get("earlier", [])], h3gen.straight(asked.get("instead", ""))
     if mode == "continue":
         told = "%d pictures from one video in order: the first shows how it began, the last one is its very last frame, where the new part begins.\n" % count
         if earlier:
@@ -124,7 +124,7 @@ def question(asked, count):
     return told
 
 
-MARKS = "„“”\"»«‚‘‹›"
+MARKS = "„“”‟\"»«‚‘‹›"   # all are read; what is written has straight ones only
 SPOKEN = re.compile("[%s]([^%s\n]+)[%s]" % (MARKS, MARKS, MARKS))
 # Speech where only what is seen belongs: a verb of speaking, or words in marks (an apostrophe is none).
 TALK = re.compile(r"\b(say|speak|talk|tell|shout|yell|scream|whisper|ask|repl(?:y|ie)|answer|mutter|murmur|mumble|exclaim|announce|declare|call|cr(?:y|ie)|"
@@ -188,7 +188,7 @@ def in_german(action, speaker, line, own, translate):
         return " ".join(kept)
     if not line:
         return seen(translate(action))
-    german = translate("%s\n%s says: „%s“" % (action, speaker, line)).strip()
+    german = translate('%s\n%s says: "%s"' % (action, speaker, line)).strip()
     found = list(SPOKEN.finditer(german))
     who = re.search(r"(?:^|\n|[.!?…]\s+)([^\n.!?…:%s]{2,80}?)\s+sagt\s*[:,]?\s*$" % MARKS, german[:found[0].start()]) if len(found) == 1 else None
     if who and not re.sub(r"[\s.%s]" % MARKS, "", german[found[0].end():]):
@@ -199,13 +199,13 @@ def in_german(action, speaker, line, own, translate):
     line = own or line
     if not action or not line:
         return ""
-    return "%s %s sagt: „%s“" % (action, speaker, line)
+    return '%s %s sagt: "%s"' % (action, speaker, line)
 
 
 def quoted(text):
-    """Whether every spoken word of a text stands in „…“ and H3's stage reads just that as speech."""
-    lines = re.findall("„([^%s]+)“" % MARKS, text)
-    rest = re.sub("[^\\s.!?…„“][^.!?…„“]* sagt: „[^%s]+“" % MARKS, "", text.split(" Geräusche: ")[0])
+    """Whether every spoken word of a text stands in "…" (no other mark anywhere) and H3's stage reads just that as speech."""
+    lines = re.findall('"([^%s]+)"' % MARKS, text)
+    rest = re.sub('[^\\s.!?…"][^.!?…"]* sagt: "[^%s]+"' % MARKS, "", text.split(" Geräusche: ")[0])
     return not SAGT.search(rest) and h3gen.spoken_lines(text) == lines
 
 

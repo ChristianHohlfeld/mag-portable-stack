@@ -18,7 +18,7 @@ const message = (id, state, extra = {}) => ({
   const idol = read('native/idol.hpp');
   assert.match(api,/p == "\/api\/video\/retry"/);
   assert.match(api,/if \(!who\.owner\(\)\).*403/);
-  assert.match(api,/const std::string prompt = trim\(jstr\(changed \? in : m3, "prompt"\)\)/);
+  assert.match(api,/const std::string prompt = trim\(straight_quotes\(jstr\(changed \? in : m3, "prompt"\)\)\)/);
   assert.match(api,/const std::string predecessor = jstr\(m3, "continues"\)/);
   assert.match(api,/idol_\.extend\(predecessor, jstr\(m3, "continues_file"\), prompt, "chris", error, seconds\)/);
   assert.match(api,/idol_\.film\(chat, image, prompt, "chris", error, seconds, jstr\(m3, "use", "first"\)\)/);
@@ -85,7 +85,7 @@ const message = (id, state, extra = {}) => ({
   submit();submit();
   assert.equal(calls.length,1,'double submit must start only one job');
   assert.deepEqual([calls[0].method,calls[0].url],['POST','/api/video/retry']);
-  assert.deepEqual({...calls[0].body},{message:'vid2',prompt:'Sie sagt: „Neu!“'},'exact selected continuation and the new text');
+  assert.deepEqual({...calls[0].body},{message:'vid2',prompt:'Sie sagt: "Neu!"'},'exact selected continuation and the new text');
   resolveRequest({});
   await pause();
   assert.equal(field(),null,'the sheet closes when it is ordered');

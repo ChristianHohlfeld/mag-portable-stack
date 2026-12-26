@@ -172,7 +172,7 @@ public:
           (state != "done" && state != "error" && state != "cancelled"))
         return http::send_error(fd, 409, "Nur abgeschlossene H3-Videoteile können erneut generiert werden.");
       const bool changed = in.find("prompt") != nullptr;
-      const std::string prompt = trim(jstr(changed ? in : m3, "prompt"));
+      const std::string prompt = trim(straight_quotes(jstr(changed ? in : m3, "prompt")));
       if (prompt.empty()) return http::send_error(fd, changed ? 400 : 409, changed ? "Der Text für das Video fehlt." : "Originalprompt fehlt.");
       // Durable idempotency: retain the retry message ID on the source card.
       // On another tap (or after a server restart), return the same ongoing
@@ -187,7 +187,7 @@ public:
           (jstr(previous["model3d"], "state") == "queued" ||
            jstr(previous["model3d"], "state") == "running")) {
         // Another text is never dropped in silence.
-        if (changed && prompt != trim(jstr(previous["model3d"], "prompt")))
+        if (changed && prompt != trim(straight_quotes(jstr(previous["model3d"], "prompt"))))
           return http::send_error(fd, 409, "Dieser Teil wird gerade schon mit einem anderen Text neu generiert. Brich das im Chat ab oder warte, bis es fertig ist.");
         Val out = Val::object();
         out["model3d"] = previous_id;
@@ -629,6 +629,7 @@ private:
       // A video: from the picture that comes with it, or from words alone.
       m["silent"] = true;
       m["order_video"] = true;
+      m["text"] = straight_quotes(text);
     }
     std::string problem;
     const int status = room_.accept(m, in, problem);

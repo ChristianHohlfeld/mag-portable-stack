@@ -998,6 +998,16 @@ class RoomContract(unittest.TestCase):
         self.assertEqual([c.get("tool_choice") for c in r.lena.chats()[before:]], [None, "required", None])
         self.assertIn("Du hast einen eigenen Computer", r.lena.chats()[before + 1]["messages"][-1]["content"])
         self.assertNotIn("physischen", r.texts("lena")[-1])
+        # Chris says himself that it is to be done with a tool: an answer without a step is made up, whatever it says.
+        for asked, forced in (("Führe in deiner Shell aus: echo hallo | sha256sum. Nenne mir die ersten 8 Zeichen.", True), ("Sieh bitte wirklich nach!", True),
+                              ("Öffne example.org in deinem Browser und sag, was da steht.", True), ("Wie viel Platz ist in deiner VM frei?", True), ("Wie führe ich das in der Shell aus?", False), ("Danke dir!", False)):
+            script = iter(["8c3e9e6b", look, "Nachgesehen."] if forced else ["So eben."])
+            r.lena.reply = lambda body: next(script, "")
+            before = len(r.lena.chats())
+            r.say(asked)
+            r.idle()
+            self.assertEqual([c.get("tool_choice") for c in r.lena.chats()[before:]], [None, "required", None] if forced else [None], asked)
+            self.assertNotIn("8c3e9e6b", r.texts("lena")[-1])
         # It does not look even then: the room says so, nothing invented stays.
         r.lena.reply = lambda body: "Erfunden, siehe https://nirgends.example.org/."
         before = len(r.lena.chats())

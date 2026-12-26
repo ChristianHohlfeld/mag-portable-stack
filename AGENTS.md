@@ -267,7 +267,8 @@ room holds it to the truth (measured on 2026-12-25; do not drop one of these
 without measuring again): temperature 0.3, a reminder right at each question
 (`kLookFirst`), and an answer that shows a terminal's output, a source, a
 version or a "Stand" nothing it was given proves, or says it has no computer,
-is taken back once, with thinking and a forced tool call (the whole question
+or that comes without a single step although Chris told it to run, open or look
+something up, is taken back once, with thinking and a forced tool call (the whole question
 stands at each result then); if it still does not look, the room says so
 honestly. Thinking for every answer was measured and is no better, only slower. Results of
 a search stay short: the CPU reads about 40 tokens a second. Keep regression coverage for cancellation, tool

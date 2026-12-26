@@ -1839,6 +1839,18 @@ private:
     return "";
   }
 
+  // Chris says himself that it is to be done with a tool: run something in its
+  // shell, open something in its browser, look. An answer without a single step
+  // is made up then, whatever it looks like (live 2026-12-26: a checksum).
+  static bool ordered_to_look(const std::string &question) {
+    const std::string low = " " + lower(question);
+    static const std::regex order(
+        R"((in|mit) (deiner|der) (shell|vm|konsole|kommandozeile)|(in|mit) (deinem|dem) (terminal|browser)|(im|ins) (terminal|browser)|auf deine[mr] (computer|rechner|vm)|)"
+        R"([^a-z](sieh|schau|guck|schaue)[^.?!]{0,60} nach[^a-z]|nachsehen|nachschauen|nachgucken|[^a-z](such|suche|google|recherchiere)[^.?!]{0,80} (im|in dem) (internet|web|netz)|)"
+        R"([^a-z]f(ü|ue)hr[e]?[^.?!]{0,200} aus[ :.!,])");
+    return std::regex_search(low + " ", order) && !std::regex_search(low, std::regex(R"(^\s*(warum|wozu|kann ich|soll ich|muss ich|wie (geht|kann|f(ü|ue)hr|macht?|mache|(ö|oe)ffne|benutz|starte|such))[^.?!]*\?)"));
+  }
+
   // "I have no computer", "I cannot read that": the bot has both, the model forgets it.
   static bool denies(const std::string &text) {
     const std::string low = lower(text);
@@ -2594,13 +2606,17 @@ private:
         // The answer. Once per turn a bot that stopped short is sent on: it
         // wrote a call as text, said nothing, or only announced its next step.
         const bool silent = trim(reply::strip_speaker_tags(res.content)).empty() || reply::name_only(res.content, names());
-        if (const std::string claim = reminded || !offered.count("web_search") ? "" : unproven(res.content, given(b.wire["messages"]), t.steps > 0); 
-            !claim.empty() || (!t.steps && !reminded && offered.count("shell") && denies(res.content))) {
+        const std::string claim = reminded || !offered.count("web_search") ? "" : unproven(res.content, given(b.wire["messages"]), t.steps > 0);
+        const bool skipped = claim.empty() && !t.steps && !reminded && !silent && offered.count("shell") && ordered_to_look(question(b.wire["messages"]));
+        if (!claim.empty() || skipped || (!t.steps && !reminded && offered.count("shell") && denies(res.content))) {
           reminded = t.must_call = true;
           t.again = question(b.wire["messages"]);
           logf("engine: " + b.id + " showed something it had not looked up; sent to look");
           retake(t, "", text0, shown0, name);
-          if (claim.empty())
+          if (skipped)
+            remind(b, t, "Chris hat verlangt, dass du es mit deinen Werkzeugen wirklich tust, und du hast keines benutzt. Chris sieht den Text nicht. "
+                         "Tu es jetzt mit dem passenden Werkzeug und beantworte dann die ganze Frage, nur mit dem, was es ergeben hat.");
+          else if (claim.empty())
             remind(b, t, "Das stimmt nicht: Du hast einen eigenen Computer (eine Linux-VM mit Shell und Browser) und das Internet, und deine Werkzeuge "
                          "funktionieren. Chris sieht den Text nicht. Sieh jetzt damit nach und beantworte dann die ganze Frage.");
           else remind(b, t, "Du hast " + claim + " angegeben, ohne dort nachgesehen zu haben. Was du früher geschrieben hast, ist kein Beleg. Chris sieht den Text nicht. "

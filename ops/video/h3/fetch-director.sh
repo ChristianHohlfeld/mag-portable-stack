@@ -2,9 +2,9 @@
 # The model that suggests what happens in a video (ops/idol/director.py):
 # Gemma 4 26B-A4B-it (Apache-2.0), Google's own GGUF trained for its four bits
 # (QAT Q4_0), with its eyes (mmproj), at a fixed revision, 15.6 GB. A mixture of
-# experts: four billion weights work per word, so the CPU (cores 28-55) runs it
-# about as fast as the 4B model it replaces (2026-12-26). One writer (a lock),
-# checked against its SHA256. Deletes nothing.
+# experts: four billion weights work per word, so the CPU (cores 28-55) writes a
+# suggestion in about a minute (2026-12-26, in place of Qwen3-VL-4B). One writer
+# (a lock), checked against its SHA256. Deletes nothing.
 set -e
 OUT=${MAG_IDOL_BASE:-$HOME/idol-mi50}/weights/director-gemma4
 mkdir -p "$OUT"; cd "$OUT"

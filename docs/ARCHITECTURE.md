@@ -913,9 +913,11 @@ card, never the bot's server. It looks at three pictures of the last eight
 seconds and the very last frame, of a chain also at how it began, knows the
 texts of the parts before in order, and fills in fixed fields (who, scene or story
 and turn, action, camera, speaker, line, sounds) at once in German: what happens next, not what already
-did, with the same names. Until 2026-12-26 a 4B model (Qwen3-VL) wrote in English and
-translated itself; its texts were thin and its German broken, so both the
-model and the second call are gone. It only fills the field: nothing is ordered, what
+did, with the same names. A second look mends slips of grammar and is dropped
+where it is more than a correction. It takes about a minute (measured on the
+reference host: 51-71 s, some 15 of them loading; 11 tokens a second). Until
+2026-12-26 a 4B model (Qwen3-VL) wrote in English and translated itself: thin
+texts in broken German. It only fills the field: nothing is ordered, what
 was typed comes back with "Mein Text", and in another version of a part its
 spoken line stays word for word. What is spoken always stands in straight marks, "…":
 the room, the page and the worker make every typed „…“, “…” or »…« straight, the code

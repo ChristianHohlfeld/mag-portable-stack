@@ -552,7 +552,6 @@ private:
     b["name"] = name;
     b["vm"] = "";
     b["enabled"] = true;
-    b["thinking"] = false;
     b["persona"] = "";
     b["memory"] = Val::array();
     return b;
@@ -599,6 +598,8 @@ private:
     settings_ = Val::object();
     settings_["web"] = jbool(saved, "web", true);
     settings_["assist"]["auto"] = assist && jbool(*assist, "auto", false);
+    // What earlier versions kept there goes from the file, too.
+    if (saved.isObj() && mj::dump(saved) != mj::dump(settings_)) write_json(cfg.state_dir + "/settings.json", settings_);
 
     bots_ = read_json(cfg.state_dir + "/bots.json");
     bool changed = false;
@@ -616,10 +617,11 @@ private:
         b["vm_pending"] = "";
         changed = true;
       }
-      if (b.find("self") || b.find("plugins")) { // of features that are gone
-        b.obj->erase(std::remove_if(b.obj->begin(), b.obj->end(), [](const auto &kv) { return kv.first == "self" || kv.first == "plugins"; }), b.obj->end());
-        changed = true;
-      }
+      // Of features and settings that are gone.
+      const size_t kept = b.obj->size();
+      b.obj->erase(std::remove_if(b.obj->begin(), b.obj->end(),
+                                  [](const auto &kv) { return kv.first == "self" || kv.first == "plugins" || kv.first == "thinking"; }), b.obj->end());
+      changed = changed || b.obj->size() != kept;
     }
     if (changed) save_bots_locked();
   }

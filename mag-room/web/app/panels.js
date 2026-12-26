@@ -88,21 +88,21 @@
     MAG.toast(failed.length ? 'Chat geleert, Kontext nicht: ' + failed[0] : 'Chat geleert', failed.length > 0);
   }
 
-  // ---- the bot's computer: browser, terminal, files -----------------------
+  // ---- the bot's computer: browser, terminal, files, and its care ----------
   function computerSheet() {
     let live = null;
     const sheet = MAG.sheet('Computer', (content) => {
       const b = bot();
       if (!b) return;
       if (!b.vm) {
-        content.append(el('div', { class: 'card' }, note(b.vm_note === 'creating' ? 'Der Computer wird eingerichtet, das dauert einige Minuten.' : 'Noch kein Computer.' + (b.vm_note ? ' ' + b.vm_note.replace(/^error: /, '') : ''))));
+        content.append(el('div', { class: 'card' }, note(b.reset?.state === 'running' ? 'Der Computer wird zurückgesetzt …' : b.vm_note === 'creating' ? 'Der Computer wird eingerichtet, das dauert einige Minuten.' : 'Noch kein Computer.' + (b.vm_note ? ' ' + b.vm_note.replace(/^error: /, '') : ''))));
         if (b.vm_note !== 'creating') content.append(el('div', { class: 'btns' }, button('Einrichten', () => call('POST', '/api/bot/' + b.id + '/vm').then(() => MAG.toast('Wird eingerichtet')))));
         return;
       }
       const box = el('div', { class: 'vm-view' }), tabs = el('div', { class: 'seg vm-tabs' });
-      const views = { browser: ['Browser', MAG.liveView], terminal: ['Terminal', MAG.terminal], files: ['Dateien', MAG.files] };
+      const views = { browser: ['Browser', MAG.liveView], terminal: ['Terminal', MAG.terminal], files: ['Dateien', MAG.files], care: ['Verwalten', machine] };
       const show = (key) => {
-        live?.stop();
+        live?.stop?.();
         live = views[key][1](b.id);
         box.replaceChildren(live.node);
         for (const tab of tabs.children) tab.classList.toggle('on', tab.dataset.key === key);
@@ -112,7 +112,16 @@
       if (b.site) content.append(el('p', { class: 'fine' }, 'Website: ', el('a', { href: b.site + '/', target: '_blank', rel: 'noopener', text: b.site.replace(/^https?:\/\//, '') })));
       show('browser');
     });
-    sheet.addEventListener('closed', () => live?.stop());
+    let had = !!bot()?.vm;
+    sheet.refresh = () => {
+      live?.refresh?.();
+      if (!!bot()?.vm === had) return;
+      had = !had;            // set up or taken away while the sheet is open
+      live?.stop?.();
+      live = null;
+      sheet.rebuild();
+    };
+    sheet.addEventListener('closed', () => live?.stop?.());
   }
 
   // ---- jobs: what the bot does at a time by itself -------------------------
@@ -230,7 +239,9 @@
     draw();
     return el('div', { class: 'set' }, el('div', { class: 'txt' }, 'Sicherung', line), now);
   }
-  function machine(b, sheet) {
+  // Its state, its nightly saves and a fresh start (the last tab of the computer).
+  function machine() {
+    const b = bot();
     const state = el('small'), list = el('div');
     const load = () => MAG.api('GET', '/api/vm/' + b.id + '/saves').then(({ saves }) => list.replaceChildren(...saves.map((one) =>
       row('Stand vom ' + saveDate(one.id), MAG.bytes(one.bytes), button('Wiederherstellen', async () => {
@@ -238,18 +249,21 @@
           await call('POST', '/api/vm/' + b.id + '/restore', { save: one.id }).then(() => MAG.toast('Wird wiederhergestellt'));
       }))))).catch(() => list.replaceChildren(note('Sicherungen nicht lesbar.')));
     let before = null;
-    sheet.machine = (b) => {
+    const refresh = () => {
+      const b = bot();
+      if (!b) return;
       const now = b.reset?.state === 'running' ? 'wird zurückgesetzt …' : b.restore?.state === 'running' ? 'wird wiederhergestellt …' : b.saving ? 'wird gesichert …'
         : b.reset?.state === 'failed' ? 'Zurücksetzen fehlgeschlagen: ' + (b.reset.error || '') : b.restore?.state === 'failed' ? 'Wiederherstellen fehlgeschlagen: ' + (b.restore.error || '') : b.vm ? 'bereit' : 'nicht eingerichtet';
       if (now === before) return;
       state.textContent = before = now;
       load();
     };
-    return el('div', {}, el('div', { class: 'set' }, el('div', { class: 'txt' }, 'Zustand', state)), list,
+    refresh();
+    return { refresh, node: el('div', { class: 'card' }, el('div', { class: 'set' }, el('div', { class: 'txt' }, 'Zustand', state)), list,
       row('Zurücksetzen', 'Neuer, leerer Computer; auch Gespräch und Erinnerungen sind weg', button('Zurücksetzen', async () => {
         if (await MAG.confirm(b.name + ' zurücksetzen?', 'Alle Dateien, Programme, Anmeldungen und die Website auf dem Computer werden gelöscht, ebenso Gespräch und Erinnerungen. Das lässt sich nicht rückgängig machen.', 'Zurücksetzen', true))
           await call('POST', '/api/vm/' + b.id + '/reset').then(() => MAG.toast('Wird zurückgesetzt'));
-      }, true)));
+      }, true))) };
   }
 
   // ---- settings -----------------------------------------------------------
@@ -274,7 +288,6 @@
       content.append(...group('Assistent',
         el('div', { class: 'set' }, el('div', { class: 'txt' }, 'Eingeschaltet', state), power),
         row('Name', null, name),
-        b.model?.thinking_control === 'toggle' ? row('Nachdenken', 'Gründlicher, dafür langsamer', toggle('Nachdenken', b.thinking, (v) => put({ thinking: v }))) : null,
         el('div', { class: 'set col' }, el('div', { class: 'txt' }, 'Anweisungen', el('small', { text: 'Gelten für jede Antwort' })), persona),
         fold('Erinnerungen', kept, memories(b.id, kept)),
         fold('Jobs', planned, jobs(planned))));
@@ -313,7 +326,6 @@
       fact('Version', MAG.version);
       MAG.api('GET', '/api/system').then((info) => { media.textContent = info.idol ? 'bereit' : 'nicht erreichbar'; }, () => { media.textContent = 'unbekannt'; });
       content.append(...group('System', facts, backup(),
-        fold('Computer', null, machine(b, sheet)),
         row('Modell neu laden', 'Dauert einige Minuten', button('Neu laden', async () => {
           if (await MAG.confirm('Modell neu laden?', 'Eine laufende Antwort bricht ab.', 'Neu laden', true))
             await call('POST', '/api/bot/' + b.id + '/model', { action: 'restart' }).then(() => MAG.toast('Modell wird neu geladen'));
@@ -326,7 +338,6 @@
         state.textContent = stateOf(b)[1] + (b.model?.state === 'failed' && b.model.detail ? ': ' + b.model.detail : '');
         speed.textContent = b.tps ? nf(b.tps, 1) + ' Token/s' : '–';
         if (!power.firstChild.disabled) power.firstChild.checked = b.enabled && b.model?.state !== 'stopped';
-        sheet.machine(b);
       };
       sheet.refresh();
     });

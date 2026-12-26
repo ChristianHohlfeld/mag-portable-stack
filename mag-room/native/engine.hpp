@@ -463,7 +463,6 @@ public:
       // Earlier names: their addresses lead to the bot's site as it is called now.
       v["aliases"] = conf.find("aliases") && conf.find("aliases")->isArr() ? *conf.find("aliases") : Val::array();
       v["enabled"] = jbool(conf, "enabled", true);
-      v["thinking"] = jbool(conf, "thinking", false);
       v["persona"] = jstr(conf, "persona");
       v["vm"] = jstr(conf, "vm");
       v["site"] = site::base_url(conf);
@@ -844,15 +843,17 @@ private:
     return list;
   }
 
-  Val template_kwargs(const Val &me) {
+  // No thinking in front of an answer: measured slower and no better. Only a
+  // forced look-up thinks (must_call).
+  static Val template_kwargs() {
     Val k = Val::object();
-    k["enable_thinking"] = jbool(me, "thinking", false);
+    k["enable_thinking"] = false;
     return k;
   }
 
   // Identity of everything that precedes the conversation in the prompt.
-  std::string prefix_hash(const Val &me, const std::string &system, const Val &tools) {
-    return sha256_hex(system + "\n" + mj::dump(tools) + "\n" + mj::dump(template_kwargs(me))).substr(0, 16);
+  std::string prefix_hash(const std::string &system, const Val &tools) {
+    return sha256_hex(system + "\n" + mj::dump(tools) + "\n" + mj::dump(template_kwargs())).substr(0, 16);
   }
 
   // Makes sure the log starts with the current system prefix. Returns true
@@ -863,7 +864,7 @@ private:
   bool ensure_wire(Bot &b, const Val &me, bool fresh) {
     const std::string system = system_prompt(me);
     const Val tools = tools_for(me);
-    const std::string hash = prefix_hash(me, system, tools);
+    const std::string hash = prefix_hash(system, tools);
     const bool has = b.wire.isObj() && b.wire.find("messages") && b.wire["messages"].isArr() && !b.wire["messages"].asArr().empty();
     if (has && !fresh) {
       const bool empty_log = b.wire["messages"].asArr().size() <= 1;
@@ -971,7 +972,7 @@ private:
     body["messages"] = msgs;
     const Val tools = tools_for(me);
     if (!tools.asArr().empty()) body["tools"] = tools;
-    body["chat_template_kwargs"] = template_kwargs(me);
+    body["chat_template_kwargs"] = template_kwargs();
     body["max_tokens"] = 1;
     Cancel never;
     CancelPtr cancel;
@@ -2175,7 +2176,7 @@ private:
       Val body = Val::object();
       body["messages"] = request_messages(b.wire["messages"]);
       if (!tools.asArr().empty()) body["tools"] = tools;
-      body["chat_template_kwargs"] = template_kwargs(me);
+      body["chat_template_kwargs"] = template_kwargs();
       if (t.must_call) { // thinking makes it reliable, and changes nothing in front of the answer
         body["tool_choice"] = "required";
         body["chat_template_kwargs"]["enable_thinking"] = true;

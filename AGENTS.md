@@ -161,6 +161,8 @@ answer; Stop or a new message of Chris ends it at once. The room guards it:
   thinking it does not notice that it is done (0 of 9), with it 6 of 6 stopped
   and 8 of 8 unfinished tasks went on. Never force an answer there instead: it
   gave up real work in 5 of 12.
+- With the internet switched off, a step that needs it ends the turn and the
+  chat says so; the firewall refuses instead of swallowing, so no command hangs.
 - Binary output of a tool is only named: read as text it cost two minutes.
 - What a model writes is never shown raw: markup and thoughts are read by the
   room, a generation in circles is cut, and a tool gets only arguments that

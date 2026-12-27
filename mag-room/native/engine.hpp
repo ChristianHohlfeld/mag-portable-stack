@@ -2881,6 +2881,8 @@ private:
       } catch (const std::exception &e) {
         result = tools::fail(e.what());
       }
+      // Told only so, the bot tried ping, apt and curl for minutes and never said why (live 2026-12-27).
+      if (result.offline) t.ending = "Das Internet ist in den Einstellungen ausgeschaltet, deshalb komme ich hier nicht weiter. Schalte es dort ein und schreib mir „weiter“.";
       if (result.ok && tools::is_job(c.name)) t.ordered.insert(c.name + mj::dump(args));
     }
     const bool stopped = cancel->stopped();

@@ -16,6 +16,8 @@ hand, a minor version for new features, a patch for fixes.
   longer starts the reading of the system prompt over.
 - A bot that looks around without an aim notices it: after 6 steps, and then
   every 10, it thinks about what is still missing and answers if nothing is.
+- With the internet switched off in the settings the bot says so at once. It
+  used to try `ping`, `apt` and `curl` for minutes, each hanging for two.
 - The composer on a phone with the keyboard open: the hint and the text are
   never cut (the field is measured again when the order, the width or the
   keyboard changes), it never grows out of the page, the buttons of "Video

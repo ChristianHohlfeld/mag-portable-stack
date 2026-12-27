@@ -6,7 +6,8 @@
 #          no forwarding at all. The publisher is host-local, not internet.
 #          Established connections are dropped too, except replies to the
 #          host-initiated browserd control channel (tcp sport 9225), which the
-#          live view/shell signaling needs.
+#          live view/shell signaling needs. Refused, not swallowed: a command
+#          of the bot fails at once instead of hanging for two minutes.
 #          Exec runs via qemu-guest-agent (virtio), unaffected.
 # online:  removes the table; the normal mag_agents policy applies again.
 set -euo pipefail
@@ -22,11 +23,13 @@ table inet mag_offline {
   iifname "virbr0" udp dport { 67, 18783, 18840-18890 } accept
   iifname "virbr0" ip daddr 192.168.122.1 tcp dport { 8767, 8091 } accept
   iifname "virbr0" ip daddr 192.168.122.1 tcp sport 9225 ct state established accept
-  iifname "virbr0" counter drop
+  iifname "virbr0" meta l4proto tcp counter reject with tcp reset
+  iifname "virbr0" counter reject with icmpx type admin-prohibited
  }
  chain forward {
   type filter hook forward priority -20; policy accept;
-  iifname "virbr0" counter drop
+  iifname "virbr0" meta l4proto tcp counter reject with tcp reset
+  iifname "virbr0" counter reject with icmpx type admin-prohibited
   oifname "virbr0" counter drop
  }
 }

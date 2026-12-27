@@ -37,6 +37,7 @@ struct Result {
   std::string text; // goes back to the model
   bool ok = true;
   std::string shown = {}; // what the step shows in the chat, where the text is meant for the bot alone (empty: the text)
+  bool offline = false;   // it needs the internet, and Chris switched that off: the turn ends and says so
 };
 // A result whose text tells the bot what to do next; Chris reads in the step what happened.
 inline Result told(std::string bot, std::string chat, bool ok = true) {
@@ -225,6 +226,16 @@ inline std::string for_model(const std::string &out, const std::string &log_path
 }
 
 inline Result fail(const std::string &text) { return {"Fehler: " + text, false}; }
+inline Result offline() {
+  Result r = fail("Internet ist in den Einstellungen ausgeschaltet.");
+  r.offline = true;
+  return r;
+}
+// A command that wants out, for the note that the internet is off: its own message only says "could not connect".
+inline bool goes_online(const std::string &command) {
+  static const std::regex net(R"((^|[^\w./-])(curl|wget|ping|git\s+(clone|fetch|pull|push|ls-remote)|pip3?\s+(install|download)|npm|apt(-get)?|nslookup|dig|host|ssh|nmcli)([^\w-]|$)|https?://)");
+  return std::regex_search(command, net);
+}
 
 inline Result browser_result(const http::ClientResult &r, size_t budget = 6000);
 
@@ -308,7 +319,7 @@ inline Result browser_result(const http::ClientResult &r, size_t budget) {
 }
 
 inline Result web_search(const Ctx &ctx, const std::string &query) {
-  if (!ctx.web) return fail("Internet ist in den Einstellungen ausgeschaltet.");
+  if (!ctx.web) return offline();
   const std::string key = ctx.room.cfg.brave_key;
   if (key.empty()) return fail("Websuche ist nicht eingerichtet (kein Brave-Schlüssel).");
   if (trim(query).empty() || query.size() > 600) return fail("Suchanfrage fehlt oder ist zu lang.");
@@ -451,7 +462,10 @@ inline Result call(const std::string &name, const Val &args, Ctx &ctx) {
     if (r.timed_out)
       return {"Zeitlimit von " + std::to_string(timeout) + " s überschritten; der Befehl wurde beendet.\n" +
                   for_model(r.out, r.log_path, 3000), false};
-    return {"exit=" + std::to_string(r.code) + "\n" + for_model(r.out, r.log_path), r.code == 0};
+    std::string note;
+    if (!ctx.web && goes_online(command))
+      note = "\n(Notiz des Raums: Chris hat das Internet in den Einstellungen ausgeschaltet; kein anderer Weg führt hinaus. Sag ihm das, wenn du es dafür brauchst.)";
+    return {"exit=" + std::to_string(r.code) + "\n" + for_model(r.out, r.log_path) + note, r.code == 0};
   }
   if (name == "delete_file") {
     if (!need_vm()) return fail("Du hast keine eigene VM.");
@@ -517,7 +531,7 @@ inline Result call(const std::string &name, const Val &args, Ctx &ctx) {
   }
   if (starts_with(name, "browser_")) {
     if (!need_vm()) return fail("Du hast keine eigene VM.");
-    if (!ctx.web && name == "browser_open") return fail("Internet ist in den Einstellungen ausgeschaltet.");
+    if (!ctx.web && name == "browser_open") return offline();
     // After every action the page as it is now: numbered elements for the
     // model, a picture for the step in the chat.
     const auto acted = [&](const http::ClientResult &r) -> Result {

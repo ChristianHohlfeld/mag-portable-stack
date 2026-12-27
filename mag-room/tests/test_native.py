@@ -962,32 +962,90 @@ class RoomContract(unittest.TestCase):
         self.assertIn("Platz ist noch frei?\n[Hinweis des Raums", asked)
         self.assertNotIn("Hinweis des Raums", json.dumps(r.messages(), ensure_ascii=False))   # not in the chat
 
-    def test_a_greeting_is_answered_without_being_sent_to_look(self):
-        """Live 2026-12-26: "Hi" with the reminder to look first became 48 steps in the shell and no word."""
+    def test_talk_is_answered_without_being_sent_to_look(self):
+        """Live 2026-12-26: "Hi" with the reminder to look first became 48 steps in the shell and no word;
+        "ok", "Test" and "Warum antwortest du nicht?" did the same a day later."""
         r = self.room
         asked = lambda: r.lena.chats()[-1]["messages"][-1]["content"]
-        for text in ("Hi", "Hm", "Da?!?", "Huuu", "Hallooo Gemma!", "Guten Morgen 😊", "Bist du noch da?", "Wie geht's dir?", "Danke!", "Vielen Dank, Gemma", "Tschüss"):
+        talk, look = "\n[Hinweis des Raums, nie erwähnen: Das sieht nach Geplauder aus", "\n[Hinweis des Raums, nie erwähnen: „Dein Computer“"
+        for text in ("Hi", "Hm", "Da?!?", "Huuu", "Hallooo Gemma!", "Guten Morgen 😊", "Bist du noch da?", "Wie geht's dir?", "Danke!", "Vielen Dank, Gemma", "Tschüss",
+                     "Ja", "ok", "Test", "??", "👍", "Bist du da oder was", "Antworte mir doch mal", "Warum antwortest du nicht?", "Funktionierst du wieder?",
+                     "Hallo?? Antwort bitte", "Mir ist langweilig", "Was machst du gerade?", "Erzähl mir einen Witz", "Kannst du mich hören?"):
             r.say(text)
             r.idle()
-            self.assertIn(text + "\n[Hinweis des Raums, nie erwähnen: Das ist Geplauder", asked())
+            self.assertIn(text + talk, asked())
             self.assertNotIn("web_search", asked())
-        # Whatever could be an answer or an order is a question like any other.
-        for text in ("Ja", "ok", "weiter", "morgen", "??", "Hi, wie viel Platz ist frei?", "Danke, und jetzt das Wetter", "Hallo 2"):
+        # Whatever could be an order or a question about the world is one.
+        for text in ("weiter", "morgen", "mach das", "Test das mal", "Hi, wie viel Platz ist frei?", "Danke, und jetzt das Wetter", "Hallo 2", "Wie spät ist es?",
+                     "Merk dir das", "Lösch den Ordner test", "läuft das noch?", "hast du das", "schau in /tmp", "привет"):
             r.say(text)
             r.idle()
-            self.assertIn(text + "\n[Hinweis des Raums, nie erwähnen: „Dein Computer“", asked())
-        # A greeting beside an open question, or in the middle of a task, does not end it.
-        go = threading.Event()
-        script = iter([lambda: (go.wait(20), {"content": "", "tool_calls": [{"name": "shell", "arguments": {"command": "echo eins"}}]})[1], lambda: "Eins."])
-        r.lena.reply = lambda body: next(script)()
-        calls = len(r.lena.chats())
-        r.say("Was sagt echo eins?")
-        r.wait(lambda: len(r.lena.chats()) == calls + 1, "the bot at work")
-        r.say("Hallo?")
-        go.set()
+            self.assertIn(text + look, asked())
+        # After a question of the bot a mere "ja" is an order; its politeness is no question.
+        for said, hint in (("Es sind 3 Ordner. Soll ich sie löschen?", look), ("Hallo Chris! Wie kann ich dir heute helfen?", talk)):
+            r.lena.reply = lambda body: said
+            r.say("Welche Ordner gibt es?")
+            r.idle()
+            r.say("Ja")
+            r.idle()
+            self.assertIn("Ja" + hint, asked())
+
+    def test_a_new_message_ends_the_running_turn_and_is_answered(self):
+        """Live 2026-12-26: what Chris wrote waited for work that had lost its way, up to ten minutes."""
+        r = self.room
+        go, asked = threading.Event(), lambda: r.lena.chats()[-1]["messages"][-1]["content"]
+        def reply(body):
+            last = str(body["messages"][-1]["content"])
+            if "Such weiter" in last:
+                return {"content": "", "tool_calls": [{"name": "shell", "arguments": {"command": "echo Schritt; sleep 60"}}]}
+            if "Bist du noch da" in last:
+                return "Ja, ich bin noch dran."
+            if "Sag was" in last and "Sag noch was" not in last:
+                go.wait(20)
+                return "Zu spät."
+            return "Beides gesehen."
+        r.lena.reply = reply
+        try:
+            # In the middle of a step: the step ends, the question is answered, the work stays in the log.
+            r.say("Such weiter in den Akten")
+            r.wait(lambda: any(p["k"] == "step" and p["state"] == "running" for m in r.messages() for p in m.get("parts", [])), "the step runs")
+            r.say("Bist du noch da?")
+            r.wait(lambda: r.texts("lena")[-1:] == ["Ja, ich bin noch dran."], "the message is answered at once", 8)
+            r.idle()
+            self.assertEqual([m["state"] for m in r.messages() if m["from"] == "lena"], ["stopped", "done"])
+            self.assertIn("Deine Arbeit ist dafür unterbrochen", asked())
+            # Before anything could be seen: one answer to both.
+            calls = len(r.lena.chats())
+            r.say("Sag was zu den Akten")
+            r.wait(lambda: len(r.lena.chats()) == calls + 1, "the bot at work")
+            r.say("Sag noch was")
+            r.wait(lambda: r.texts("lena")[-1] == "Beides gesehen.", "both are answered", 8)
+        finally:
+            go.set()
         r.idle()
-        self.assertNotIn("Geplauder, kein Auftrag", asked())
-        self.assertEqual(r.texts("lena")[-1], "Eins.")
+        self.assertNotIn("Zu spät.", r.texts("lena"))
+        self.assertIn("Sag was zu den Akten", json.dumps(r.lena.chats()[-1]["messages"], ensure_ascii=False))
+        # Many at once: every one is read, the last turn answers.
+        for n in range(6):
+            r.say(f"Akte Nummer {n}")
+        r.idle()
+        self.assertEqual([m for m in r.messages() if m["role"] != "service"][-1]["from"], "lena")
+        self.assertIn("Akte Nummer 5", json.dumps(r.lena.chats()[-1]["messages"], ensure_ascii=False))
+
+    def test_binary_output_is_named_and_not_read(self):
+        """Live 2026-12-26: `cat` of a program cost over two minutes of reading on the CPU."""
+        r = self.room
+        script = iter([{"content": "", "tool_calls": [{"name": "shell", "arguments": {"command": "head -c 60000 /bin/bash"}}]},
+                       {"content": "", "tool_calls": [{"name": "shell", "arguments": {"command": "printf 'Grüße – ok\\n%.0s' $(seq 900)"}}]},
+                       {"content": "", "tool_calls": [{"name": "shell", "arguments": {"command": "printf 'python3\\0-m\\0http.server\\0'"}}]}, "Fertig."])
+        r.lena.reply = lambda body: next(script)
+        r.say("Sieh dir das Programm in der Shell an")
+        r.idle()
+        tools = [m["content"] for m in r.lena.chats()[-1]["messages"] if m["role"] == "tool"]
+        self.assertIn("60000 Bytes Binärdaten", tools[0])
+        self.assertLess(len(tools[0]), 200)
+        self.assertIn("Grüße – ok", tools[1])
+        self.assertIn("http.server", tools[2])   # /proc/<pid>/cmdline looks like this
 
     def test_an_invented_look_up_is_taken_back_and_done_for_real(self):
         r = self.room
@@ -2663,6 +2721,43 @@ class RoomContract(unittest.TestCase):
         self.assertIn("save", actions)
         self.assertLess(actions.index("restore"), actions.index("save"))
         self.assertIn("prefix rebuilt and saved", (r.tmp / "magroom.log").read_text())
+
+    def test_the_trash_button_does_not_begin_the_warm_up_anew(self):
+        """Live 2026-12-26: every tap on it threw away minutes of reading the system prompt."""
+        r = Room(connect_events=False)
+        self.addCleanup(r.close)
+        r.stop()
+        wire = pathlib.Path(r.env["MAG_ROOM_STATE"]) / "wire" / "lena.json"
+        data = json.loads(wire.read_text())
+        data["model_since"] = -99999
+        wire.write_text(json.dumps(data))
+        r.lena.saved.clear()
+        reading, go = threading.Event(), threading.Event()
+        def reply(body):
+            if body.get("max_tokens") == 1:
+                reading.set()
+                go.wait(20)
+                return "."
+            return "Hallo."
+        r.lena.reply = reply
+        warm = lambda: sum(q.get("max_tokens") == 1 for q in r.lena.requests)
+        before = warm()
+        starting = threading.Thread(target=r.start)   # start() waits for the warm-up
+        starting.start()
+        try:
+            self.assertTrue(reading.wait(10))
+            trash = threading.Thread(target=r.api, args=("POST", "/api/room/clear", {"bot": "lena"}))
+            trash.start()
+            time.sleep(0.5)
+        finally:
+            go.set()
+        trash.join(20)
+        starting.join(20)
+        r.idle()
+        self.assertEqual(warm() - before, 1, "the prompt was read once")
+        r.say("Hi")
+        r.idle()
+        self.assertEqual(r.texts("lena"), ["Hallo."])
 
     def _context_loop(self, r, order, shells):
         """Chris gives an order; Gemma runs `shells` long shell commands, then answers."""

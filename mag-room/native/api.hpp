@@ -673,7 +673,7 @@ private:
       // A picture or a video is an order for the worker, like a 3D order above:
       // the bot reads it as context and is not asked, so it does not answer
       // and does not order the same thing again.
-      engine_.on_human(bot);
+      engine_.on_human(bot, jstr(stored, "id"));
     }
     http::send_json(fd, 201, out);
   }

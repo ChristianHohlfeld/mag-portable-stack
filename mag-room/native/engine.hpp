@@ -145,7 +145,10 @@ public:
 
   // ---- triggers -----------------------------------------------------------
   // A message of Chris to this bot arrived: it answers, unless it is paused.
-  void on_human(const std::string &id) {
+  // Whatever it is doing ends for it at once, so no message waits for work
+  // that lost its way (live 2026-12-26: ten minutes). The work done so far
+  // stands in the log, and the next turn goes on from there.
+  void on_human(const std::string &id, const std::string &message) {
     const Val me = room_.bot(id);
     if (!jbool(me, "enabled", true)) {
       Val ev = Val::object();
@@ -157,8 +160,7 @@ public:
     std::lock_guard<std::mutex> lk(mu_);
     Bot *b = find(id);
     if (!b) return;
-    // A job yields to Chris.
-    if (b->cancel && !b->warming && b->running == "routine") b->cancel->stop();
+    if (b->cancel && !b->warming && !b->running.empty() && b->read_to < message) b->cancel->stop();
     b->want = true;
     b->reason = "human";
     cv_.notify_all();
@@ -207,7 +209,9 @@ public:
       epoch = ++b->clear_epoch;
       b->clear_cursor = room_.last_id(); // what Chris writes from here on is answered
       b->want = b->waiting = false;
-      if (b->cancel) b->cancel->stop();
+      // The slot holds nothing but the system prefix while that is being read:
+      // to begin anew would only cost the minutes once more (live 2026-12-26).
+      if (b->cancel && !b->warming) b->cancel->stop();
       b->reset_pending = true;
       b->reset_result.clear();
     }
@@ -654,6 +658,7 @@ private:
     bool waiting = false;        // its turn came while the model was away: it gets one as soon as the model is ready
     std::string reason;          // why the next turn runs: human | routine
     std::string running;         // reason of the running turn, "" when idle
+    std::string read_to;         // the newest message the running turn answers; a newer one ends it
     CancelPtr cancel;
     std::string message;         // room message of the running turn
     bool reset_pending = false;
@@ -1381,7 +1386,7 @@ private:
 
   // One room message as the bot reads it: who said what, with everything that
   // belongs to it.
-  std::string render(const Val &m, const std::vector<std::string> &pushed_paths, bool talk) {
+  std::string render(const Val &m, const std::vector<std::string> &pushed_paths, const char *hint) {
     const std::string from = jstr(m, "from");
     std::string who = from;
     if (from == "chris") who = "Chris";
@@ -1426,7 +1431,7 @@ private:
         }
       }
     body = clip(body, 40000, "\n…[gekürzt]");
-    if ((from == "chris" || from == "routine") && !jbool(m, "silent")) body += talk ? kJustTalk : kLookFirst;
+    if ((from == "chris" || from == "routine") && !jbool(m, "silent")) body += hint;
     return head + body;
   }
 
@@ -1441,43 +1446,99 @@ private:
       "web_search. In diesen Fällen rufst du jetzt zuerst das Werkzeug auf, ohne Text davor, auch wenn du die Antwort zu kennen glaubst. "
       "Fragen nach dir als Assistent, was du sicher weißt, und Geplauder beantwortest du direkt ohne Werkzeug.]";
 
-  // The same place for a mere greeting. With kLookFirst there the model takes a
-  // tool for "Hi" every time, finds nothing to do and looks on until its steps
-  // are used up (live 2026-12-26: 48 steps, ten minutes, no word); with this it
-  // answered 26 of 26, also right after such a run. To force an answer after a
-  // number of steps was measured too and is no way: unfinished work was given
-  // up in 5 of 12 and a result invented.
+  // The same place when the message asks for nothing. With kLookFirst there the
+  // model takes a tool nearly every time ("ok", "Test", "Warum antwortest du
+  // nicht?": 13 of 15), finds nothing to do and looks on until its steps are used
+  // up (live 2026-12-26: 48 steps, ten minutes, no word). With this: 27 of 27
+  // answered at once. Behind a real order it is as bad the other way round
+  // ("gelöscht", and nothing was: 18 of 24), hence the care in small_talk.
+  // Asked itself whether it needs a tool, the model only guesses; thinking
+  // about it takes a quarter of a minute.
   static constexpr const char *kJustTalk =
-      "\n[Hinweis des Raums, nie erwähnen: Das ist Geplauder, kein Auftrag. Antworte Chris jetzt direkt und freundlich in einem Satz, ohne Werkzeug.]";
+      "\n[Hinweis des Raums, nie erwähnen: Das sieht nach Geplauder aus, nicht nach einem Auftrag. Antworte Chris jetzt direkt in ein, zwei Sätzen. "
+      "Ein Werkzeug nimmst du nur, wenn er ausdrücklich verlangt, dass du etwas tust oder nachsiehst.]";
+  // The same while a task of his is unfinished: his message ended that turn.
+  static constexpr const char *kTalkBetween =
+      "\n[Hinweis des Raums, nie erwähnen: Das ist eine Zwischenfrage, kein neuer Auftrag. Antworte Chris jetzt direkt in ein, zwei Sätzen, ohne Werkzeug. "
+      "Deine Arbeit ist dafür unterbrochen: Sag ihm, wie weit du bist und dass du weitermachst, wenn er „weiter“ schreibt.]";
 
-  // Nothing but a greeting, thanks or "bist du da?". Whole messages only, and
-  // no word that could be the answer to a question of the bot (ja, ok, weiter,
-  // morgen): what is not surely small talk is a question like any other.
-  static bool small_talk(const std::string &text, const std::string &name) {
-    if (text.size() > 80) return false;
+  // Nothing but talk: every word is one of everyday chat, about the two of
+  // them. One word more (a thing, a name, a number, an order) and it is a
+  // question or a task as any other. `asked`: the bot's last word was a real
+  // question or its work is unfinished, so a mere "ja" or "ok" is an order.
+  static bool small_talk(const std::string &text, const std::string &name, bool asked) {
+    if (text.size() > 120) return false;
     std::string plain = lower(text), words;
-    for (auto &u : {std::pair<const char *, const char *>{"ä", "ae"}, {"ö", "oe"}, {"ü", "ue"}, {"Ü", "ue"}, {"ß", "ss"}, {"'", ""}, {"’", ""}}) replace_all(plain, u.first, u.second);
+    for (auto &u : {std::pair<const char *, const char *>{"ä", "ae"}, {"ö", "oe"}, {"ü", "ue"}, {"Ä", "ae"}, {"Ö", "oe"}, {"Ü", "ue"}, {"ß", "ss"}, {"'", ""}, {"’", ""}}) replace_all(plain, u.first, u.second);
     for (size_t i = 0; i < plain.size(); ++i) {
-      const char c = plain[i];
-      if (isdigit((unsigned char)c)) return false;
+      const unsigned char c = plain[i];
+      if (isdigit(c) || (c >= 0xC2 && c <= 0xDF) || strchr("/\\@#`<>{}=", c)) return false; // a number, a path, letters it does not know
       if (c < 'a' || c > 'z') {
         if (!words.empty() && words.back() != ' ') words += ' ';
         continue;
       }
       size_t run = 1;
-      while (i + run < plain.size() && plain[i + run] == c) ++run;
+      while (i + run < plain.size() && plain[i + run] == (char)c) ++run;
       words += std::string(run == 2 ? 2 : 1, c); // "Huuu", "Hallooo"
       i += run - 1;
     }
+    words = " " + words + (words.empty() || words.back() == ' ' ? "" : " ");
+    if (trim(words).empty()) return !asked || text.find('?') != std::string::npos; // "?", "…", a smiley
+    if (words == " test ") return true;
+    // Greetings and phrases that are talk whatever stands beside them.
+    static const std::regex phrase(
+        " (?:hi|hey|ey|hallo|halloechen|hello|huhu|hu|hm+|hae|na|oh|ach|haha|moin|servus|gruess (?:dich|gott)|guten (?:morgen|tag|abend)|gute nacht|"
+        "wie gehts?(?: es)?(?: dir)?(?: heute)?|wie war dein tag|was geht|wie laeufts?|alles klar|gut gemacht|"
+        "danke(?: dir| schoen| sehr)?|dankeschoen|vielen dank|tschuess?|(?:jemand |noch )?(?:da|wach)(?= $)|bis (?:dann|spaeter|morgen)) ");
+    static const std::set<std::string> reply = {"ja", "jo", "jup", "jep", "ok", "okay", "okey", "gut", "nein", "ne", "nee", "klar", "gern", "gerne", "genau", "passt", "super", "doch"};
+    static const std::set<std::string> about = {"ich", "mich", "mir", "du", "dich", "dir", "dein", "deine", "deinen", "antworte", "antwort", "bin", "bist"};
+    static const std::set<std::string> chat = {
+        "aber", "alle", "alles", "also", "alter", "an", "auch", "bei", "bitte", "bro", "da", "das", "dass", "dein", "denn", "der", "die", "digga", "echt", "eigentlich", "ein", "eine", "einen", "einfach", "endlich",
+        "er", "es", "etwas", "ganz", "gar", "gerade", "halt", "hier", "immer", "immernoch", "irgendwie", "ist", "jemand", "jetzt", "kein", "keine", "kumpel", "mal", "man", "mann", "mehr", "mit", "nicht", "nichts",
+        "nix", "noch", "nur", "ob", "oder", "schon", "sehr", "so", "ueberhaupt", "und", "uns", "voll", "was", "weiss", "wer", "wie", "wieder", "wieso", "warum", "weshalb", "wir", "wirklich", "wohl", "zu",
+        "antworten", "antwortest", "denkst", "erzaehl", "fuehlst", "funktionierst", "geht", "gehts", "heisst", "hoeren", "hoerst", "kann", "kannst", "kennst", "lebst", "machst", "magst", "reagierst",
+        "rede", "reden", "redest", "sag", "sagst", "schlaefst", "schweigst", "sehen", "sprichst", "tust", "verstehst", "wach", "war", "willst", "wollte", "langweilig", "muede", "nett", "traurig", "genervt", "froh",
+        "cool", "toll", "prima", "schoen", "lieb", "dumm", "doof", "freund", "ki", "mensch", "roboter", "witz"};
+    size_t from = 0;
+    bool talk = false, answer = false;
+    for (std::smatch m; std::regex_search(words, m, phrase) && ++from < 20;) {
+      words.replace((size_t)m.position(), (size_t)m.length(), " ");
+      talk = true;
+    }
     std::istringstream in(words);
-    std::string rest;
-    for (std::string w; in >> w;)
-      if (w != lower(name)) rest += (rest.empty() ? "" : " ") + w;
-    static const std::regex talk(
-        "(?:(?:^| )(?:hi|hey|hallo|halloechen|hello|huhu|hu|hm+|na|moin|servus|gruess (?:dich|gott)|guten (?:morgen|tag|abend)|gute nacht|"
-        "(?:bist du |jemand )?(?:noch )?(?:da|wach)|wie gehts?(?: es)?(?: dir)?(?: heute)?|was geht|"
-        "danke(?: dir| schoen| sehr)?|dankeschoen|vielen dank|tschuess?|bis (?:dann|spaeter|morgen)))+");
-    return std::regex_match(rest, talk);
+    for (std::string w; in >> w;) {
+      if (w == lower(name)) continue;
+      if (reply.count(w)) answer = true;
+      else if (about.count(w)) talk = true;
+      else if (!chat.count(w)) return false;
+    }
+    return talk ? !(answer && asked) : answer && !asked;
+  }
+
+  // Was the bot's last word a question of its own, or is its work unfinished?
+  // "Wie kann ich dir helfen?" is only politeness.
+  static bool open_end(const Val &log) {
+    const auto &all = log.asArr();
+    for (size_t i = all.size(); i-- > 0;) {
+      const std::string role = jstr(all[i], "role");
+      if (role == "tool") return true;
+      if (role != "assistant") continue;
+      std::string end = lower(trim(jstr(all[i], "content")));
+      if (end.size() > 300) end = tail(end, 300);
+      if (end.find('?') == std::string::npos) return end.empty();
+      static const std::regex polite("(helfen|f(ü|ue)r dich tun|brauchst du|was gibt|alles (klar|okay|gut)|wie geht|womit|worum geht)[^?]*\\?[^?]*$");
+      return !std::regex_search(end, polite);
+    }
+    return false;
+  }
+  static bool last_wants_a_look(const Val &log) {
+    const auto &all = log.asArr();
+    for (size_t i = all.size(); i-- > 0;)
+      if (jstr(all[i], "role") == "user" && !jbool(all[i], "_memory_sync")) return jstr(all[i], "content").find(kLookFirst) != std::string::npos;
+    return false;
+  }
+  static bool at_work(const Val &log) { // the turn before ended in the middle of its steps
+    return !log.asArr().empty() && jstr(log.asArr().back(), "role") == "tool";
   }
 
   // A job of the graphics card: what it is, how it ended, what came out.
@@ -1504,7 +1565,7 @@ private:
   // Room messages this bot has not read yet. Notes that ask it nothing (an
   // order for the graphics card, its result) are context too: they are read,
   // they never start a turn.
-  std::vector<Val> unseen(Bot &b, bool from_chris_only) {
+  std::vector<Val> unseen(Bot &b) {
     std::vector<Val> out;
     Val &pending = b.wire["pending"];
     if (!pending.isArr()) pending = Val::array();
@@ -1512,7 +1573,6 @@ private:
     auto take = [&](const Val &m) {
       if (jstr(m, "from") == b.id) return true; // own messages are in the log already
       if (jstr(m, "state") == "streaming") return false;
-      if (from_chris_only && jstr(m, "from") != "chris") return false;
       out.push_back(m);
       return true;
     };
@@ -1561,21 +1621,23 @@ private:
 
   // Appends what the bot has not read as one user message. True when
   // something of it asks for an answer (Chris wrote, or a job is due).
-  bool append_unseen(Bot &b, const Val &me, bool from_chris_only) {
-    const std::vector<Val> fresh = unseen(b, from_chris_only);
+  bool append_unseen(Bot &b, const Val &me) {
+    const std::vector<Val> fresh = unseen(b);
     if (fresh.empty()) return false;
-    // Small talk only when nothing else is open: no question beside it, none a
-    // restart left without its answer, and no task the bot is working on.
-    bool asks = false, talk = !from_chris_only && !jbool(b.wire, "fresh");
+    // Small talk only when nothing else is open: no question beside it and none
+    // left without its answer (a restart, or Chris wrote on before one came).
+    const bool asked = open_end(b.wire["messages"]);
+    bool asks = false, talk = !(jbool(b.wire, "fresh") && last_wants_a_look(b.wire["messages"]));
     for (auto &m : fresh)
       if (jstr(m, "role") == "user" && !jbool(m, "silent"))
-        talk = talk && jstr(m, "from") == "chris" && !(m.find("attachments") && m.find("attachments")->size()) && small_talk(jstr(m, "text"), jstr(me, "name"));
+        talk = talk && jstr(m, "from") == "chris" && !(m.find("attachments") && m.find("attachments")->size()) && small_talk(jstr(m, "text"), jstr(me, "name"), asked);
+    const char *hint = !talk ? kLookFirst : at_work(b.wire["messages"]) ? kTalkBetween : kJustTalk;
     Val items = Val::array();
     for (auto &m : fresh) {
       asks = asks || (jstr(m, "role") == "user" && !jbool(m, "silent"));
       Val item = Val::object();
       item["id"] = jstr(m, "id");
-      item["text"] = render(m, push_files(me, m), talk);
+      item["text"] = render(m, push_files(me, m), hint);
       items.push(item);
     }
     Val user = Val::object();
@@ -1945,7 +2007,7 @@ private:
     const auto &all = log.asArr();
     for (size_t i = all.size(); i-- > 0;) {
       std::string text = jstr(all[i], "content");
-      const size_t end = std::min(text.rfind(kLookFirst), text.rfind(kJustTalk)); // one of them stands there
+      const size_t end = std::min({text.rfind(kLookFirst), text.rfind(kJustTalk), text.rfind(kTalkBetween)}); // one of them stands there
       if (jstr(all[i], "role") != "user" || end == std::string::npos) continue;
       text = text.substr(0, end);
       if (const size_t head = text.rfind("[Sprecher "); head != std::string::npos)
@@ -2311,6 +2373,7 @@ private:
         std::lock_guard<std::mutex> lk(mu_);
         if (wiping) ++b.wipes;
         b.running.clear();
+        b.read_to.clear();
         b.message.clear();
         b.cancel.reset();
       }
@@ -2611,7 +2674,11 @@ private:
     ensure_wire(b, me, false);
     set_phase(b, "reading");
     // Something to answer: a new message, or one a restart left without an answer.
-    const bool asked = append_unseen(b, me, false), left_over = jbool(b.wire, "fresh");
+    const bool asked = append_unseen(b, me), left_over = jbool(b.wire, "fresh");
+    {
+      std::lock_guard<std::mutex> lk(mu_);
+      b.read_to = jstr(b.wire, "cursor");
+    }
     drop_key(b.wire, "fresh");
     const int tries = b.cut_off;
     b.cut_off = 0;
@@ -2625,9 +2692,8 @@ private:
     bool cancelled = false, failed = false, reminded = false, rethought = false;
     std::string error;
     const int64_t deadline = mono_ms() + (int64_t)room_.cfg.turn_budget_s * 1000;
-    for (bool first = true;; first = false) {
+    for (;;) {
       if (cancel->stopped()) { cancelled = true; break; }
-      if (!first) append_unseen(b, me, true); // Chris wrote while the bot was working
       const size_t text0 = t.id.empty() ? 0 : room_.text_len(t.id), thought0 = t.reasoning.size();
       const bool shown0 = t.visible;
       llm::ChatResult res;
@@ -2760,7 +2826,9 @@ private:
     }
     finish(b, t, me, cancelled, failed, error);
     std::lock_guard<std::mutex> lk(mu_);
-    if (cancelled && t.id.empty() && b.waiting) b.wire["fresh"] = true; // the model went away: the same question again (saved by AtWork)
+    // The model went away, or Chris wrote on before anything could be seen:
+    // the same question again (saved by AtWork).
+    if (cancelled && t.id.empty() && (b.waiting || b.want)) b.wire["fresh"] = true;
   }
 
   // Runs one call as a step of the answer and returns what the bot reads.

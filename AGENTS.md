@@ -38,9 +38,9 @@ Production is `mag-120.service` -> `/opt/mag-stack/current/bin/magroom`.
 Deploy versioned releases through `ops/deploy.sh`; `ops/rollback.sh` reverts
 executables. A deploy never drains, never waits for a model and never fails
 because a bot is downloading, loading, paused or stopped. It may fall into a
-bot's turn: an answer Chris asked for and of which nothing could be seen yet
-(the bot was reading or thinking) is given after the restart; one that was
-cut off in view stays as it is ("Gestoppt"). Runtime state, VM
+bot's turn: an answer Chris asked for and of which no word could be seen yet
+(the bot was reading, thinking or in the middle of its steps) is given after
+the restart; one that was cut off in view stays as it is ("Gestoppt"). Runtime state, VM
 overlays, models and credentials live outside Git. Preserve existing room
 data and immutable backing disks through deployments. nginx stays the ingress.
 
@@ -179,10 +179,14 @@ answer; Stop or a new message of Chris ends it at once. The room guards it:
 
 The prompt log is append-only (`wire`); the context is counted by the server
 and compacted before it is sent (`fit_context`). A turn cut off by a restart
-before anything could be seen is given after it. While the bot is switched off
-the room says so when Chris writes, and it reads what it missed later. While
-the model is away (restarted, stopped, loading) what waits for an answer is kept
-and answered once it is back; only Stop and the trash button drop it.
+before a word of the answer could be seen goes on after it (`take_up`), but
+never by itself when an approval, a job, an order or a plugin call is part of
+it: then the chat says so. While the bot is switched off
+the room says so when Chris writes, and it reads what it missed later. What
+waits for an answer (the model is away, the bot is at work) is kept on disk
+(`wire/<bot>.queue`) and answered once it can be, also after a restart of the
+room; only Stop, the trash button and a pause drop it. A turn that breaks off
+with an error of the room says so in the chat.
 
 The bot reads the whole chat: text files inline, documents as text (PDF with
 OCR for scans, Word, OpenDocument, PowerPoint), orders and results. Pictures it

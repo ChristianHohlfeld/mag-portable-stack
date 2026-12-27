@@ -70,6 +70,8 @@ jobs:
             RoomContract.test_a_media_order_is_never_waited_for_or_ordered_twice \
             RoomContract.test_stop_cancels_a_running_answer \
             RoomContract.test_a_new_message_ends_the_running_turn_and_is_answered \
+            RoomContract.test_a_restart_loses_no_message_that_waits \
+            RoomContract.test_work_a_restart_cut_off_goes_on_after_it \
             RoomContract.test_work_without_a_word_is_no_answer \
             RoomContract.test_ever_new_commands_with_the_same_result_are_a_loop \
             RoomContract.test_a_long_run_keeps_its_order_when_the_history_is_cut \

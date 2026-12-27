@@ -71,6 +71,16 @@ public:
       if (error.size() > 300 || llm::find_tag(error) != std::string::npos)
         room_.update(jstr(m, "id"), [&](Val &stored) { stored["error"] = llm::short_error(error); });
     }
+    // What waited for an answer when the room went down is answered once the
+    // model is ready (watch_models); a paused bot reads it, no more.
+    for (auto &b : bots_) {
+      const std::string mark = trim(slurp(queue_path(*b)));
+      if (mark.empty()) continue;
+      b->waiting = jbool(room_.bot(b->id), "enabled", true);
+      b->reason = starts_with(mark, "routine") ? "routine" : "human";
+      b->cut_off = atoi(mark.substr(std::min(mark.find(' '), mark.size())).c_str());
+      settle(*b);
+    }
     // A reset or restore the room was restarted in the middle of goes on to its end.
     std::set<std::string> restoring, removing;
     for (auto &b : configured.asArr()) {
@@ -163,6 +173,7 @@ public:
     if (b->cancel && !b->warming && !b->running.empty() && b->read_to < message) b->cancel->stop();
     b->want = true;
     b->reason = "human";
+    hold(*b);
     cv_.notify_all();
   }
 
@@ -173,6 +184,7 @@ public:
     if (!b || !jbool(room_.bot(id), "enabled", true)) return;
     if (!b->want) b->reason = "routine";
     b->want = true;
+    hold(*b);
     cv_.notify_all();
   }
 
@@ -191,6 +203,8 @@ public:
     for (auto &b : bots_) {
       if (!bot.empty() && b->id != bot) continue;
       b->want = b->waiting = false;
+      b->cut_off = 0;
+      settle(*b);
       if (b->cancel) b->cancel->stop();
     }
     cv_.notify_all();
@@ -209,6 +223,8 @@ public:
       epoch = ++b->clear_epoch;
       b->clear_cursor = room_.last_id(); // what Chris writes from here on is answered
       b->want = b->waiting = false;
+      b->cut_off = 0;
+      settle(*b);
       // The slot holds nothing but the system prefix while that is being read:
       // to begin anew would only cost the minutes once more (live 2026-12-26).
       if (b->cancel && !b->warming) b->cancel->stop();
@@ -295,7 +311,8 @@ public:
       });
       if (!saved) return "Der Auftrag konnte nicht gespeichert werden.";
       b->resetting = true;
-      b->want = false;
+      b->want = b->waiting = false;
+      settle(*b);
       if (b->cancel) b->cancel->stop();
     }
     cv_.notify_all();
@@ -573,7 +590,7 @@ public:
       // for its turn (written during a reset) stays, and so does one of whose
       // answer nothing could be seen yet: both are answered once it is back.
       for (auto &b : bots_) {
-        if (!b->running.empty() && b->message.empty()) b->waiting = true;
+        if (!b->running.empty() && b->message.empty()) b->waiting = true, hold(*b);
         if (b->cancel) b->cancel->stop();
       }
       cv_.notify_all();
@@ -674,7 +691,7 @@ private:
     double tps = 0;
     double model_since = -1;     // modeld "since" this bot's slot state belongs to
     bool warm_pending = false;
-    int cut_off = 0;             // > 0: a restart of the room cut this bot's answer off before any of it could be seen (how often)
+    int cut_off = 0;             // > 0: a restart of the room cut the answer that waits now off before a word of it could be seen (how often)
     bool background_inference = false;
     bool warming = false;        // evaluating the system prefix to save it (warm_prefix): a new message waits for it
     bool cut = false;            // the log lost messages in front of its tail (compact): the slot goes back to the saved prefix before the next call
@@ -731,6 +748,18 @@ private:
     for (auto &b : bots_)
       if (b->id == id && !b->gone) return b.get();
     return nullptr;
+  }
+  // A message that waits for its answer is on disk too, so a restart of the
+  // room (a deploy, a crash) does not lose it: the mark stands from the moment
+  // it is queued until a turn has taken it into the prompt log (at_work), or
+  // Stop, the trash button, a pause or the removal of the bot drop it. Both
+  // are called under mu_.
+  std::string queue_path(const Bot &b) const { return room_.cfg.state_dir + "/wire/" + b.id + ".queue"; }
+  void hold(const Bot &b) {
+    if (!write_atomic(queue_path(b), (b.reason.empty() ? "human" : b.reason) + " " + std::to_string(b.cut_off) + "\n", 0600)) logf("engine: " + b.id + " queue mark not written");
+  }
+  void settle(const Bot &b) {
+    if (!b.want && !b.waiting) unlink(queue_path(b).c_str());
   }
   static Val offline_model() {
     Val v = Val::object();
@@ -858,12 +887,6 @@ private:
           if (ready && since != b->model_since) {
             b->model_since = since;
             b->warm_pending = true;
-          }
-          // A deploy must never replay an interrupted turn while paused.
-          if (ready && jbool(room_.bot(b->id), "enabled", true) &&
-              b->cut_off > 0 && !b->want && b->running.empty()) {
-            b->want = true;
-            b->reason = "human";
           }
           if (usable && b->waiting && b->running.empty()) {
             b->waiting = false;
@@ -1658,6 +1681,7 @@ private:
     user["content"] = render_items(items);
     user["_items"] = items;
     user["_asks"] = !asks ? "" : talk ? "talk" : "task";
+    if (asks) b.wire["fresh"] = true; // read, but not answered yet: the turn takes this over as at_work
     b.wire["messages"].push(user);
     save_wire(b);
     return asks;
@@ -1867,6 +1891,7 @@ private:
     if (!jstr(b.wire, "prefix").empty()) write_atomic(room_.cfg.models_control + "/" + model_id_ + ".forget", prefix_file(b) + "\n", 0660);
     b.wire = Val();
     unlink(wire_path(b).c_str());
+    unlink(queue_path(b).c_str());
     return true;
   }
 
@@ -2310,22 +2335,97 @@ private:
     }
   };
   // The room started and finds a bot's log marked "at work": a restart cut
-  // its turn off. If Chris had asked and nothing of the answer could be seen
-  // yet, the bot answers now. An answer that was cut off in view stays as it
-  // is ("Gestoppt").
+  // its turn off. If Chris had asked and no word of the answer could be seen
+  // yet, the bot goes on now: steps are no answer. An answer that was cut off
+  // in view stays as it is ("Gestoppt"). Work that may not be done twice is
+  // not taken up by itself, nor is what three restarts cut off; Chris is told.
   void take_up(Bot &b) {
     const Val *found = b.wire.find("at_work");
     if (!found || !found->isObj()) return;
     const Val mark = *found;
     drop_key(b.wire, "at_work");
     const int tries = (int)jnum(mark, "tries");
-    const bool again = jbool(room_.bot(b.id), "enabled", true) && tries < 3 && !jbool(mark, "seen");
+    const bool open = jbool(room_.bot(b.id), "enabled", true) && !jbool(mark, "seen");
+    const bool again = open && tries < 3 && !binding(b.wire["messages"]);
+    close_calls(b);
     b.wire["fresh"] = again;
     save_wire(b);
+    if (open && !again) tell(b, "Ein Neustart hat mich mitten in der Arbeit unterbrochen. Schreib „weiter“, dann mache ich weiter.");
     if (!again) return;
     logf("engine: " + b.id + " answers what a restart cut off");
     std::lock_guard<std::mutex> lk(mu_);
     b.cut_off = tries + 1; // the turn starts once the model is known to be ready (watch_models)
+    b.waiting = true;
+    b.reason = jstr(mark, "reason", "human");
+    hold(b);
+  }
+  // Does the work on the last order hold a call that must not run a second
+  // time without Chris: an approval, a job, an order for the graphics card, a
+  // plugin, his phone?
+  static bool binding(const Val &log) {
+    const auto &all = log.asArr();
+    for (size_t i = all.size(); i-- > 0 && asks_for(all[i]).empty();)
+      if (const Val *calls = all[i].find("tool_calls"); calls && calls->isArr())
+        for (auto &c : calls->asArr()) {
+          const Val *fn = c.find("function");
+          const std::string name = fn ? jstr(*fn, "name") : "";
+          if (name == "consent" || name == "browser_login" || name == "routine" || tools::is_job(name) || Plugins::is_tool(name) || starts_with(name, "s23_")) return true;
+        }
+    return false;
+  }
+  // Every call in the log needs its result, or the server refuses the log. A
+  // room that died in the middle of a step left one without.
+  void close_calls(Bot &b) {
+    Val &log = b.wire["messages"];
+    if (!log.isArr()) return;
+    std::set<std::string> have;
+    for (size_t i = log.arr->size(); i-- > 0;) {
+      const Val m = (*log.arr)[i];
+      if (jstr(m, "role") == "tool") { have.insert(jstr(m, "tool_call_id")); continue; }
+      const Val *calls = m.find("tool_calls");
+      if (!calls || !calls->isArr()) return; // the log ends with words
+      for (auto &c : calls->asArr()) {
+        if (have.count(jstr(c, "id"))) continue;
+        Val tr = Val::object();
+        tr["role"] = "tool";
+        tr["tool_call_id"] = jstr(c, "id");
+        if (const Val *fn = c.find("function")) tr["name"] = jstr(*fn, "name");
+        tr["content"] = "unterbrochen: Der Raum ist in diesem Schritt ausgefallen. Ob er gewirkt hat, ist nicht bekannt.";
+        log.push(tr);
+      }
+      return;
+    }
+  }
+  // A line of the room in the bot's place: its work ended without an answer.
+  void tell(Bot &b, const std::string &error) {
+    Val m = Val::object();
+    m["bot"] = b.id;
+    m["from"] = b.id;
+    m["role"] = "bot";
+    m["state"] = "error";
+    m["text"] = "";
+    m["parts"] = Val::array();
+    m["attachments"] = Val::array();
+    m["error"] = error;
+    room_.add(m);
+  }
+  // A turn that broke off with an error of the room itself: no message stays
+  // without a word, and none stays "schreibt" for good.
+  void broken(Bot &b) {
+    std::string id;
+    {
+      std::lock_guard<std::mutex> lk(mu_);
+      if (stop_ || !b.cancel || b.cancel->stopped()) return;
+      id = b.message;
+    }
+    static const char *kError = "Im Raum ist etwas schiefgegangen. Frag bitte noch einmal.";
+    close_calls(b);
+    save_wire(b);
+    if (id.empty()) return tell(b, kError);
+    room_.update(id, [&](Val &m) {
+      m["state"] = "error";
+      m["error"] = kError;
+    });
   }
   static void drop_key(Val &v, const std::string &key) {
     if (v.isObj() && v.obj)
@@ -2384,6 +2484,11 @@ private:
       } catch (const std::exception &e) {
         clear_background(b);
         logf("engine: " + b.id + " failed: " + e.what());
+        try {
+          if (!reason.empty()) broken(b);
+        } catch (const std::exception &again) {
+          logf("engine: " + b.id + " could not say so: " + again.what());
+        }
       }
       set_phase(b, "idle");
       {
@@ -2526,12 +2631,13 @@ private:
     m["reason"] = t.reason;
     if (const std::string thoughts = llm::tidy_thoughts(t.reasoning); !thoughts.empty()) m["reasoning"] = thoughts;
     t.id = jstr(room_.add(m), "id");
-    if (Val *mark = b.wire.find("at_work"); mark && mark->isObj()) {
-      (*mark)["seen"] = true; // something of this turn can be seen now: cut off, it stays as it is ("Gestoppt")
-      save_wire(b);
-    }
     std::lock_guard<std::mutex> lk(mu_);
     b.message = t.id;
+  }
+  // Words of the answer can be seen now: cut off by a restart, it stays as it
+  // is ("Gestoppt"). What turns out to stand in front of more work is no answer.
+  static void in_view(Bot &b, bool seen) {
+    if (Val *mark = b.wire.find("at_work"); mark && mark->isObj()) (*mark)["seen"] = seen;
   }
 
   // The message's thoughts are the turn's, tidied; none when nothing is left of them.
@@ -2563,6 +2669,8 @@ private:
       t.held.clear();
       if (trim(text).empty()) return;
       t.shown = true;
+      in_view(b, true);
+      save_wire(b);
     }
     if (text.empty()) return;
     ensure_message(b, t);
@@ -2589,6 +2697,7 @@ private:
     Val note = Val::object();
     note["role"] = "user";
     note["content"] = "(Notiz des Raums, nicht von Chris: " + text + ")";
+    in_view(b, false);
     log_entry(b, t, note);
   }
 
@@ -2679,7 +2788,10 @@ private:
   // ---- a turn ---------------------------------------------------------------
   void turn(Bot &b, const std::string &reason) {
     const Val me = room_.bot(b.id);
-    if (!me.isObj() || !jbool(me, "enabled", true)) return;
+    if (!me.isObj() || !jbool(me, "enabled", true)) {
+      std::lock_guard<std::mutex> lk(mu_);
+      return settle(b);
+    }
     const std::string name = jstr(me, "name");
     double since = 0;
     if (model_state(&since) != "ready") {
@@ -2709,15 +2821,26 @@ private:
     set_phase(b, "reading");
     // Something to answer: a new message, or one a restart left without an answer.
     const bool asked = append_unseen(b, me), left_over = jbool(b.wire, "fresh");
+    int tries;
     {
       std::lock_guard<std::mutex> lk(mu_);
       b.read_to = jstr(b.wire, "cursor");
+      tries = std::exchange(b.cut_off, 0);
     }
     drop_key(b.wire, "fresh");
-    const int tries = b.cut_off;
-    b.cut_off = 0;
-    if (!asked && !left_over) return save_wire(b);
+    if (!asked && !left_over) {
+      save_wire(b);
+      std::lock_guard<std::mutex> lk(mu_);
+      return settle(b);
+    }
     AtWork at_work(*this, b, reason, tries);
+    {
+      std::lock_guard<std::mutex> lk(mu_);
+      settle(b); // the log says from here on that it is at work
+    }
+    if (tries && this->at_work(b.wire["messages"]))
+      remind(b, t, "Der Raum ist neu gestartet, während du daran gearbeitet hast. Mach dort weiter, wo du warst. Prüfe vorher, ob der letzte Schritt schon gewirkt hat, "
+                   "und wiederhole nichts, was schon getan ist.");
     // A context the server named belongs to that server process.
     if (b.server_ctx_since != since) b.server_ctx = 0;
     b.server_ctx_since = since;
@@ -2785,6 +2908,7 @@ private:
             calls.push(call);
           }
           a["tool_calls"] = calls;
+          in_view(b, false);
         }
         log_entry(b, t, a);
       }

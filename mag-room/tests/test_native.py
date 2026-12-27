@@ -2460,6 +2460,90 @@ class RoomContract(unittest.TestCase):
         last = [m for m in r.messages() if m["from"] == "lena"][-1]
         self.assertEqual((last["state"], len(calls)), ("stopped", 6))
 
+    def test_a_restart_loses_no_message_that_waits(self):
+        """What waited for its turn stood in memory only: a deploy while the model was loading left Chris without an answer."""
+        r = self.room
+        queue = pathlib.Path(r.env["MAG_ROOM_STATE"]) / "wire" / "lena.queue"
+        status = pathlib.Path(r.env["MAG_MODELS_STATUS"])
+
+        def model(state):
+            part = status.with_suffix(".part")
+            part.write_text(json.dumps({"updated": time.time() + 600, "bots": {"lena": {"state": state, "since": 7}}}))
+            part.replace(status)
+
+        def away():
+            model("loading")
+            r.wait(lambda: r.state()["bots"][0]["model"]["state"] == "loading", "the model is away")
+
+        def restart():
+            r.stop()
+            back = threading.Timer(1, model, ("ready",))
+            back.start()
+            r.start()
+            back.join()
+            r.idle(30)
+        answers = lambda: r.texts("lena")
+        r.lena.reply = lambda body: "Da bin ich."
+        r.say("bist du da?")
+        r.idle()
+        self.assertFalse(queue.exists(), "answered: nothing waits")
+        away()
+        r.say("und jetzt?")
+        r.wait(queue.exists, "the message waits, on disk too")
+        restart()
+        self.assertEqual(answers(), ["Da bin ich."] * 2)
+        self.assertFalse(queue.exists())
+        restart()
+        self.assertEqual(answers(), ["Da bin ich."] * 2, "once")
+        # Stop drops it, and so does a pause: no restart brings it back.
+        for drop in (lambda: r.api("POST", "/api/stop", {"bot": "lena"}), lambda: r.api("PUT", "/api/bot/lena", {"enabled": False})):
+            away()
+            r.say("doch nicht")
+            r.wait(queue.exists, "it waits")
+            drop()
+            self.assertFalse(queue.exists())
+            restart()
+            self.assertEqual(answers(), ["Da bin ich."] * 2)
+
+    def test_work_a_restart_cut_off_goes_on_after_it(self):
+        """Steps are no answer: a deploy in the middle of the work left Chris's order without one."""
+        r = self.room
+        def reply(body):
+            last = str(body["messages"][-1]["content"])
+            if "Der Raum ist neu gestartet" in last:
+                return "Beide Teile sind fertig."
+            if "[Sprecher Chris" in last:
+                return self._shell("echo eins", content="Ich fange an.")
+            return self._shell("echo zwei; sleep 60")
+        running = lambda: any(p["k"] == "step" and p["state"] == "running" and "sleep" in p["input"].get("command", "")
+                              for m in r.messages() for p in m.get("parts", []))
+        r.lena.reply = reply
+        for kill in (False, True):        # a deploy, and a room that dies without a goodbye
+            asked = r.say("Mach beide Teile, Runde %d" % kill)
+            r.wait(running, "the second step runs")
+            if kill:
+                r.proc.kill()
+            r.stop()
+            r.start()
+            r.idle(30)
+            got = [m for m in r.messages() if m["id"] > asked["id"] and m["from"] == "lena"]
+            self.assertEqual([(m["state"], m["text"]) for m in got][-1], ("done", "Beide Teile sind fertig."))
+            self.assertEqual((len(got), got[0]["state"]), (2, "stopped"))
+            self._assert_whole_pairs(r.lena.chats()[-1]["messages"])
+        self.assertIn("Ob er gewirkt hat, ist nicht bekannt", json.dumps(r.lena.chats()[-1]["messages"], ensure_ascii=False))
+        # What Chris allowed once is not done a second time by itself: he is told.
+        self.assertEqual(r.api("PUT", "/api/settings", {"assist": {"auto": True}})[0], 200)
+        r.lena.reply = lambda body: (self._shell("echo gesendet; sleep 60") if body["messages"][-1]["role"] == "tool" else
+                                     {"content": "", "tool_calls": [{"name": "consent", "arguments": {"action": "send", "what": "Brief", "to": "Anna"}}]})
+        r.say("Schick Anna den Brief")
+        r.wait(running, "the letter goes out")
+        calls = len(r.lena.chats())
+        r.stop()
+        r.start()
+        r.idle(30)
+        self.assertEqual(len(r.lena.chats()), calls)
+        self.assertIn("Ein Neustart hat mich mitten in der Arbeit unterbrochen", r.messages()[-1]["error"])
+
     def test_the_phone_tools_exist_only_with_its_control_service(self):
         # No control daemon set up (as on the host until Chris starts it): the bot has no phone tools.
         self.room.say("Hi")

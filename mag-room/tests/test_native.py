@@ -1032,6 +1032,26 @@ class RoomContract(unittest.TestCase):
         self.assertEqual([m for m in r.messages() if m["role"] != "service"][-1]["from"], "lena")
         self.assertIn("Akte Nummer 5", json.dumps(r.lena.chats()[-1]["messages"], ensure_ascii=False))
 
+    def test_a_long_run_is_asked_what_is_missing_and_thinks_about_it(self):
+        """Live 2026-12-26: with ever new commands no guard held, and 48 steps ended without a word."""
+        r = self.room
+        n = iter(range(100))
+        def reply(body):
+            if "Welcher Schritt fehlt" in str(body["messages"][-1]["content"]) and len(r.lena.chats()) > 10:
+                return "Du hast nichts verlangt, also höre ich auf."
+            return {"content": "", "tool_calls": [{"name": "shell", "arguments": {"command": "echo Blick %d" % next(n)}}]}
+        r.lena.reply = reply
+        r.say("Lass das")
+        r.idle(60)
+        calls = r.lena.chats()
+        thinks = [i for i, c in enumerate(calls) if c["chat_template_kwargs"]["enable_thinking"]]
+        self.assertEqual(thinks, [6, 16], "the look back, and nothing else, is thought about")
+        self.assertIn("Chris schrieb: „Lass das“", calls[6]["messages"][-1]["content"])
+        lena = [m for m in r.messages() if m["from"] == "lena"][-1]
+        self.assertEqual((lena["state"], lena["text"]), ("done", "Du hast nichts verlangt, also höre ich auf."))
+        self.assertEqual(sum(p["k"] == "step" for p in lena["parts"]), 16)
+        self.assertNotIn("Welcher Schritt fehlt", json.dumps(r.messages(), ensure_ascii=False))
+
     def test_binary_output_is_named_and_not_read(self):
         """Live 2026-12-26: `cat` of a program cost over two minutes of reading on the CPU."""
         r = self.room

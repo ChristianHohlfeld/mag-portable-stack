@@ -1538,7 +1538,10 @@ private:
     return false;
   }
   static bool at_work(const Val &log) { // the turn before ended in the middle of its steps
-    return !log.asArr().empty() && jstr(log.asArr().back(), "role") == "tool";
+    const auto &all = log.asArr();
+    for (size_t i = all.size(); i-- > 0;)
+      if (jstr(all[i], "role") != "user") return jstr(all[i], "role") == "tool"; // notes of the room may stand behind it
+    return false;
   }
 
   // A job of the graphics card: what it is, how it ended, what came out.
@@ -2399,6 +2402,7 @@ private:
     save_wire(b);
   }
 
+  static constexpr int kLookBackFirst = 6, kLookBackEvery = 10;
   struct Turn {
     std::string token = new_id(); // marks this turn's entries in the prompt log
     std::string reason;
@@ -2408,6 +2412,8 @@ private:
     std::string reasoning;
     bool visible = false;
     bool must_call = false;  // the next request has to be a tool call
+    bool think = false;      // the next request is thought about first (look_back)
+    int look_back = kLookBackFirst; // the step after which the bot is asked what is still missing
     std::string again;       // not empty: an answer was taken back, and this is the question to answer in full
     int steps = 0;
     long completion = 0;
@@ -2597,6 +2603,7 @@ private:
         body["tool_choice"] = "required";
         body["chat_template_kwargs"]["enable_thinking"] = true;
       }
+      if (t.think) body["chat_template_kwargs"]["enable_thinking"] = true;
       // At the server's 1.0 the model invented one look-up in ten, at 0.3 none of 30.
       body["temperature"] = 0.3;
       body["max_tokens"] = room_.cfg.max_tokens;
@@ -2699,6 +2706,7 @@ private:
       llm::ChatResult res;
       if (!ask(b, t, me, tools, cancel, (int)std::max<int64_t>(30, (deadline - mono_ms()) / 1000), res, error)) { failed = true; break; }
       const bool sent_to_look = std::exchange(t.must_call, false);
+      t.think = false;
       if (!res.guard.empty()) {
         // The model lost its way and the room ended the generation. What it
         // wrote stays once; what it meant to call is called.
@@ -2822,6 +2830,18 @@ private:
         failed = true;
         error = "Das dauert zu lange, ich habe hier angehalten. Schreib mir, wenn ich weitermachen soll.";
         break;
+      }
+      // Without thinking the model does not notice that it is done or that
+      // nothing was asked: it looks on with ever new commands. A note alone
+      // stopped none of 9 such runs, with thinking 6 of 6, and unfinished work
+      // went on in 8 of 8 (live model, 2026-12-27). An answer forced here
+      // instead gave up real work in 5 of 12.
+      if (t.steps >= t.look_back) {
+        t.look_back = t.steps + kLookBackEvery;
+        t.think = true;
+        remind(b, t, "Schon " + std::to_string(t.steps) + " Schritte. Chris schrieb: „" + clip(question(b.wire["messages"]), 300, "…") +
+                     "“. Prüfe kurz: Welcher Schritt fehlt dafür noch? Fehlt keiner, oder hat er gar nichts verlangt, dann antworte ihm jetzt in Worten. "
+                     "Sonst mach genau diesen Schritt.");
       }
     }
     finish(b, t, me, cancelled, failed, error);

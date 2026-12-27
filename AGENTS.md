@@ -156,6 +156,11 @@ answer; Stop or a new message of Chris ends it at once. The room guards it:
   that the work was done. So only what consists of nothing but the listed
   everyday words is talk; one word more and it is an order. A "ja" after a
   question of the bot is an order too.
+- After 6 steps and then every 10 the bot is asked what is still missing for
+  Chris's message, and thinks about that one request (`look_back`). Without
+  thinking it does not notice that it is done (0 of 9), with it 6 of 6 stopped
+  and 8 of 8 unfinished tasks went on. Never force an answer there instead: it
+  gave up real work in 5 of 12.
 - Binary output of a tool is only named: read as text it cost two minutes.
 - What a model writes is never shown raw: markup and thoughts are read by the
   room, a generation in circles is cut, and a tool gets only arguments that

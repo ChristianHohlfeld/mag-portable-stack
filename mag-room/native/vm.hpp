@@ -6,6 +6,7 @@
 #include "browser_recovery.hpp"
 #include "http.hpp"
 #include "room.hpp"
+#include "scrub.hpp"
 
 namespace mag::vm {
 
@@ -99,6 +100,33 @@ public:
   // Quiet variant for internal housekeeping.
   ExecResult quiet(const std::string &vm, const std::string &script, int timeout_s = 30) {
     return exec(vm, script, timeout_s, nullptr, {});
+  }
+
+  // The keys this VM holds, to be taken out of what its tools return. Read from
+  // the VM itself (the host's copies are root's) and kept for ten minutes, in
+  // memory only.
+  Scrub scrub(const std::string &vm) {
+    Scrub out;
+    if (!valid_name(vm)) return out;
+    {
+      std::lock_guard<std::mutex> lk(mu_);
+      const auto it = keys_.find(vm);
+      if (it != keys_.end() && now_s() - it->second.second < 600) { out.keys = it->second.first; return out; }
+    }
+    out.keys.push_back(token(vm));
+    const auto r = quiet(vm, "cd; for f in .site-token browserd/token browserd/udp-key; do cat \"$f\" 2>/dev/null; echo; done; "
+                             "sed -n 's#^[a-z]*://[^:/]*:\\([^@]*\\)@.*#\\1#p' .git-credentials 2>/dev/null; echo ok", 20);
+    std::istringstream lines(r.out);
+    bool read = false;
+    for (std::string line; std::getline(lines, line);) {
+      line = trim(line);
+      if (line == "ok") read = true;
+      else if (line.size() >= 24 && line != out.keys[0]) out.keys.push_back(line);
+    }
+    const bool whole = r.code == 0 && read; // a VM that does not answer is asked again in a minute, not at every step
+    std::lock_guard<std::mutex> lk(mu_);
+    keys_[vm] = {out.keys, now_s() - (whole ? 0 : 540)};
+    return out;
   }
 
   // Atomic write below /home/bot (the guest helper enforces the path).
@@ -234,6 +262,7 @@ public:
     states_.erase(vm);
     starts_.erase(vm);
     proxied_.erase(vm);
+    keys_.erase(vm);
   }
   // Host firewall switch for all bot VMs: no internet at all when offline.
   bool netmode(bool online) {
@@ -349,6 +378,7 @@ private:
   std::map<std::string, std::pair<std::string, int64_t>> ips_, states_;
   std::map<std::string, std::shared_ptr<Start>> starts_;
   std::set<std::string> proxied_;
+  std::map<std::string, std::pair<std::vector<std::string>, int64_t>> keys_;
 
   std::vector<std::string> wrapper(std::vector<std::string> argv) const {
     if (cfg_.sudo) argv.insert(argv.begin(), {"sudo", "-n"});

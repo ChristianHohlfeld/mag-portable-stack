@@ -172,6 +172,9 @@ answer; Stop or a new message of Chris ends it at once. The room guards it:
 - With the internet switched off, a step that needs it ends the turn and the
   chat says so; the firewall refuses instead of swallowing, so no command hangs.
 - Binary output of a tool is only named: read as text it cost two minutes.
+- The keys a VM holds (site, Git account, browser) are taken out of every tool
+  result by their exact value (`scrub.hpp`) before the chat, the model or a log
+  gets it. Never by their look: a checksum looks the same.
 - What a model writes is never shown raw: markup and thoughts are read by the
   room, a generation in circles is cut, and a tool gets only arguments that
   are a JSON object (anything else would break every later request). An error

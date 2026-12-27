@@ -456,7 +456,11 @@ inline Result call(const std::string &name, const Val &args, Ctx &ctx) {
     if (trim(command).empty()) return fail("Kein Befehl angegeben.");
     int timeout = (int)jnum(args, "timeout_s", 300);
     timeout = std::max(5, std::min(timeout, std::min(1800, ctx.room.cfg.tool_timeout_s * 2)));
-    const auto r = ctx.guests.exec(vm, command, timeout, ctx.cancel, ctx.output);
+    Scrub clean = ctx.guests.scrub(vm);
+    const auto show = [&](const std::string &text) { if (ctx.output && !text.empty()) ctx.output(text); };
+    auto r = ctx.guests.exec(vm, command, timeout, ctx.cancel, [&](const std::string &chunk) { show(clean.feed(chunk)); });
+    show(clean.feed("", true));
+    r.out = clean.all(r.out); // before it is shortened: a cut through a key would leave half of it
     if (r.failed_to_start) return fail(r.out);
     if (r.cancelled) return {"abgebrochen (Stop)\n" + for_model(r.out, r.log_path, 2000), false};
     if (r.timed_out)

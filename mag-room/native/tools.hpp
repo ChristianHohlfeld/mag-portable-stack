@@ -199,8 +199,23 @@ inline std::string title(const std::string &name, const Val &args) {
   return name;
 }
 
+// A program, a picture, an archive: nothing in it is text for a model.
+inline bool binary(const std::string &out) {
+  size_t odd = 0; // bytes that are no text; what is no UTF-8 is U+FFFD after the repair
+  const std::string clean = mj::utf8_fix(out);
+  for (size_t at = 0; (at = clean.find("\xEF\xBF\xBD", at)) != std::string::npos; at += 3) ++odd;
+  for (const unsigned char c : clean) odd += !c || (c < 32 && !strchr("\t\n\r\x1b\b\f", c)); // a few NULs are text: /proc/*/cmdline
+  return odd > 16 && odd * 20 > out.size();
+}
+inline std::string binary_note(size_t bytes) {
+  return "[" + std::to_string(bytes) + " Bytes Binärdaten, kein Text; nicht gezeigt. Was es ist, sagt file.]";
+}
+
 // Head and tail of a long output, with the place where the rest can be read.
+// Binary data is only named: read as text it cost over two minutes on the CPU
+// (live 2026-12-26: cat of a program) and told the bot nothing.
 inline std::string for_model(const std::string &out, const std::string &log_path, size_t budget = 6000) {
+  if (binary(out)) return binary_note(out.size());
   const std::string clean = mj::utf8_fix(out);
   if (clean.size() <= budget) return clean;
   std::string note = "\n[… " + std::to_string(clean.size() - budget) + " Bytes ausgelassen";

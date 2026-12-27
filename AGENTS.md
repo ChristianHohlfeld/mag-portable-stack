@@ -149,10 +149,14 @@ answer; Stop or a new message of Chris ends it at once. The room guards it:
   the turn at the fifth.
 - An empty answer, an announcement without a step or a tool call written as
   text is sent back once. A turn never ends without a word to Chris.
-- A mere greeting, thanks or "bist du da?" goes to the model as small talk, to
-  be answered in one sentence (`small_talk`, `kJustTalk`). With the reminder to
-  look first it took a tool for "Hi" every time and never came back (live
-  2026-12-26). An answer forced after some steps was measured and is no way.
+- Talk goes to the model as talk, to be answered at once (`small_talk`,
+  `kJustTalk`): greetings, "ok", "Test", "Warum antwortest du nicht?". With the
+  reminder to look first it took a tool for 13 of 15 of these and never came
+  back (live 2026-12-26); the note for talk behind a real order made it lie
+  that the work was done. So only what consists of nothing but the listed
+  everyday words is talk; one word more and it is an order. A "ja" after a
+  question of the bot is an order too.
+- Binary output of a tool is only named: read as text it cost two minutes.
 - What a model writes is never shown raw: markup and thoughts are read by the
   room, a generation in circles is cut, and a tool gets only arguments that
   are a JSON object (anything else would break every later request). An error

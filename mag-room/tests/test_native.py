@@ -1052,6 +1052,28 @@ class RoomContract(unittest.TestCase):
         self.assertEqual(sum(p["k"] == "step" for p in lena["parts"]), 16)
         self.assertNotIn("Welcher Schritt fehlt", json.dumps(r.messages(), ensure_ascii=False))
 
+    def test_the_bot_says_that_the_internet_is_switched_off(self):
+        """Live 2026-12-27: it tried ping, apt and curl for four minutes and never said why."""
+        r = self.room
+        self.assertEqual(r.api("PUT", "/api/settings", {"web": False})[0], 200)
+        call = lambda name, **args: {"content": "", "tool_calls": [{"name": name, "arguments": args}]}
+        for tool in (call("browser_open", url="https://example.com"), call("web_search", query="Wetter Stade")):
+            script = iter([tool])
+            r.lena.reply = lambda body: next(script)   # a second request would fail
+            r.say("Wie wird das Wetter in Stade?")
+            r.idle()
+            lena = [m for m in r.messages() if m["from"] == "lena"][-1]
+            self.assertEqual(lena["state"], "done")
+            self.assertIn("Das Internet ist in den Einstellungen ausgeschaltet", lena["text"])
+        # A command that wants out gets the reason, one that does not gets nothing.
+        script = iter([call("shell", command="curl -s --max-time 1 http://127.0.0.1:9/"), call("shell", command="echo hallo"), "Internet ist aus."])
+        r.lena.reply = lambda body: next(script)
+        r.say("Hol die Seite in der Shell")
+        r.idle()
+        tools = [m["content"] for m in r.lena.chats()[-1]["messages"] if m["role"] == "tool"][-2:]
+        self.assertIn("Chris hat das Internet in den Einstellungen ausgeschaltet", tools[0])
+        self.assertNotIn("ausgeschaltet", tools[1])
+
     def test_binary_output_is_named_and_not_read(self):
         """Live 2026-12-26: `cat` of a program cost over two minutes of reading on the CPU."""
         r = self.room

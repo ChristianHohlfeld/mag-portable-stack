@@ -14,6 +14,8 @@ hand, a minor version for new features, a patch for fixes.
   what the bot is doing and is answered, instead of waiting for it. Binary
   files are no longer read as text (two minutes each), and the trash button no
   longer starts the reading of the system prompt over.
+- A bot that looks around without an aim notices it: after 6 steps, and then
+  every 10, it thinks about what is still missing and answers if nothing is.
 - The composer on a phone with the keyboard open: the hint and the text are
   never cut (the field is measured again when the order, the width or the
   keyboard changes), it never grows out of the page, the buttons of "Video

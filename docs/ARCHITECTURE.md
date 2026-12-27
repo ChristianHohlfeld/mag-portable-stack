@@ -377,6 +377,8 @@ Guards, in code and not in the prompt:
   the turn at the fifth.
 - An empty answer, a mere announcement or a call written as text is sent back
   once per turn (`remind`). After that an empty turn is an error in the chat.
+- After 6 steps and then every 10 the bot is asked, with thinking, what is
+  still missing for Chris's message (`look_back`).
 - `turn_budget_s` and `max_steps` end what takes too long.
 
 One request per llama-server at a time. While the bot is switched off it gets

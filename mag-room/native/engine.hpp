@@ -2763,7 +2763,7 @@ private:
       t.completion += res.completion_tokens;
       logf("engine: " + b.id + " step=" + std::to_string(t.steps) + " prompt=" + std::to_string(res.prompt_tokens) + " cached=" + std::to_string(res.cached_tokens) +
            " read_ms=" + std::to_string((long)res.prompt_ms) + " gen_ms=" + std::to_string((long)res.gen_ms) + " tokens=" + std::to_string(res.completion_tokens));
-      {
+      if (res.ok()) { // a request that failed or was stopped says nothing about the slot or the prompt
         std::lock_guard<std::mutex> lk(mu_);
         if (res.prompt_tokens) b.ctx_tokens = res.prompt_tokens + res.completion_tokens;
         b.last_prefill = std::max(0L, res.prompt_tokens - res.cached_tokens);

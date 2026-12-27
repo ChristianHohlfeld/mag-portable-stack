@@ -27,6 +27,11 @@ hand, a minor version for new features, a patch for fixes.
   turn is answered afterwards, and work that was cut off between two steps goes
   on where it was. Where that could do something twice (an approval, an order,
   a plugin) the bot says that it was interrupted instead.
+- The numbers of an answer are true: the size of the prompt was the first few
+  tokens read whenever the room ended a generation, and a request that failed
+  counted as a warm slot. The audit gateway no longer confirms
+  `/slots/<id>?action=cancel`, which no llama-server knows (it answers 400);
+  hanging up is what ends a request.
 - With the internet switched off in the settings the bot says so at once. It
   used to try `ping`, `apt` and `curl` for minutes, each hanging for two.
 - The composer on a phone with the keyboard open: the hint and the text are

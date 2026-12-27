@@ -225,6 +225,7 @@ held stage, restores the stage name, and puts the clocks back on auto.
 | `room.hpp`, `room_model.hpp` | configuration, event bus, the message store, bots, settings |
 | `llm.hpp` | llama-server client through the audit gateway: chat stream, slot actions; what a model wrote made fit for the chat |
 | `engine.hpp` | the bot's turns, their guards, append-only prompt log, context budget, reset and restore |
+| `scrub.hpp` | takes the keys of a VM out of what its tools return, also when one comes in pieces |
 | `rescue.hpp` | a tool call the model wrote as markup, read as the call it meant |
 | `assist.hpp` | approvals and jobs |
 | `reply_filter.hpp` | pure helpers for what a reply may show: copied speaker tags (tested by `test_reply_filter.cpp`) |

@@ -3080,6 +3080,11 @@ private:
       if (result.offline) t.ending = "Das Internet ist in den Einstellungen ausgeschaltet, deshalb komme ich hier nicht weiter. Schalte es dort ein und schreib mir „weiter“.";
       if (result.ok && tools::is_job(c.name)) t.ordered.insert(c.name + mj::dump(args));
     }
+    if (const std::string vm = jstr(me, "vm"); vm::valid_name(vm)) { // the shell did it as it came; a page or a file can show a key too
+      const Scrub clean = guests_.scrub(vm);
+      result.text = clean.all(result.text);
+      result.shown = clean.all(result.shown);
+    }
     const bool stopped = cancel->stopped();
     room_.update_step(t.id, index, [&](Val &s) {
       s["state"] = stopped ? "cancelled" : result.ok ? "ok" : "error";

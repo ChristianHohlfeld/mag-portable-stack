@@ -216,6 +216,7 @@ class Room:
                         MAG_ROOM_AGENT_CTL="/bin/false", MAG_ROOM_AUTO_VM="0", MAG_ROOM_NETMODE="/bin/true",
                         FAKE_GUEST_HOME=str(self.tmp / "guests"), MAG_ROOM_GUEST_HOME=str(self.tmp / "guests" / "agent1"),
                         MAG_BOTS_WWW=str(self.tmp / "www"),
+                        MAG_TRAINING_MARKER=str(self.tmp / "no-training"),  # a real one on this host would hold every test
                         MAG_ROOM_BRAVE_KEY="", BRAVE_API_KEY="")
         self.env.update({k: str(v) for k, v in env.items()})
         (self.tmp / "control").mkdir()
@@ -1216,6 +1217,32 @@ class RoomContract(unittest.TestCase):
         tools = [m["content"] for m in r.lena.chats()[-1]["messages"] if m["role"] == "tool"][-2:]
         self.assertIn("Chris hat das Internet in den Einstellungen ausgeschaltet", tools[0])
         self.assertNotIn("ausgeschaltet", tools[1])
+
+    def test_the_keys_of_the_vm_never_reach_chat_or_log(self):
+        """Two of them stood in a chat and in the logs on 2026-12-27: the bot had looked at its own files."""
+        r = self.room
+        home = pathlib.Path(r.env["FAKE_GUEST_HOME"]) / "agent1"
+        (home / "browserd").mkdir(parents=True, exist_ok=True)
+        keys = {".site-token": "5" * 30 + "ab" * 17, "browserd/token": "c" * 20 + "de" * 14, "browserd/udp-key": "f" * 40 + "01" * 12}
+        for name, value in keys.items():
+            (home / name).write_text(value)
+        (home / ".git-credentials").write_text("http://bot-1:Zugang_" + "g7" * 20 + "@192.168.122.1:3001\n")
+        values = list(keys.values()) + ["Zugang_" + "g7" * 20]
+        script = iter([self._shell("cat .site-token | head -c 40; sleep 0.4; tail -c +41 .site-token; echo; cat browserd/token browserd/udp-key .git-credentials; echo -n x | sha256sum"),
+                       "Fertig."])
+        r.lena.reply = lambda body: next(script)
+        r.say("Was liegt in deinem Home?")
+        r.idle()
+        step = [p for m in r.messages() for p in m.get("parts", []) if p["k"] == "step"][-1]
+        self.assertIn("http://bot-1:[Schlüssel]@192.168.122.1:3001", step["output"])
+        self.assertIn("2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881", step["output"], "a checksum is no key")
+        seen = json.dumps(r.lena.chats(), ensure_ascii=False) + json.dumps(r.events, ensure_ascii=False)
+        for path in (r.tmp / "state").rglob("*"):
+            if path.is_file():
+                seen += path.read_text(errors="replace")
+        for value in values:
+            self.assertNotIn(value, seen)
+            self.assertNotIn(value[:24], seen)
 
     def test_binary_output_is_named_and_not_read(self):
         """Live 2026-12-26: `cat` of a program cost over two minutes of reading on the CPU."""

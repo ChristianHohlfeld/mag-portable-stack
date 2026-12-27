@@ -4,6 +4,7 @@
 #include <unistd.h>
 #include "../native/llm.hpp"
 #include "../native/rescue.hpp"
+#include "../native/scrub.hpp"
 #include <cstdio>
 using namespace mag;
 using namespace mag::llm;
@@ -165,6 +166,20 @@ int main() {
     CHECK(rescue("So sieht ein Aufruf aus:\n```\n" + raw + "\n```\n", tools).calls.empty());
     CHECK(rescue("Der Aufruf `<function=browser_click><parameter=n>1</parameter></function>` klickt.", tools).calls.empty());
     CHECK(rescue("```\nls\n```\n" + raw, tools).calls.size() == 1);
+  }
+  // A key of the VM never gets out, in whatever pieces it comes; a checksum does.
+  {
+    const std::string part = "0123456789abcdef", key = part + part + part + part, sum(64, 'a'), text = "vor " + key + " nach " + sum + " 0123";
+    for (size_t size = 1; size <= text.size(); ++size) {
+      Scrub clean;
+      clean.keys = {key};
+      std::string out;
+      for (size_t at = 0; at < text.size(); at += size) out += clean.feed(text.substr(at, size));
+      out += clean.feed("", true);
+      CHECK(out == "vor [Schlüssel] nach " + sum + " 0123");
+    }
+    Scrub none;
+    CHECK(none.feed("alles bleibt") == "alles bleibt");
   }
   // The context budget of a prompt (llm.hpp, prompt size).
   {

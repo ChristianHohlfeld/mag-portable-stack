@@ -32,6 +32,9 @@ hand, a minor version for new features, a patch for fixes.
   counted as a warm slot. The audit gateway no longer confirms
   `/slots/<id>?action=cancel`, which no llama-server knows (it answers 400);
   hanging up is what ends a request.
+- The keys in a bot's VM (its site, its Git account, its browser) no longer
+  get into the chat, the prompt log or the audit log when the bot looks at its
+  own files; the text shows "[Schlüssel]" there.
 - With the internet switched off in the settings the bot says so at once. It
   used to try `ping`, `apt` and `curl` for minutes, each hanging for two.
 - The composer on a phone with the keyboard open: the hint and the text are

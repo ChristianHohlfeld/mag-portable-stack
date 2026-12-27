@@ -42,9 +42,10 @@ What a deploy does not do:
   only when their code changed, and their stages keep running
   (`KillMode=process`).
 
-A turn the restart cut off: if nothing of the answer could be seen yet, the
-bot answers after the restart; an answer that was cut off in view stays as it
-is ("Gestoppt").
+A turn the restart cut off: if no word of the answer could be seen yet, the bot
+goes on after the restart, also in the middle of its steps; an answer that was
+cut off in view stays as it is ("Gestoppt"). A message that still waited for
+its turn is answered too.
 
 What an answer costs: `journalctl -u mag-120 -f` shows
 `engine: lena step=N prompt=… cached=… read_ms=… gen_ms=… tokens=…` for every

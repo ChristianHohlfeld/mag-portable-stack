@@ -23,6 +23,10 @@ hand, a minor version for new features, a patch for fixes.
   same result are a loop too, one answer with many calls stops at the limits, a
   tool call the model only thought about is never run, and a long run no longer
   loses Chris's order when old history is cut.
+- A deploy or a crash of the room loses no message any more: what waited for its
+  turn is answered afterwards, and work that was cut off between two steps goes
+  on where it was. Where that could do something twice (an approval, an order,
+  a plugin) the bot says that it was interrupted instead.
 - With the internet switched off in the settings the bot says so at once. It
   used to try `ping`, `apt` and `curl` for minutes, each hanging for two.
 - The composer on a phone with the keyboard open: the hint and the text are

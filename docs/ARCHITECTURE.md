@@ -305,13 +305,19 @@ the room puts the saved system prefix back into the slot (a fraction of a
 second) and the server reads only the tail that was kept; when just the end
 of the log changed, the server goes back to one of its context checkpoints.
 
-While a turn runs, the log carries `at_work` (why the bot was asked, and
-whether a message of the turn exists yet). The mark goes when the turn ends,
-unless the room itself is going down. A room that starts and finds it knows
-that a restart cut the turn off: if Chris had asked and nothing of the
-answer could be seen yet, the turn runs again once the model is ready (at
-most three times for one turn). An
-answer that was cut off in view stays as it is ("Gestoppt").
+A message that waits for its turn is marked on disk (`wire/<bot>.queue`) until
+a turn has taken it into the log; Stop, the trash button, a pause and a removal
+take the mark away. A room that starts with one answers it once the model is
+ready. While a turn runs, the log carries `at_work` (why the bot was asked, and
+whether words of the answer can be seen: `seen`; steps, and words in front of
+more work, are none). The mark goes when the turn ends, unless the room itself
+is going down. A room that starts and finds it knows that a restart cut the
+turn off (`take_up`): if no word of the answer could be seen yet, the turn goes
+on once the model is ready (at most three times for one turn), with a note to
+check what the last step did; a call left without a result gets one that says
+so. Work with an approval, a job, an order for the graphics card, a plugin or
+the phone in it is not taken up by itself: Chris is told and writes "weiter".
+An answer that was cut off in view stays as it is ("Gestoppt").
 
 The llama-server has one slot per bot (`--parallel` = `slots`, one shared pool
 of context with `--kv-unified`; a bot plans with its share), no host prompt cache

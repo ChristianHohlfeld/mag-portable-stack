@@ -69,6 +69,10 @@ jobs:
             RoomContract.test_a_message_of_chris_interrupts_a_running_routine \
             RoomContract.test_a_media_order_is_never_waited_for_or_ordered_twice \
             RoomContract.test_stop_cancels_a_running_answer \
+            RoomContract.test_a_new_message_ends_the_running_turn_and_is_answered \
+            RoomContract.test_work_without_a_word_is_no_answer \
+            RoomContract.test_ever_new_commands_with_the_same_result_are_a_loop \
+            RoomContract.test_a_long_run_keeps_its_order_when_the_history_is_cut \
             RoomContract.test_stack_forma_is_given_to_the_bot_and_its_exports_reach_the_chat \
             RoomContract.test_plugins_are_remote_tools_the_owner_connects_and_approves \
             RoomContract.test_buying_always_asks_even_without_questions \

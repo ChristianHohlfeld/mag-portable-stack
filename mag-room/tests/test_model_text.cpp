@@ -137,7 +137,7 @@ int main() {
   CHECK(other == "Something broke: line two");
   CHECK(short_error(times("ä", 400)).size() <= 244 && find_tag(short_error(times("x<|im_end|>", 9))) == std::string::npos);
 
-  // A raw tool call in the thoughts is one real call; the chat text stays clean.
+  // A raw tool call in the answer is one real call; the chat text stays clean.
   {
     const Val tools = jparse(R"([{"type":"function","function":{"name":"browser_click","parameters":{"type":"object","properties":{"n":{"type":"integer"}}}}},
       {"type":"function","function":{"name":"browser_type","parameters":{"type":"object","properties":{"text":{"type":"string"},"n":{"type":"integer"}}}}}])");
@@ -161,6 +161,10 @@ int main() {
     const Rescue cut = rescue("<tool_call>\n<function=browser_click>\n<parameter=n>\n28", tools);
     CHECK(cut.markup && cut.calls.empty());
     CHECK(!rescue("Ich klicke auf Element 28.", tools).markup);
+    // An example is no order: neither in a fence nor in backticks.
+    CHECK(rescue("So sieht ein Aufruf aus:\n```\n" + raw + "\n```\n", tools).calls.empty());
+    CHECK(rescue("Der Aufruf `<function=browser_click><parameter=n>1</parameter></function>` klickt.", tools).calls.empty());
+    CHECK(rescue("```\nls\n```\n" + raw, tools).calls.size() == 1);
   }
   // The context budget of a prompt (llm.hpp, prompt size).
   {

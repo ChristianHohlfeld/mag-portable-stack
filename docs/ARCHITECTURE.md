@@ -352,7 +352,8 @@ room does not rely on that going well (`llm.hpp`):
   called. Arguments that are no JSON object after that are stored as `{}`
   and the tool is not run; the model is told why. Invalid arguments never
   enter a prompt log: the server refuses every later request whose history
-  holds them.
+  holds them. A whole call written raw into the answer is made (`rescue.hpp`);
+  one in the thoughts or shown as code is not.
 - **Errors.** What an answer ended with is one short line; a server error
   may quote a whole generation and is never shown.
 
@@ -364,9 +365,9 @@ when Chris writes or a job is due, never by itself:
 1. Read what is new (`append_unseen`), count the prompt and cut it if it does
    not fit (`fit_context`), ask the model.
 2. Tool calls run one after the other as visible steps (`run_step`); then the
-   model is asked again. What Chris writes meanwhile is read before the next
-   step.
-3. An answer without a tool call ends the turn.
+   model is asked again. What Chris writes meanwhile ends the turn, and the
+   next one answers it.
+3. An answer in words without a tool call ends the turn (`answered`).
 
 Guards, in code and not in the prompt:
 
@@ -375,11 +376,19 @@ Guards, in code and not in the prompt:
   run. The second refusal ends the turn with a sentence for Chris.
 - The same call with the same result: a note at the third time, the end of
   the turn at the fifth.
+- A result the turn already had, from whatever call (`stale`): the fourth in a
+  row brings the look back forward, the eighth ends the work.
 - An empty answer, a mere announcement or a call written as text is sent back
-  once per turn (`remind`). After that an empty turn is an error in the chat.
+  once per turn (`remind`).
 - After 6 steps and then every 10 the bot is asked, with thinking, what is
   still missing for Chris's message (`look_back`).
-- `turn_budget_s` and `max_steps` end what takes too long.
+- `turn_budget_s` and `max_steps` end what takes too long. They, `ending` and
+  `stale` are checked before every single call; a call that is not run gets
+  that as its result.
+- Work that would end without words gets one last request (`close_turn`):
+  `tool_choice: none` (the prompt stays the same, so nothing is read again), no
+  thinking, 512 tokens, no rescue of calls. When the room ended the work it
+  says so below that text. Without a word there too, the message is an error.
 
 One request per llama-server at a time. While the bot is switched off it gets
 no turn and makes no model request; it reads what it missed when it is back.

@@ -146,9 +146,15 @@ answer; Stop or a new message of Chris ends it at once. The room guards it:
   and so is the same order again; the second refusal ends the turn (live
   2026-12-24: a bot slept in the shell for hours to wait for a 3D model).
 - The same step with the same result gets a note at the third time and ends
-  the turn at the fifth.
+  the turn at the fifth. Results the turn already had are no progress, whatever
+  the calls were: at the fourth in a row the bot looks back (below), at the
+  eighth the work ends. Every limit counts before each single call.
 - An empty answer, an announcement without a step or a tool call written as
-  text is sent back once. A turn never ends without a word to Chris.
+  text is sent back once. A call only thought about is never made.
+- Steps are activity, not an answer (`answered`). A turn that would end without
+  words, or that the room stops, gets one last request (`close_turn`): the same
+  prompt with `tool_choice: none`, no thinking and 512 tokens. If that is empty
+  too, the chat says that there is no answer.
 - Talk goes to the model as talk, to be answered at once (`small_talk`,
   `kJustTalk`): greetings, "ok", "Test", "Warum antwortest du nicht?". With the
   reminder to look first it took a tool for 13 of 15 of these and never came
@@ -161,6 +167,8 @@ answer; Stop or a new message of Chris ends it at once. The room guards it:
   thinking it does not notice that it is done (0 of 9), with it 6 of 6 stopped
   and 8 of 8 unfinished tasks went on. Never force an answer there instead: it
   gave up real work in 5 of 12.
+- What Chris asked is read from his message (`question`), never out of the log
+  text around it, and a cut of the history never falls behind his newest order.
 - With the internet switched off, a step that needs it ends the turn and the
   chat says so; the firewall refuses instead of swallowing, so no command hangs.
 - Binary output of a tool is only named: read as text it cost two minutes.

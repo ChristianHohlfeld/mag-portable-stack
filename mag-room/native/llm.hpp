@@ -33,9 +33,11 @@ struct ToolCall {
 
 struct ChatResult {
   std::string content, reasoning, finish, error;
-  // Reasoning and content as the server sent them, before Clean drops tool-call
-  // markup. The chat never sees this; the room may rescue one real call from it.
+  // The content as the server sent it, before Clean drops tool-call markup. The
+  // chat never sees this; the room may rescue one real call from it. Never from
+  // the thoughts: a call weighed there is not made (`thought_call`).
   std::string raw;
+  bool thought_call = false; // the thoughts hold the markup of a call
   std::vector<ToolCall> calls;
   bool cancelled = false;
   // Why the room ended the generation itself: "repeat" (the answer ran in
@@ -385,7 +387,7 @@ inline ChatResult chat(const Backend &be, Val body, const Cancel *cancel, const 
   std::map<int, ToolCall> calls;
   bool done = false;
   Clean clean, clean_thoughts;
-  std::string raw_in;
+  std::string raw_in, raw_thoughts;
   size_t checked_content = 0, checked_reasoning = 0;
   // The room ends a generation that lost its way instead of waiting for its
   // tokens to run out: the server stops when the connection closes.
@@ -452,7 +454,7 @@ inline ChatResult chat(const Backend &be, Val body, const Cancel *cancel, const 
       const std::string r = jstr(*delta, key);
       if (r.empty()) continue;
       first();
-      raw_in += r;
+      raw_thoughts += r;
       std::string text, thought; // thoughts stay thoughts, whatever markup they carry
       clean_thoughts.feed(r, text, thought);
       take("", text + thought);
@@ -544,6 +546,7 @@ inline ChatResult chat(const Backend &be, Val body, const Cancel *cancel, const 
     } else if (!done && out.finish.empty()) out.error = "Antwort unvollständig (Verbindung beendet)";
   }
   out.raw = raw_in;
+  out.thought_call = raw_thoughts.find("<tool_call>") != std::string::npos || raw_thoughts.find("<function=") != std::string::npos;
   for (auto &kv : calls) {
     if (kv.second.name.empty()) continue;
     if (kv.second.id.empty()) kv.second.id = "call_" + random_hex(6);

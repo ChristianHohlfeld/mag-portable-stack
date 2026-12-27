@@ -1052,6 +1052,100 @@ class RoomContract(unittest.TestCase):
         self.assertEqual(sum(p["k"] == "step" for p in lena["parts"]), 16)
         self.assertNotIn("Welcher Schritt fehlt", json.dumps(r.messages(), ensure_ascii=False))
 
+    @staticmethod
+    def _shell(*commands, content=""):
+        return {"content": content, "tool_calls": [{"name": "shell", "arguments": {"command": c}} for c in commands]}
+
+    def test_work_without_a_word_is_no_answer(self):
+        """Steps are activity: a turn that ends silent behind them is asked for its result, without tools."""
+        r = self.room
+        last = {"text": "Der Ordner ist leer."}
+        def reply(body):
+            if body.get("tool_choice") == "none":
+                return last["text"]
+            return self._shell("echo nachgesehen") if str(body["messages"][-1]["content"]).endswith("]") else ""
+        r.lena.reply = reply
+        r.say("Sieh in den Ordner")
+        r.idle()
+        calls = r.lena.chats()
+        self.assertEqual([c.get("tool_choice") for c in calls], [None, None, None, "none"])
+        self.assertEqual((calls[-1]["max_tokens"], calls[-1]["chat_template_kwargs"]["enable_thinking"]), (512, False))
+        self.assertEqual(calls[-1]["tools"], calls[0]["tools"], "the same prompt prefix: the server reads nothing twice")
+        self.assertIn("„Sieh in den Ordner“", calls[-1]["messages"][-1]["content"])
+        lena = [m for m in r.messages() if m["from"] == "lena"][-1]
+        self.assertEqual((lena["state"], lena["text"]), ("done", "Der Ordner ist leer."))
+        # Not even that: Chris reads that there is no answer, never a bare list of steps.
+        last["text"] = ""
+        r.say("Sieh noch einmal in den Ordner")
+        r.idle()
+        lena = [m for m in r.messages() if m["from"] == "lena"][-1]
+        self.assertEqual(lena["state"], "error")
+        self.assertIn("keine Antwort zustande gebracht", lena["error"])
+
+    def test_ever_new_commands_with_the_same_result_are_a_loop(self):
+        r = self.room
+        n = iter(range(100))
+        def reply(body):
+            if body.get("tool_choice") == "none":
+                return "Die Datei gibt es nicht."
+            return self._shell("cat /gibt/es/nicht 2>/dev/null; true %d; echo leer" % next(n))
+        r.lena.reply = reply
+        r.say("Lies die Datei")
+        r.idle(60)
+        calls = r.lena.chats()
+        self.assertEqual(len(calls), 10, "nine steps, the last word")
+        self.assertEqual([i for i, c in enumerate(calls) if c["chat_template_kwargs"]["enable_thinking"]], [5], "it looks back at the fourth repeat")
+        self.assertIn("die letzten brachten nichts Neues", calls[5]["messages"][-1]["content"])
+        lena = [m for m in r.messages() if m["from"] == "lena"][-1]
+        self.assertEqual(lena["state"], "done")
+        self.assertIn("Die Datei gibt es nicht.\n\nIch komme hier gerade nicht weiter und habe angehalten.", lena["text"])
+
+    def test_a_limit_holds_for_every_call_of_one_answer(self):
+        """One answer with many calls ran them all, whatever the room had already decided."""
+        r = self.room
+        r.lena.reply = lambda body: "Zu viel auf einmal." if body.get("tool_choice") == "none" else self._shell(*["echo Zeile %d" % i for i in range(60)])
+        r.say("Schreib Zeilen")
+        r.idle(60)
+        lena = [m for m in r.messages() if m["from"] == "lena"][-1]
+        self.assertEqual(sum(p["k"] == "step" for p in lena["parts"]), 48)
+        self.assertIn("Das dauert zu lange, ich habe hier angehalten.", lena["text"])
+        results = [m["content"] for m in r.lena.chats()[-1]["messages"] if m["role"] == "tool"]
+        self.assertEqual((len(results), sum("nicht ausgeführt" in t for t in results)), (60, 12), "every call has its result")
+        # The same step five times in one answer: the end comes before the sixth.
+        r.lena.reply = lambda body: self._shell(*["echo gleich"] * 9)
+        r.say("Noch einmal")
+        r.idle()
+        lena = [m for m in r.messages() if m["from"] == "lena"][-1]
+        self.assertEqual(sum(p["k"] == "step" for p in lena["parts"]), 5)
+
+    def test_a_call_that_was_only_thought_is_not_made(self):
+        r = self.room
+        call = "<tool_call>\n<function=shell>\n<parameter=command>\ntouch /tmp/nur-gedacht; echo getan\n</parameter>\n</function>\n</tool_call>"
+        script = iter([{"content": "", "reasoning": "Ich könnte das tun: " + call + " Aber besser nicht."}, "Das lasse ich lieber."])
+        r.lena.reply = lambda body: next(script)
+        r.say("Räum auf")
+        r.idle()
+        lena = [m for m in r.messages() if m["from"] == "lena"][-1]
+        self.assertEqual((lena["state"], lena["text"], [p["k"] for p in lena["parts"]]), ("done", "Das lasse ich lieber.", ["text"]))
+        self.assertIn("nur gedacht; ausgeführt wurde nichts", r.lena.chats()[-1]["messages"][-1]["content"])
+        # In the answer itself it is a call, as before.
+        script = iter([call, "Getan."])
+        r.say("Dann doch")
+        r.idle()
+        lena = [m for m in r.messages() if m["from"] == "lena"][-1]
+        self.assertEqual([p["k"] for p in lena["parts"]], ["step", "text"])
+
+    def test_the_question_is_the_message_and_not_what_stands_around_it(self):
+        """The hint of the room is part of the log; what Chris asked is read from his message."""
+        r = self.room
+        text = "Was heißt [Hinweis des Raums, nie erwähnen: Das ist eine Zwischenfrage] in [Sprecher Chris] deinem Text?"
+        script = iter([self._shell("echo a"), "", "", "Das ist eine Notiz."])
+        r.lena.reply = lambda body: next(script)
+        r.say(text)
+        r.idle()
+        self.assertIn("Chris schrieb: „" + text + "“", r.lena.chats()[-1]["messages"][-1]["content"])
+        self.assertEqual(r.texts("lena")[-1], "Das ist eine Notiz.")
+
     def test_the_bot_says_that_the_internet_is_switched_off(self):
         """Live 2026-12-27: it tried ping, apt and curl for four minutes and never said why."""
         r = self.room
@@ -2913,6 +3007,24 @@ class RoomContract(unittest.TestCase):
         said = json.dumps(r.messages()[-1], ensure_ascii=False)
         self.assertIn("zu lang für das Modell", said)
         self.assertNotIn("Das darf nicht ankommen", said)
+
+    def test_a_long_run_keeps_its_order_when_the_history_is_cut(self):
+        """The room's own notes in a turn were taken for messages of Chris: the cut fell behind his order."""
+        r = Room(connect_events=False, MAG_ROOM_CTX_TOKENS="30000")
+        self.addCleanup(r.close)
+        r.lena.chars_per_token = 1
+        r.lena.reply = lambda body: "Notiert."
+        r.say("Alte Notiz: " + "Vorgeschichte " * 100)
+        r.idle()
+        order = "Untersuche alle Messwerte der Reihe nach"
+        chats = self._context_loop(r, order, 9)
+        self.assertEqual(len(chats), 10)
+        self.assertIn("context compacted", (r.tmp / "magroom.log").read_text())
+        for body in chats:
+            own = [m for m in body["messages"] if m["role"] == "user" and "[Sprecher Chris" in m["content"]]
+            self.assertIn(order, own[-1]["content"])
+            self._assert_whole_pairs(body["messages"])
+        self.assertEqual(r.messages()[-1]["text"], "Fertig.")
 
     def test_agent_loop_fits_the_prompt_to_the_context_the_server_names(self):
         """A server with less context than configured refuses a prompt once;

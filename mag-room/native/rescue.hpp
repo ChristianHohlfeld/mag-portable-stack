@@ -3,6 +3,7 @@
 #pragma once
 #include "llm.hpp"
 
+#include <algorithm>
 #include <cmath>
 
 namespace mag {
@@ -15,8 +16,9 @@ namespace mag {
 //   </parameter>
 //   </function>
 //   </tool_call>
-// and the server reads it. Written into the thoughts, or where the server's
-// parser gave up, it arrives raw: the cleaner drops it, and this reads it.
+// and the server reads it. Where the server's parser gave up it arrives raw in
+// the answer: the cleaner drops it, and this reads it. One shown as code (in a
+// fence or in backticks) is an example, not a call.
 // A value is a string where the tool's schema says string; elsewhere it is
 // what its JSON says (a number, true, a list), and a string when it is none.
 struct Rescue {
@@ -36,6 +38,13 @@ inline void push_call(Rescue &r, const std::string &name, const std::string &arg
   r.calls.push_back(call);
 }
 
+// Does what follows `before` stand in a code fence or in backticks?
+inline bool quoted(const std::string &before) {
+  if (llm::in_code(before)) return true;
+  const size_t line = before.rfind('\n') == std::string::npos ? 0 : before.rfind('\n') + 1;
+  return std::count(before.begin() + (long)line, before.end(), '`') % 2 == 1;
+}
+
 inline Rescue rescue(const std::string &raw, const Val &tools) {
   Rescue r;
   static const std::string fn_open = "<function=", fn_close = "</function>", par_open = "<parameter=", par_close = "</parameter>";
@@ -44,6 +53,7 @@ inline Rescue rescue(const std::string &raw, const Val &tools) {
   for (size_t p = raw.find(fn_open); p != npos; p = raw.find(fn_open, p + 1)) {
     const size_t name_end = raw.find('>', p), end = raw.find(fn_close, p);
     if (name_end == npos || end == npos || name_end > end) continue; // incomplete: not a call
+    if (quoted(raw.substr(0, p))) continue;
     const std::string name = trim(raw.substr(p + fn_open.size(), name_end - p - fn_open.size()));
     const Val *props = nullptr;
     if (tools.isArr())

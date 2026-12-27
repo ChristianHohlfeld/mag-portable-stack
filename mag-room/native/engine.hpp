@@ -1531,10 +1531,20 @@ private:
     }
     return false;
   }
+  // What an entry of the log asks of the bot: "task", "talk", or "" for what
+  // asks nothing (notes of the room, results, memories). Entries of an older
+  // release have no mark; the hint of the room at them tells.
+  static std::string asks_for(const Val &entry) {
+    if (!entry.find("_items")) return "";
+    if (entry.find("_asks")) return jstr(entry, "_asks");
+    const std::string text = jstr(entry, "content");
+    if (text.find(kJustTalk) != std::string::npos || text.find(kTalkBetween) != std::string::npos) return "talk";
+    return text.find("\n[Hinweis des Raums, nie erwähnen: ") != std::string::npos ? "task" : "";
+  }
   static bool last_wants_a_look(const Val &log) {
     const auto &all = log.asArr();
     for (size_t i = all.size(); i-- > 0;)
-      if (jstr(all[i], "role") == "user" && !jbool(all[i], "_memory_sync")) return jstr(all[i], "content").find(kLookFirst) != std::string::npos;
+      if (const std::string what = asks_for(all[i]); !what.empty()) return what == "task";
     return false;
   }
   static bool at_work(const Val &log) { // the turn before ended in the middle of its steps
@@ -1647,6 +1657,7 @@ private:
     user["role"] = "user";
     user["content"] = render_items(items);
     user["_items"] = items;
+    user["_asks"] = !asks ? "" : talk ? "talk" : "task";
     b.wire["messages"].push(user);
     save_wire(b);
     return asks;
@@ -2005,17 +2016,21 @@ private:
     return false;
   }
 
-  // What Chris (or a job of his) asked last, without what the room put around it.
-  static std::string question(const Val &log) {
+  // What Chris (or a job of his) asked last: his message as it stands in the
+  // chat, never read back out of what the room wrote around it in the log.
+  std::string question(const Val &log) {
     const auto &all = log.asArr();
     for (size_t i = all.size(); i-- > 0;) {
-      std::string text = jstr(all[i], "content");
-      const size_t end = std::min({text.rfind(kLookFirst), text.rfind(kJustTalk), text.rfind(kTalkBetween)}); // one of them stands there
-      if (jstr(all[i], "role") != "user" || end == std::string::npos) continue;
-      text = text.substr(0, end);
-      if (const size_t head = text.rfind("[Sprecher "); head != std::string::npos)
-        if (const size_t close = text.find("] ", head); close != std::string::npos) text = text.substr(close + 2);
-      return clip(trim(text), 600, "…");
+      const Val *items = all[i].find("_items");
+      if (!items || !items->isArr()) continue;
+      for (size_t k = items->asArr().size(); k-- > 0;) {
+        Val m;
+        if (!room_.get(jstr(items->asArr()[k], "id"), m) || jstr(m, "role") != "user" || jbool(m, "silent")) continue;
+        std::string text = trim(jstr(m, "text"));
+        if (const Val *files = m.find("attachments"); text.empty() && files && files->isArr())
+          for (auto &f : files->asArr()) text += (text.empty() ? "Datei " : ", ") + jstr(f, "name");
+        return clip(text, 600, "…");
+      }
     }
     return "";
   }
@@ -2140,20 +2155,19 @@ private:
       sizes.push_back(mj::dump((*msgs.arr)[i]).size());
       total += sizes.back();
     }
+    // The newest order and its whole loop stay, and no tool result loses its
+    // call: a cut falls in front of a message of the chat. The room's own notes
+    // in the middle of a turn have the same role and are no such place (cut
+    // there, a long run lost the very order it was working on).
+    size_t order = msgs.arr->size() - 1;
+    while (order > 1 && asks_for((*msgs.arr)[order]).empty()) --order;
     const size_t target = (size_t)((double)total * keep_fraction);
-    size_t kept = total, cut = 1;
-    for (size_t i = 1; i + 2 < msgs.arr->size(); ++i) {
-      if (kept <= target && jstr((*msgs.arr)[i], "role") == "user") { cut = i; break; }
+    size_t kept = total, cut = order;
+    for (size_t i = 1; i < order; ++i) {
+      if (kept <= target && (*msgs.arr)[i].find("_items")) { cut = i; break; }
       kept -= sizes[i - 1];
-      cut = i + 1;
     }
-    while (cut < msgs.arr->size() - 1 && jstr((*msgs.arr)[cut], "role") != "user") ++cut;
-    // No user message behind the cut (a long tool loop): cut in front of the
-    // newest one, so the order and its whole loop stay and no tool result
-    // loses its call.
-    if (jstr((*msgs.arr)[cut], "role") != "user")
-      for (cut = msgs.arr->size() - 1; cut > 1 && jstr((*msgs.arr)[cut], "role") != "user"; --cut) {}
-    if (cut <= 1 || cut >= msgs.arr->size()) return;
+    if (cut <= 1) return;
     // Old chat may be summarized, but long-term memory data must remain
     // available without being moved into the immutable system prefix.
     std::vector<Val> memory_keep;
@@ -2403,14 +2417,19 @@ private:
   }
 
   static constexpr int kLookBackFirst = 6, kLookBackEvery = 10;
+  // Steps in a row without a new result, whatever the calls were: the bot looks
+  // back at the fourth, and the room ends the work at the eighth.
+  static constexpr int kStaleLook = 4, kStaleEnd = 8;
   struct Turn {
     std::string token = new_id(); // marks this turn's entries in the prompt log
     std::string reason;
     uint64_t epoch = 0;      // generation of the conversation (trash button) the turn belongs to
     std::string id;          // room message, created on the first visible output
-    std::string held, tail;  // text not shown yet: it may still be a copied speaker tag
+    std::string held, tail;  // text of this request not shown yet: it may still be a copied speaker tag
     std::string reasoning;
-    bool visible = false;
+    bool shown = false;      // text of this request stands in the chat
+    bool answered = false;   // Chris has his answer in words; steps alone are none
+    bool closing = false;    // the next request is the last one: words, no tools
     bool must_call = false;  // the next request has to be a tool call
     bool think = false;      // the next request is thought about first (look_back)
     int look_back = kLookBackFirst; // the step after which the bot is asked what is still missing
@@ -2420,9 +2439,12 @@ private:
     int64_t started = now_ms();
     llm::ChatResult last;
     std::map<std::string, int> seen;   // call and result -> how often in this turn
+    std::set<std::string> results;     // every result of this turn, whatever the call was
+    int stale = 0;                     // steps in a row that brought nothing but results it already had
     std::set<std::string> ordered;     // jobs of the graphics card ordered in this turn
     int refused = 0;                   // calls the room refused because they only wait or repeat an order
     std::string ending;                // not empty: the turn ends here with this sentence of the room
+    std::string halted;                // not empty: the room stopped the work here, and says so below the last words
   };
 
   std::vector<std::string> names() {
@@ -2534,13 +2556,13 @@ private:
       }
     }
     text = plain_names(text, names());
-    if (!t.visible) {
+    if (!t.shown) {
       t.held += text;
       if (!flush && (reply::maybe_name_only(t.held, names()) || reply::maybe_speaker_tag(t.held) || trim(t.held).size() < name.size() + 4)) return;
       text = strip_self(t.held, name, names());
       t.held.clear();
       if (trim(text).empty()) return;
-      t.visible = true;
+      t.shown = true;
     }
     if (text.empty()) return;
     ensure_message(b, t);
@@ -2548,12 +2570,13 @@ private:
   }
 
   // Puts `text` in the place of what the last request streamed.
-  void retake(Turn &t, const std::string &text, size_t from, bool shown_before, const std::string &name) {
+  void retake(Turn &t, const std::string &text, size_t from, const std::string &name) {
     t.tail.clear();
-    std::string clean = plain_names(text, names());
-    if (!shown_before) clean = strip_self(clean, name, names());
-    if (t.id.empty()) t.held = clean;
-    else room_.retake_text(t.id, from, clean);
+    t.held.clear();
+    const std::string clean = strip_self(plain_names(text, names()), name, names());
+    if (t.id.empty()) { t.held = clean; return; }
+    room_.retake_text(t.id, from, clean);
+    t.shown = !clean.empty();
   }
 
   void log_entry(Bot &b, const Turn &t, Val entry) {
@@ -2604,9 +2627,13 @@ private:
         body["chat_template_kwargs"]["enable_thinking"] = true;
       }
       if (t.think) body["chat_template_kwargs"]["enable_thinking"] = true;
+      if (t.closing) { // the tools stay in the prompt (the server keeps what it has read), but none can be called
+        body["tool_choice"] = "none";
+        body["chat_template_kwargs"]["enable_thinking"] = false;
+      }
       // At the server's 1.0 the model invented one look-up in ten, at 0.3 none of 30.
       body["temperature"] = 0.3;
-      body["max_tokens"] = room_.cfg.max_tokens;
+      body["max_tokens"] = t.closing ? std::min(512, (int)room_.cfg.max_tokens) : (int)room_.cfg.max_tokens;
       set_phase(b, "reading");
       if (!fit_context(b, body, [&] { body["messages"] = request_messages(b.wire["messages"]); }, error)) return false;
       {
@@ -2702,16 +2729,18 @@ private:
     for (;;) {
       if (cancel->stopped()) { cancelled = true; break; }
       const size_t text0 = t.id.empty() ? 0 : room_.text_len(t.id), thought0 = t.reasoning.size();
-      const bool shown0 = t.visible;
+      t.shown = false;
+      t.held.clear();
+      t.tail.clear();
       llm::ChatResult res;
-      if (!ask(b, t, me, tools, cancel, (int)std::max<int64_t>(30, (deadline - mono_ms()) / 1000), res, error)) { failed = true; break; }
+      if (!ask(b, t, me, tools, cancel, (int)std::max<int64_t>(t.closing ? 300 : 30, (deadline - mono_ms()) / 1000), res, error)) { failed = true; break; }
       const bool sent_to_look = std::exchange(t.must_call, false);
       t.think = false;
       if (!res.guard.empty()) {
         // The model lost its way and the room ended the generation. What it
         // wrote stays once; what it meant to call is called.
         logf("engine: " + b.id + " generation ended by the room (" + res.guard + ")");
-        if (res.guard == "repeat") retake(t, res.content, text0, shown0, name);
+        if (res.guard == "repeat") retake(t, res.content, text0, name);
         if (res.guard == "thinking") {
           t.reasoning = mj::utf8_cut(t.reasoning, thought0);
           if (res.content.empty() && res.calls.empty()) {
@@ -2725,7 +2754,8 @@ private:
       }
       // A call the model wrote as markup is a real call when it is the only
       // one, the tool is offered and its arguments match.
-      if (res.calls.empty() && !res.cancelled) {
+      if (t.closing) res.calls.clear();
+      else if (res.calls.empty() && !res.cancelled) {
         const Rescue found = rescue(res.raw, tools);
         std::string why;
         if (found.calls.size() == 1 && args_ok(tools, found.calls[0], why)) {
@@ -2734,9 +2764,9 @@ private:
         }
       }
       // A call written into the text as JSON is no call; the chat does not show it.
-      std::string meant;
+      std::string meant, said = res.content;
       if (!res.cancelled)
-        if (const std::string bare = without_tool_json(res.content, offered, meant); !meant.empty()) retake(t, bare, text0, shown0, name);
+        if (const std::string bare = without_tool_json(res.content, offered, meant); !meant.empty()) retake(t, said = bare, text0, name);
       if (!t.id.empty() && t.reasoning.size() != thought0) show_thoughts(t);
       // What the model produced is part of the log, also when it was cut off.
       if (!res.content.empty() || !res.calls.empty()) {
@@ -2759,10 +2789,21 @@ private:
         log_entry(b, t, a);
       }
       if (res.cancelled) { cancelled = true; break; }
+      const bool silent = trim(reply::strip_speaker_tags(said)).empty() || reply::name_only(said, names());
+      if (t.closing) {
+        t.answered = !silent;
+        if (silent) {
+          logf("engine: " + b.id + " had no last word either");
+          failed = true;
+          error = t.halted.empty() ? "Ich habe daran gearbeitet, aber keine Antwort zustande gebracht. Schreib „weiter“, dann versuche ich es noch einmal." : t.halted;
+        } else if (!t.halted.empty()) {
+          emit_text(b, t, "\n\n" + t.halted, name, true);
+        }
+        break;
+      }
       if (res.calls.empty()) {
         // The answer. Once per turn a bot that stopped short is sent on: it
         // wrote a call as text, said nothing, or only announced its next step.
-        const bool silent = trim(reply::strip_speaker_tags(res.content)).empty() || reply::name_only(res.content, names());
         const std::string claim = reminded || !offered.count("web_search") ? "" : unproven(res.content, given(b.wire["messages"]), t.steps > 0);
         const bool could = claim.empty() && !t.steps && !reminded && offered.count("shell"), denied = could && denies(res.content);
         const bool skipped = could && !denied && !silent && ordered_to_look(question(b.wire["messages"]));
@@ -2770,7 +2811,7 @@ private:
           reminded = t.must_call = true;
           t.again = question(b.wire["messages"]);
           logf("engine: " + b.id + " showed something it had not looked up; sent to look");
-          retake(t, "", text0, shown0, name);
+          retake(t, "", text0, name);
           if (skipped)
             remind(b, t, "Chris hat verlangt, dass du es mit deinen Werkzeugen wirklich tust, und du hast keines benutzt. Chris sieht den Text nicht. "
                          "Tu es jetzt mit dem passenden Werkzeug und beantworte dann die ganze Frage, nur mit dem, was es ergeben hat.");
@@ -2783,28 +2824,39 @@ private:
         }
         if (sent_to_look) { // it did not look even now: nothing invented stays
           const std::string honest = "Das konnte ich gerade nicht nachsehen. Frag bitte noch einmal.";
-          retake(t, honest, text0, shown0, name);
+          retake(t, honest, text0, name);
+          t.answered = true;
           break;
         }
         const bool short_of = !meant.empty() || silent || (t.ordered.empty() && !offered.empty() && announces(res.content));
-        if (!short_of || reminded) break;
+        if (!silent && (!short_of || reminded)) { t.answered = true; break; }
+        if (reminded) { // silent once more: what it did is not lost, it is asked for the result and nothing else
+          if (!t.steps && t.id.empty()) break;
+          close_turn(b, t, "Deine Antwort war wieder leer", "");
+          continue;
+        }
         reminded = true;
         logf("engine: " + b.id + " stopped short (" + (!meant.empty() ? "call as text" : silent ? "no answer" : "announcement") + "); sent on once");
         remind(b, t, !meant.empty() ? "Du hast " + meant + " als Text geschrieben; ausgeführt wurde nichts, und Chris sieht den Text nicht. Rufe das Werkzeug "
                                       "wirklich auf oder antworte Chris in Worten."
+                     : silent && res.thought_call ? "Du hast den Werkzeugaufruf nur gedacht; ausgeführt wurde nichts. Rufe das Werkzeug wirklich auf oder antworte Chris in Worten."
                      : silent ? "Deine Antwort war leer. Antworte Chris jetzt in ein, zwei Sätzen."
                               : "Kündige es nicht nur an: Mach den Schritt jetzt, oder sag Chris, woran es hängt.");
-        if (t.visible && !t.id.empty() && room_.text_len(t.id)) room_.append_text(t.id, "\n\n");
+        if (!silent) emit_text(b, t, "", name, true);
+        if (t.shown && !t.id.empty()) room_.append_text(t.id, "\n\n");
         continue;
       }
 
       // Tool calls: every one is a visible step with its real input and output.
       emit_text(b, t, "", name, true);
-      t.visible = true;
       ensure_message(b, t);
+      const auto used_up = [&] { return mono_ms() > deadline || t.steps >= room_.cfg.max_steps; };
       for (auto &c : res.calls) {
-        // Every call gets its result, also the ones a Stop left out.
-        const std::string text = cancel->stopped() ? "abgebrochen (Stop)" : run_step(b, t, me, c, cancel);
+        // Every call gets its result, also the ones that did not run: one
+        // answer can hold many, and each limit counts for every single one.
+        const std::string text = cancel->stopped() ? "abgebrochen (Stop)"
+                                 : !t.ending.empty() || t.stale >= kStaleEnd || used_up() ? "nicht ausgeführt: Der Raum hat hier angehalten."
+                                 : run_step(b, t, me, c, cancel);
         Val tr = Val::object();
         tr["role"] = "tool";
         tr["tool_call_id"] = c.id;
@@ -2824,22 +2876,30 @@ private:
         a["role"] = "assistant";
         a["content"] = t.ending;
         log_entry(b, t, a);
+        t.answered = true;
         break;
       }
-      if (mono_ms() > deadline || t.steps >= room_.cfg.max_steps) {
-        failed = true;
-        error = "Das dauert zu lange, ich habe hier angehalten. Schreib mir, wenn ich weitermachen soll.";
-        break;
+      // The work ends here, not without its result: one last request without
+      // tools, and the room itself says that it stopped.
+      if (used_up()) {
+        close_turn(b, t, "Der Raum hält hier an, die Zeit oder die Zahl der Schritte ist aufgebraucht",
+                   "Das dauert zu lange, ich habe hier angehalten. Schreib mir, wenn ich weitermachen soll.");
+        continue;
+      }
+      if (t.stale >= kStaleEnd) {
+        close_turn(b, t, "Der Raum hält hier an, die letzten Schritte brachten nichts Neues",
+                   "Ich komme hier gerade nicht weiter und habe angehalten. Sag mir, wie ich weitermachen soll.");
+        continue;
       }
       // Without thinking the model does not notice that it is done or that
       // nothing was asked: it looks on with ever new commands. A note alone
       // stopped none of 9 such runs, with thinking 6 of 6, and unfinished work
       // went on in 8 of 8 (live model, 2026-12-27). An answer forced here
       // instead gave up real work in 5 of 12.
-      if (t.steps >= t.look_back) {
+      if (t.steps >= t.look_back || t.stale == kStaleLook) {
         t.look_back = t.steps + kLookBackEvery;
         t.think = true;
-        remind(b, t, "Schon " + std::to_string(t.steps) + " Schritte. Chris schrieb: „" + clip(question(b.wire["messages"]), 300, "…") +
+        remind(b, t, "Schon " + std::to_string(t.steps) + " Schritte" + (t.stale >= kStaleLook ? ", und die letzten brachten nichts Neues" : "") + ". Chris schrieb: „" + clip(question(b.wire["messages"]), 300, "…") +
                      "“. Prüfe kurz: Welcher Schritt fehlt dafür noch? Fehlt keiner, oder hat er gar nichts verlangt, dann antworte ihm jetzt in Worten. "
                      "Sonst mach genau diesen Schritt.");
       }
@@ -2849,6 +2909,17 @@ private:
     // The model went away, or Chris wrote on before anything could be seen:
     // the same question again (saved by AtWork).
     if (cancelled && t.id.empty() && (b.waiting || b.want)) b.wire["fresh"] = true;
+  }
+
+  // The next request is the turn's last: the bot tells Chris in words what came
+  // out. `halted` is what the room says below it when it ended the work itself.
+  void close_turn(Bot &b, Turn &t, const std::string &why, const std::string &halted) {
+    logf("engine: " + b.id + " asked for its last word after " + std::to_string(t.steps) + " steps" + (halted.empty() ? "" : " (ended by the room)"));
+    t.closing = true;
+    t.think = t.must_call = false;
+    t.halted = halted;
+    remind(b, t, why + ". Werkzeuge gibt es in dieser Antwort nicht mehr. Chris schrieb: „" + clip(question(b.wire["messages"]), 300, "…") +
+                 "“. Sag ihm jetzt in ein bis drei Sätzen, was deine Schritte dazu ergeben haben und was noch offen ist. Behaupte nichts, was kein Schritt gezeigt hat.");
   }
 
   // Runs one call as a step of the answer and returns what the bot reads.
@@ -2894,6 +2965,10 @@ private:
       if (jstr(s, "output").empty()) s["output"] = clip(result.shown.empty() ? result.text : result.shown, 16000, "\n…[gekürzt]");
       if (c.name == "shell" && starts_with(result.text, "exit=")) s["exit"] = atoi(result.text.c_str() + 5);
     });
+    // A result this turn already had is no progress, whatever call it came from:
+    // a loop that changes a word of its command each time is a loop. A command
+    // that succeeds without a word (mkdir, cp) says nothing either way.
+    if (!stopped && !(result.ok && trim(result.text) == "exit=0")) t.stale = t.results.insert(sha256_hex(result.text)).second ? 0 : t.stale + 1;
     // The same step with the same result: a word at the third time, the end at the fifth.
     const int times = stopped ? 0 : ++t.seen[c.name + mj::dump(args) + sha256_hex(result.text)];
     if (times >= 5) t.ending = "Ich komme hier nicht weiter: Derselbe Schritt bringt immer dasselbe Ergebnis. Sag mir, wie ich weitermachen soll.";
@@ -2980,7 +3055,7 @@ private:
     const std::string name = jstr(me, "name");
     if (!cancelled) {
       emit_text(b, t, "", name, true);
-      if (!failed && t.steps == 0 && !t.visible) {
+      if (!failed && !t.answered) {
         failed = true;
         error = name + " hat keine Antwort gefunden. Frag bitte noch einmal.";
       }

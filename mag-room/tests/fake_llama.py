@@ -69,6 +69,8 @@ class FakeLlama:
                 raw = self.rfile.read(length) if length else b""
                 if self.path.startswith("/slots/"):
                     action = self.path.split("action=")[-1]
+                    if action not in ("save", "restore", "erase"):
+                        return self._json(400, {"error": {"code": 400, "message": "Invalid action"}})
                     filename = (json.loads(raw or b"{}") or {}).get("filename", "")
                     with fake.lock:
                         fake.slot_actions.append((action, filename))

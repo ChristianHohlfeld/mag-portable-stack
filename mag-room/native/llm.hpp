@@ -385,7 +385,7 @@ inline ChatResult chat(const Backend &be, Val body, const Cancel *cancel, const 
   const int64_t started = mono_ms();
   std::string buffer, http_body;
   std::map<int, ToolCall> calls;
-  bool done = false;
+  bool done = false, counted = false;
   Clean clean, clean_thoughts;
   std::string raw_in, raw_thoughts;
   size_t checked_content = 0, checked_reasoning = 0;
@@ -426,9 +426,18 @@ inline ChatResult chat(const Backend &be, Val body, const Cancel *cancel, const 
       out.error = e->type == Val::STR ? e->str : jstr(*e, "message", "Modellfehler");
       return;
     }
-    if (const Val *pp = ev.find("prompt_progress"); pp && pp->isObj() && cb.on_progress)
-      cb.on_progress((long)jnum(*pp, "processed"), (long)jnum(*pp, "total"), (long)jnum(*pp, "cache"));
+    // How large the prompt is: `usage` says so at the very end. A generation the
+    // room ends has none; then the total of the progress counts. The timings
+    // beside each progress event hold only what has been read so far.
+    if (const Val *pp = ev.find("prompt_progress"); pp && pp->isObj()) {
+      if (!counted) {
+        out.prompt_tokens = std::max(out.prompt_tokens, (long)jnum(*pp, "total"));
+        out.cached_tokens = std::max(out.cached_tokens, (long)jnum(*pp, "cache"));
+      }
+      if (cb.on_progress) cb.on_progress((long)jnum(*pp, "processed"), (long)jnum(*pp, "total"), (long)jnum(*pp, "cache"));
+    }
     if (const Val *u = ev.find("usage"); u && u->isObj()) {
+      counted = true;
       out.prompt_tokens = (long)jnum(*u, "prompt_tokens");
       out.completion_tokens = (long)jnum(*u, "completion_tokens");
       if (const Val *d = u->find("prompt_tokens_details"); d && d->isObj())
@@ -438,8 +447,10 @@ inline ChatResult chat(const Backend &be, Val body, const Cancel *cancel, const 
       out.prompt_ms = jnum(*t, "prompt_ms");
       out.gen_ms = jnum(*t, "predicted_ms");
       out.tps = jnum(*t, "predicted_per_second");
-      if (!out.prompt_tokens) out.prompt_tokens = (long)(jnum(*t, "prompt_n") + jnum(*t, "cache_n"));
-      if (!out.cached_tokens) out.cached_tokens = (long)jnum(*t, "cache_n");
+      if (!counted) {
+        out.prompt_tokens = std::max(out.prompt_tokens, (long)(jnum(*t, "prompt_n") + jnum(*t, "cache_n")));
+        out.cached_tokens = std::max(out.cached_tokens, (long)jnum(*t, "cache_n"));
+      }
       out.completion_tokens = std::max(out.completion_tokens, (long)jnum(*t, "predicted_n"));
       if (out.completion_tokens && cb.on_tokens) cb.on_tokens(out.completion_tokens);
     }

@@ -439,6 +439,34 @@ class RoomContract(unittest.TestCase):
             except urllib.error.HTTPError as error:
                 self.assertEqual(error.code, expected, headers)
 
+    def test_the_gateway_says_only_what_the_server_does(self):
+        """`?action=cancel` was confirmed although no llama-server knows it. What ends a request is hanging up."""
+        r = Room(gateway=True)
+        self.addCleanup(r.close)
+        own = {"X-Mag-Model": "lena", "X-Mag-Kv-Slot": "0", "Content-Type": "application/json"}
+        def slot(action):
+            req = urllib.request.Request(r.gateway_url + "/slots/0?action=" + action, data=b"{}", headers=own, method="POST")
+            try:
+                with urllib.request.urlopen(req, timeout=5) as response:
+                    return response.status
+            except urllib.error.HTTPError as error:
+                with error:
+                    return error.code
+        self.assertEqual((slot("cancel"), slot("erase")), (400, 200))
+        r.lena.reply = lambda body: "Eine lange Antwort. " * 200
+        r.lena.delay, gone = 0.05, r.lena.hung_up
+        gateway = http.client.HTTPConnection("127.0.0.1", int(r.gateway_url.rsplit(":", 1)[1]), timeout=10)
+        gateway.request("POST", "/v1/chat/completions", json.dumps({"messages": [{"role": "user", "content": "Hi"}], "stream": True}), own)
+        response = gateway.getresponse()
+        response.read(200)
+        response.close()
+        gateway.close()
+        r.wait(lambda: r.lena.hung_up == gone + 1, "the server's connection is closed with the client's", 5)
+        def ended():
+            entries = [json.loads(line) for f in (r.tmp / "audit").rglob("*") if f.is_file() for line in f.read_text().splitlines()]
+            return [e["client_disconnected"] for e in entries if e.get("type") == "llm_response" and e.get("aborted")]
+        r.wait(lambda: ended() == [True], "the audit log says who left", 5)
+
     # ---- more than one bot --------------------------------------------------
     @staticmethod
     def chat(r, bot):
@@ -787,6 +815,27 @@ class RoomContract(unittest.TestCase):
             tool.set()
         r.idle()
         self.assertNotIn("generated_tokens", bot())
+
+    def test_the_size_of_a_prompt_is_the_whole_prompt(self):
+        """Beside its progress the server sends timings of what it has read so far; the first of them stayed as the
+        size of the prompt whenever a generation had no `usage` at its end (measured live 2026-12-27: 5 of 3960)."""
+        r = self.room
+        done = threading.Event()
+        done.set()
+        r.lena.reply = lambda body: {"content": "Immer derselbe Satz, der sich im Kreis dreht. " * 40, "stream_events": [
+            ({"prompt_progress": {"processed": n, "total": 14000, "cache": 9000}, "timings": {"prompt_n": n, "cache_n": 9000}}, done) for n in (5, 517, 5000)]}
+        r.say("erzähl")
+        r.idle()
+        lena = [m for m in r.messages() if m["from"] == "lena"][-1]
+        self.assertGreaterEqual(lena["stats"]["ctx"], 14000)
+        bot = next(b for b in r.state()["bots"] if b["id"] == "lena")
+        self.assertEqual((bot["cache_tokens"], bot["prefill_tokens"]), (9000, 5000))
+        # A request that failed read nothing: the numbers and the state of the slot stay what they were.
+        r.lena.reply = lambda body: {"http_error": "kaputt"}
+        r.say("und jetzt?")
+        r.idle()
+        after = next(b for b in r.state()["bots"] if b["id"] == "lena")
+        self.assertEqual([after[k] for k in ("ctx_tokens", "cache_tokens", "prefill_tokens", "kv")], [bot[k] for k in ("ctx_tokens", "cache_tokens", "prefill_tokens", "kv")])
 
     def test_a_message_of_chris_interrupts_a_running_routine(self):
         r = self.room

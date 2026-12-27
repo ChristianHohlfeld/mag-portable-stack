@@ -53,97 +53,13 @@ static int connect_loopback(int port,int timeout_s=3){
   sockaddr_in a{};a.sin_family=AF_INET;a.sin_port=htons((uint16_t)port);inet_pton(AF_INET,"127.0.0.1",&a.sin_addr);
   if(connect(fd,(sockaddr*)&a,sizeof(a))){close(fd);return -1;}return fd;
 }
-// Closing the upstream socket does not stop an ik_llama prefill: the client
-// sits in CLOSE-WAIT and /health stalls for minutes. A room or gateway
-// restart, and any client disconnect, posts /slots/<id>?action=cancel on a
-// side connection. live_up_abort only unblocks the proxy thread that still
-// holds the completion socket. The signal path of magroom never calls this.
-static std::mutex LIVE_UP_MTX;
-using Lane=std::pair<int,int>; // port, slot: one bot's requests; never another's
-static std::map<Lane,int> LIVE_UP;
-static void live_up_set(Lane lane,int fd){
-  std::lock_guard<std::mutex> lk(LIVE_UP_MTX); LIVE_UP[lane]=fd;
-}
-static void live_up_clear(Lane lane,int fd){
-  std::lock_guard<std::mutex> lk(LIVE_UP_MTX);
-  auto it=LIVE_UP.find(lane);
-  if(it!=LIVE_UP.end()&&it->second==fd) LIVE_UP.erase(it);
-}
-static bool live_up_abort(Lane lane){
-  std::lock_guard<std::mutex> lk(LIVE_UP_MTX);
-  auto it=LIVE_UP.find(lane);
-  if(it==LIVE_UP.end()) return false;
-  shutdown(it->second,SHUT_RDWR);
-  return true;
-}
-// Direct llama call. FIN on the completion socket is not a cancel.
-static void post_slot_cancel(int port,int slot){
-  if(port<1||slot<0) return;
-  int fd=connect_loopback(port,1);
-  if(fd<0){std::cerr<<"gateway cancel port="<<port<<" slot="<<slot<<" connect=0\n";return;}
-  std::string body="{}";
-  std::ostringstream req;
-  req<<"POST /slots/"<<slot<<"?action=cancel HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: "<<body.size()<<"\r\n\r\n"<<body;
-  bool wrote=write_all(fd,req.str());
-  char b[1024];
-  if(wrote) recv(fd,b,sizeof(b),0);
-  close(fd);
-  std::cerr<<"gateway cancel port="<<port<<" slot="<<slot<<" wrote="<<(wrote?1:0)<<"\n";
-}
-// Gateway start: a previous process is gone, so a slot that is still
-// prefilling is an orphan. An empty document is unknown and is left alone.
-// A /slots read that does not answer is the wedged prefill (/health 5–30s):
-// cancel every slot. A quick non-array body is not llama and is skipped.
 static int cfg_slots(){return std::clamp(number("MAG_ROOM_MODEL_SLOTS",1),1,16);}
-static void release_orphans(int port){
-  int fd=connect_loopback(port,2);
-  if(fd<0) return;
-  std::string req="GET /slots HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n";
-  if(!write_all(fd,req)){close(fd);return;}
-  std::string raw;char b[8192];bool timed_out=false;
-  for(;;){
-    ssize_t n=recv(fd,b,sizeof(b),0);
-    if(n==0) break;
-    if(n<0){
-      if(errno==EINTR) continue;
-      timed_out=raw.empty();
-      break;
-    }
-    raw.append(b,(size_t)n);
-    if(raw.size()>1024*1024) break;
-  }
-  close(fd);
-  if(timed_out){
-    std::cerr<<"gateway orphan port="<<port<<" slots=timeout\n";
-    for(int slot=0;slot<cfg_slots();++slot) post_slot_cancel(port,slot);
-    return;
-  }
-  auto sep=raw.find("\r\n\r\n");
-  if(raw.find(" 200 ")==std::string::npos||sep==std::string::npos) return;
-  Val slots;
-  if(!mj::parse(raw.substr(sep+4),slots)||!slots.isArr()||slots.asArr().empty()) return;
-  for(const auto &slot:slots.asArr()){
-    auto busy=slot.find("is_processing");
-    if(!busy||!busy->asBool()) continue;
-    int id=0;
-    if(auto n=slot.find("id");n&&n->type==Val::NUM) id=(int)n->asNum();
-    else if(auto n=slot.find("id_slot");n&&n->type==Val::NUM) id=(int)n->asNum();
-    if(id<0) id=0;
-    std::cerr<<"gateway orphan port="<<port<<" slot="<<id<<" processing=1\n";
-    post_slot_cancel(port,id);
-  }
-}
 struct Config {
   int listen=8080;
   RoomModel room;
   std::string logs="/var/log/mag-audit";
   std::string secrets="/etc/mag-audit/secrets.list";
 } cfg;
-static void release_orphan_upstreams(){
-  std::set<int> ports;
-  for(const auto &b:cfg.room.backends) if(b.port>0) ports.insert(b.port);
-  for(int port:ports) release_orphans(port);
-}
 static std::mutex audit_mtx;
 static std::string iso_time(){
   auto now=std::chrono::system_clock::now();auto t=std::chrono::system_clock::to_time_t(now);
@@ -430,17 +346,11 @@ static void proxy(int fd){
     json_response(fd,400,message("Modell nicht verfügbar: nur das konfigurierte Modell ist aktiv (kein Fallback)"));return;
   }
   if(!kv_slot(r,id_slot)){json_response(fd,400,message("invalid KV slot"));return;}
-  const Lane lane{upstream,id_slot};
   if(r.path.rfind("/slots/",0)==0){
     auto q=r.path.find('?');
     std::string action=q==std::string::npos?"":r.path.substr(q);
-    if(action=="?action=cancel"){
-      // LIVE_UP is empty after a gateway restart. The POST is what stops
-      // the prefill; shutting the tracked fd only unblocks this process.
-      post_slot_cancel(upstream,id_slot);
-      live_up_abort(lane);
-      Val ok=Val::object();ok["ok"]=true;json_response(fd,200,ok);return;
-    }
+    // What the pinned llama-server can do with a slot. It knows no "cancel":
+    // a request ends when its client hangs up, and nothing here says otherwise.
     if(action!="?action=save"&&action!="?action=restore"&&action!="?action=erase"){
       json_response(fd,400,message("invalid slot action"));return;
     }
@@ -465,16 +375,12 @@ static void proxy(int fd){
   }
   int up=connect_loopback(upstream,3);
   if(up<0){json_response(fd,502,message("upstream unavailable"));return;}
-  // A connected client may sit through a silent prefill. Once that client
-  // is gone the completion is an orphan: POST slot cancel and stop reading.
-  // Socket close alone left task 45814 prefilling in CLOSE-WAIT.
+  // A connected client may sit through a silent prefill. Once it is gone the
+  // upstream connection is closed too, and that ends the work: the server
+  // notices between two batches of the prompt (at most 5 s, measured live on
+  // 2026-12-27 in the middle of a prefill).
   const bool keep_task=is_llm;
-  bool orphan_cancelled=false;
-  auto cancel_orphan=[&](){
-    if(orphan_cancelled||!is_llm) return;
-    orphan_cancelled=true;
-    post_slot_cancel(upstream,id_slot);
-  };
+  bool client_gone=false;
   // Preserve transparent SSE/chunked framing, request bodies, and cancellation.
   std::ostringstream request;request<<r.method<<" "<<r.path<<" HTTP/1.1\r\nHost: 127.0.0.1:"<<upstream<<"\r\n";
   for(auto &kv:r.headers){
@@ -498,16 +404,12 @@ static void proxy(int fd){
     }
   }
   request<<"X-Mag-Audit-Id: "<<id<<"\r\nConnection: close\r\nContent-Length: "<<forwarded.size()<<"\r\n\r\n";
-  if(is_llm) live_up_set(lane,up);
   bool wrote=write_all(up,request.str())&&write_all(up,forwarded);
   std::string full;full.reserve(8192);bool aborted=!wrote;size_t received=0;
   auto last_byte=std::chrono::steady_clock::now();
   const auto gateway_budget=std::chrono::seconds(std::clamp(number("MAG_GATEWAY_DEADLINE_S",3700),1,86400));
   const auto gateway_idle=std::chrono::seconds(std::clamp(number("MAG_GATEWAY_IDLE_S",75),1,3600));
-  // A finished reply is not an orphan. Cancelling when the client closes
-  // after the body arrived wiped the slot (the test saw one extra
-  // /slots/0?action=cancel per backend). Prefill still has no complete
-  // message, so a client that leaves then is cancelled.
+  // A client that closes after the whole reply arrived did not break it off.
   auto response_complete=[&](){
     auto sep=full.find("\r\n\r\n");
     if(sep==std::string::npos) return false;
@@ -533,8 +435,8 @@ static void proxy(int fd){
         // A stalled upstream with a client that stays connected used to spin
         // here forever. Idle is silence on non-LLM probes. LLM/prefill is
         // silent for minutes while the client is still there; keep_task must
-        // not apply the 75s idle. A client that already left is cancelled
-        // above. The overall deadline still caps a stream that never ends.
+        // not apply the 75s idle. A client that already left ends the request
+        // below. The overall deadline still caps a stream that never ends.
         auto now=std::chrono::steady_clock::now();
         if(now-started>=gateway_budget||(!keep_task&&now-last_byte>=gateway_idle)){
           aborted=true;break;
@@ -550,7 +452,7 @@ static void proxy(int fd){
         if(full.size()<64*1024*1024)full.append(b,(size_t)std::min((size_t)n,(size_t)(64*1024*1024-full.size())));
         const bool done=response_complete();
         if(!write_all(fd,std::string(b,(size_t)n))){
-          if(!done) cancel_orphan();
+          client_gone=!done;
           aborted=true;break;
         }
         if(done) break;
@@ -558,20 +460,17 @@ static void proxy(int fd){
       if(pfd[1].revents&(POLLIN|POLLHUP|POLLERR)){
         char probe;ssize_t n=recv(fd,&probe,1,MSG_PEEK|MSG_DONTWAIT);
         if(n==0||(n<0&&errno!=EAGAIN&&errno!=EWOULDBLOCK)){
-          // The reply already reached the client. Closing afterwards is
-          // normal and must not drop the slot.
+          // The reply already reached the client. Closing afterwards is normal.
           if(response_complete()) break;
-          cancel_orphan();
-          aborted=true;break;
+          client_gone=aborted=true;break;
         }
       }
     }
   }
-  live_up_clear(lane,up);
   shutdown(up,SHUT_RDWR);close(up);
   if(!quiet){
     Val v=Val::object();v["type"]=is_llm?"llm_response":"http_response";v["id"]=id;v["caller"]=caller;v["path"]=r.path;v["model_variant"]=selected;
-    v["aborted"]=aborted;v["client_disconnected"]=aborted||orphan_cancelled;v["duration_s"]=std::chrono::duration<double>(std::chrono::steady_clock::now()-started).count();
+    v["aborted"]=aborted;v["client_disconnected"]=client_gone;v["duration_s"]=std::chrono::duration<double>(std::chrono::steady_clock::now()-started).count();
     v["bytes"]=(double)received;
     auto sep=full.find("\r\n\r\n");if(sep!=std::string::npos){
       std::string headers=full.substr(0,sep);std::istringstream h(headers);std::string prot;int status=0;h>>prot>>status;v["status"]=status;
@@ -596,7 +495,6 @@ int main(){
     cfg.room=RoomModel::from_env();
     if(!cfg.room.enabled()||cfg.room.backends.empty())throw std::runtime_error("MAG_ROOM_MODEL_ID/PORTS missing (fail closed)");
     cfg.logs=env("MAG_AUDIT_LOG_DIR",cfg.logs);cfg.secrets=env("MAG_AUDIT_SECRETS_FILE",cfg.secrets);
-    release_orphan_upstreams();
     int public_fd=server(cfg.listen);
     Val start=Val::object();start["type"]="gateway";start["event"]="start";start["upstream"]=cfg.room.id;audit(start);
     for(;;){

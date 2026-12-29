@@ -60,6 +60,26 @@ sudo ops/hardware/migrate.sh hold --yes
 
 5. Rechner herunterfahren, Sicherungsplatte abziehen.
 
+### Umzug ohne Sicherungsplatte
+
+Die SSD zieht einfach um, keine Sicherung auf einem anderen Datenträger. Auf der SSD bleibt nur der Stand davor
+(`/var/lib/mag-hardware/before`, mit Markierung `local-only`): Hardware, Einstellungen, Paketliste, VM-Definitionen
+und die bisherige llama.cpp-Laufzeit. Mehr braucht `rollback.sh old` nicht. Prüfsummen der Kern-Daten gibt es dann nicht, `accept` meldet sie als OPEN.
+**Ein Defekt der SSD ist so nicht abgesichert.** Alle übrigen Prüfungen bleiben (Training, Idol, VMs, `--yes`).
+
+Vor dem Ausschalten, im Checkout `~/mag-stack` (Schritte 1, 3 und 4 oben, ohne Platte):
+
+```bash
+cd ~/mag-stack
+sudo ops/hardware/migrate.sh check --local-only     # muss mit „Bereit“ enden; WARN zur fehlenden Sicherung
+sudo ops/hardware/migrate.sh backup --local-only    # Sekunden; nur der Stand davor, auf der SSD
+sudo ops/hardware/migrate.sh hold --yes
+sudo poweroff
+```
+
+Nach dem Umbau, ebenfalls aus `~/mag-stack`: genau wie in C (`preflight`, `drivers --yes`, Neustart, `preflight`, `runtime`,
+`configure`, `start`, `accept`). Zurück geht es wie in E, außer bei „SSD defekt“: Dafür gibt es keine Sicherung.
+
 ## B. Umbau
 
 1. RAM in alle acht Kanäle (Reihenfolge im Handbuch), CPU, Kühler. **Zuerst ohne GPUs starten.**

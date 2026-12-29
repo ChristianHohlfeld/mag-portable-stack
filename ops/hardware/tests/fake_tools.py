@@ -95,11 +95,13 @@ def virsh():
     line = " ".join(args)
     vms = FAKE / "vms"
     if "shutdown" in args:
-        vms.write_text("")
+        if not (FAKE / "break/vm-stays").exists():
+            vms.write_text("")
     elif "dumpxml" in args:
         print("<domain/>")
     elif "--with-managed-save" in args:
-        pass
+        if (FAKE / "break/managed-save").exists():
+            print("magbot-agent1")
     elif "list" in args:
         print("magbot-agent1" if "--all" in line else vms.read_text().strip())
 

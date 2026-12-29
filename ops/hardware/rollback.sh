@@ -11,7 +11,7 @@
 # everything that computes stays held until migrate.sh release on the old one),
 # or on the old board after the disk is back. Chats, VMs, models, jobs and
 # Kern's data are never changed; they are in the backup if a disk is lost
-# (ops/backup/system-restore.sh).
+# (ops/backup/system-restore.sh), and nowhere else after "backup --local-only".
 set -euo pipefail
 HERE=$(cd -- "$(dirname -- "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
 REPO=$(cd -- "$HERE/../.." && pwd)

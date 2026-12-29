@@ -5,6 +5,8 @@
 #   before the conversion, on the old hardware
 #     migrate.sh check                 what is missing for the move (reads only)
 #     migrate.sh backup                the whole host with models and Kern's data to another disk
+#     migrate.sh check|backup --local-only
+#                                      no backup disk: only the state before, on this SSD, for rollback.sh
 #     migrate.sh hold --yes            last step: the services end, and what computes stays off at the next start
 #   after it, on the new hardware
 #     migrate.sh preflight [counts]    the hardware against what was ordered (reads only)
@@ -32,8 +34,12 @@ REPO=$(cd -- "$HERE/../.." && pwd)
 source "$HERE/migrate-lib.sh"
 verb=${1:-status}; (( $# == 0 )) || shift
 
-yes=0 rest=()
-for a in "$@"; do if [[ $a == --yes ]]; then yes=1; else rest+=("$a"); fi; done
+yes=0 local_only=0 rest=()
+for a in "$@"; do
+  case $a in --yes) yes=1 ;; --local-only) local_only=1 ;; *) rest+=("$a") ;; esac
+done
+[[ $local_only == 0 || $verb == check || $verb == backup ]] || stop '--local-only gilt nur für check und backup.'
+NO_BACKUP='Ohne Sicherung auf einem anderen Datenträger: ein Defekt der SSD ist dann nicht abgesichert, Chats, VMs, Modelle und Kern-Daten wären verloren.'
 confirm() { (( yes )) || stop "$1 Mit --yes bestätigen."; }
 
 p_check() {
@@ -44,6 +50,7 @@ p_check() {
   if training; then fail 'ein Kern-Training läuft'; else ok 'kein Kern-Training'; fi
   if idol_busy; then fail 'Idol rechnet oder hat Wartende'; else ok 'Idol ruht'; fi
   if [[ -n $(backup_target) ]]; then ok "Sicherungsziel $(backup_target)"
+  elif (( local_only )); then warn "$NO_BACKUP"
   else fail 'kein Sicherungsziel auf einem anderen Datenträger: unter /mnt/mag-backup einhängen oder MAG_SYSTEM_REPO in /etc/mag-backup/system.env setzen'; fi
   if grep -qE '^[[:space:]]*/dev/(sd|nvme|vd)' "$R/etc/fstab"; then fail '/etc/fstab nennt Gerätenamen; auf dem neuen Board heißen sie anders (UUID benutzen)'; else ok 'fstab hängt nicht an Gerätenamen'; fi
   if [[ -e $R/boot/efi/EFI/BOOT/BOOTX64.EFI ]]; then ok 'Startdatei EFI/BOOT/BOOTX64.EFI: das neue Board findet die SSD ohne Eintrag'
@@ -58,15 +65,16 @@ p_check() {
   echo; echo 'Hardware, wie sie jetzt ist:'
   hw check --profile host --mi50 0 --m10 0 --nvme 0 --cores 1 --ram-gib 1 || :
   (( ! bad )) || { echo; echo 'Noch nicht bereit (FAIL oben).'; return 1; }
-  echo; echo 'Bereit. Weiter mit: migrate.sh backup'
+  if (( local_only )); then echo; echo 'Bereit. Weiter mit: migrate.sh backup --local-only'
+  else echo; echo 'Bereit. Weiter mit: migrate.sh backup'; fi
 }
 
 p_backup() {
   ! training || stop 'ein Kern-Training läuft; seine Daten ändern sich gerade.'
-  [[ -n $(backup_target) ]] || stop 'kein Ziel auf einem anderen Datenträger (migrate.sh check sagt, wie).'
+  (( local_only )) || [[ -n $(backup_target) ]] || stop 'kein Ziel auf einem anderen Datenträger (migrate.sh check sagt, wie).'
   if on_new_hardware; then stop 'das ist schon die neue Hardware; der Stand davor wird nicht überschrieben.'; fi
   # The state before, as files of its own: what rollback.sh puts back.
-  local new="$STATE/before.next" old
+  local new="$STATE/before.next"
   rm -rf "$new"; install -d -m 0700 "$new"
   hw detect > "$new/hardware.json"
   local f
@@ -80,6 +88,16 @@ p_backup() {
   for d in $(virsh -q list --all --name | grep '^magbot-' || :); do virsh dumpxml --inactive "$d" > "$new/$d.xml"; done
   local bin; bin=$(runtime_bin)
   [[ ! -x $bin/llama-server ]] || cp -a "$bin" "$new/runtime-bin"
+  if (( local_only )); then
+    # Only what rollback.sh needs, on this disk; no checksums of Kern's data (gigabytes).
+    date -u +%FT%TZ > "$new/local-only"
+    keep_before "$new"
+    done_ backup
+    echo "Der Stand davor liegt in $STATE/before (nur auf dieser SSD)."
+    echo "$NO_BACKUP"
+    echo 'Weiter mit: migrate.sh hold --yes, unmittelbar vor dem Umbau.'
+    return
+  fi
   echo 'Prüfsummen der Kern-Daten (nur gelesen) ...'
   kern_files | xargs -0r sha256sum > "$new/kern.sha256"
   # Now the whole host, models and Kern's checkpoints with it.
@@ -88,15 +106,21 @@ p_backup() {
   want=$(wc -l < "$new/kern.sha256")
   have=$(kern_in_snapshot)
   (( have >= want )) || stop "in der Sicherung liegen $have von $want Kern-Dateien"
-  if [[ -e $STATE/before ]]; then old="$STATE/before.$(date +%Y%m%d-%H%M%S)"; mv "$STATE/before" "$old"; echo "älterer Stand: $old"; fi
-  mv "$new" "$STATE/before"
+  keep_before "$new"
   done_ backup
   echo "Gesichert nach $(backup_target), $want Kern-Dateien mit Prüfsumme. Nicht darin: die H3-Gewichte (Lizenz; sie bleiben auf der SSD) und Zwischenspeicher."
   echo 'Weiter mit: migrate.sh hold --yes, unmittelbar vor dem Umbau.'
 }
 
+# The new state before in its place; an older one is kept beside it.
+keep_before() {
+  local old
+  if [[ -e $STATE/before ]]; then old="$STATE/before.$(date +%Y%m%d-%H%M%S)"; mv "$STATE/before" "$old"; echo "älterer Stand: $old"; fi
+  mv "$1" "$STATE/before"
+}
+
 p_hold() {
-  is_done backup || stop 'erst migrate.sh backup.'
+  is_done backup || stop 'erst migrate.sh backup (ohne Platte dafür: migrate.sh backup --local-only).'
   if on_new_hardware; then stop 'das ist schon die neue Hardware.'; fi
   ! training || stop 'ein Kern-Training läuft.'
   ! idol_busy || stop 'Idol rechnet oder hat Wartende; ein Auftrag geht vor.'
@@ -269,6 +293,7 @@ p_accept() {
     if [[ ! -s $STATE/before/kern.sha256 ]]; then row OPEN 'Kern-Daten: keine Prüfsummen von vorher'
     elif sha256sum --quiet -c "$STATE/before/kern.sha256" >/dev/null 2>&1; then row ok "Kern-Daten unverändert ($(wc -l < "$STATE/before/kern.sha256") Dateien)"
     else row WARN 'Kern-Daten sind nicht mehr die von vorher (nach einem neuen Training ist das so; sonst aus der Sicherung prüfen)'; fi
+    [[ ! -e $STATE/before/local-only ]] || row OPEN "$NO_BACKUP"
     row OPEN 'Eine echte Frage im Chat jedes Bots, Stop mitten in einer Antwort, Diktat, Browser der VM, ein Bild (Idol)'
     row OPEN 'Temperatur und Leistung unter Dauerlast (jede Karte, CPU, Netzteil), danach PCIe- und ECC-Zähler: migrate.sh preflight'
     row OPEN 'Geschwindigkeit: migrate.sh bench --yes long ... ; vorher gilt kein Ziel als erreicht'
@@ -305,7 +330,9 @@ p_bench() {
 p_status() {
   local p
   for p in backup hold preflight drivers runtime configure start accept; do
-    if is_done "$p"; then echo "erledigt  $p ($(cat "$STATE/done/$p"))"; else echo "offen     $p"; fi
+    if is_done "$p"; then
+      echo "erledigt  $p ($(cat "$STATE/done/$p"))$([[ $p != backup || ! -e $STATE/before/local-only ]] || echo ', nur lokal: keine Sicherung')"
+    else echo "offen     $p"; fi
   done
   [[ ! -e $R$HOLD ]] || echo "ANGEHALTEN seit $(cat "$R$HOLD"): Modell und Idol starten nicht (migrate.sh start oder release)"
   if [[ -e $R/etc/mag-stack/hardware.json ]]; then
@@ -318,5 +345,5 @@ case $verb in
   check|backup|hold|preflight|drivers|runtime|configure|start|accept|bench|release|status)
     [[ $verb == status || $verb == check || $verb == bench ]] || lock
     "p_$verb" ${rest[@]+"${rest[@]}"} ;;
-  *) sed -n '2,31p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  *) sed -n '2,29p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

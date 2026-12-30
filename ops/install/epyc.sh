@@ -1,14 +1,31 @@
 # shellcheck shell=bash
 # Sourced by run.sh. A fresh EPYC installation never needs the old machine's
 # manifest or /var/lib/mag-hardware/before. Use the same tests as the move.
-p_hardware() {
-  local hw=$REPO/ops/hardware/mag_hw.py manifest=$DONE/initial-models.json
-  if (( EPYC )); then
-    [[ $OWNER == chris ]] || stop 'The pinned upstream teacher uses User=chris. Supply that account for the EPYC installation.'
+fresh_memory() {
     [[ -s /etc/mag-stack/memory-passed && ! -L /etc/mag-stack/memory-passed &&
        $(stat -c '%u:%a' /etc/mag-stack/memory-passed) == 0:600 &&
        $(cat /etc/mag-stack/memory-passed) == "$(cat /proc/sys/kernel/random/boot_id)" ]] ||
       stop 'Confirm successful offline memory test first (docs/REBUILD.md)'
+}
+
+fresh_evidence() {
+  local -a files=("$DONE/binding" /etc/mag-stack/hardware.json /etc/mag-stack/memory-passed "$DONE/probe-hip.jsonl")
+  if (( M10 )); then files+=("$DONE/probe-cuda.jsonl"); fi
+  sha256sum "${files[@]}"
+}
+
+fresh_verify() {
+  fresh_memory
+  [[ -f $DONE/gpu && -s $DONE/gpu.sha256 ]] && fresh_evidence | cmp -s - "$DONE/gpu.sha256" ||
+    stop 'GPU proof missing or obsolete. Repeat from gpu in a maintenance window.'
+  python3 -I "$REPO/ops/hardware/mag_hw.py" boot
+}
+
+p_hardware() {
+  local hw=$REPO/ops/hardware/mag_hw.py manifest=$DONE/initial-models.json
+  if (( EPYC )); then
+    [[ $OWNER == chris ]] || stop 'The pinned upstream teacher uses User=chris. Supply that account for the EPYC installation.'
+    fresh_memory
     local kernel
     kernel=$(uname -r)
     DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
@@ -51,6 +68,10 @@ p_hardware() {
 
 p_gpu() {
   (( EPYC )) || return 0
+  rm -f "$DONE/gpu.sha256"
+  fresh_memory
+  [[ -e $DONE/hardware ]] || stop 'Complete hardware setup first'
+  python3 -I "$REPO/ops/hardware/mag_hw.py" boot
   local backend count devices env_lines log
   local -a settings
   for backend in hip cuda; do
@@ -64,8 +85,11 @@ p_gpu() {
     mapfile -t settings <<< "$env_lines"
     log="$DONE/probe-$backend.jsonl"
     as_owner env "${settings[@]}" "$(mag_render "$REPO/ops/models/models.json" | jq -r '.runtime | .dir+"/"+.rev')/$backend/bin/gpu-probe" 0 | tee "$log"
+    python3 -I "$REPO/ops/hardware/probe-proof.py" "$devices" "$log"
     jq -se --argjson n "$count" 'length==$n and all(.[];.ok==true)' "$log" >/dev/null
   done
+  fresh_evidence > "$DONE/gpu.sha256.next"
+  mv -T "$DONE/gpu.sha256.next" "$DONE/gpu.sha256"
 }
 
 p_peripherals() {
@@ -81,7 +105,7 @@ p_peripherals() {
 p_kern() {
   (( EPYC )) || return 0
   [[ -f /etc/mag-stack/teacher-acl-reviewed ]] || stop 'Review teacher ACLs first (docs/REBUILD.md)'
-  python3 -I "$REPO/ops/hardware/mag_hw.py" boot
+  fresh_verify
   bash "$REPO/ops/install/live.sh" epyc
   bash "$REPO/ops/install/kern.sh" start
   python3 -I "$REPO/ops/install/teacher-serve.py"
@@ -93,6 +117,7 @@ p_network() {
 
 p_validate() {
   bash "$REPO/ops/health.sh"
+  if (( EPYC )); then fresh_verify; fi
   local u vm deadline=$((SECONDS+7200))
   for u in mag-120 mag-audit-gateway mag-audit-webproxy mag-modeld mag-stt mag-browser-webrtc gitea nginx tailscaled mag-hw; do
     systemctl is-active --quiet "$u.service" || stop "$u is not running"

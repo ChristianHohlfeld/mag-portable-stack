@@ -2,12 +2,19 @@
 # Never on the deployment host. Build for Ubuntu GA in a disposable container,
 # never load a module or bind host devices. Missing ZIP remains an open finding.
 set -euo pipefail
-[[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted && $EUID != 0 ]] || exit 77
+[[ $EUID != 0 ]] || exit 77
+if [[ $# == 0 ]]; then
+  [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted ]] || exit 77
+else
+  [[ $# == 2 && $1 == --local-zip && -f $2 ]] || exit 64
+fi
 dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
 source_dir=$PWD/ops/network/ugreen
 url=$(sed -n 's/^url=//p' "$source_dir/build.sh")
-if ! curl --proto '=https' --proto-redir '=https' --max-time 45 -fsSL "$url" -o "$dir/ugreen.zip"; then
+if [[ $# == 2 ]]; then
+  cp -- "$2" "$dir/ugreen.zip"
+elif ! curl --referer https://www.lulian.cn/download/462.html --proto '=https' --proto-redir '=https' --max-time 45 -fsSL "$url" -o "$dir/ugreen.zip"; then
   echo '::warning::UGREEN download unavailable. DKMS installation NOT verified. Keep hardware sign-off blocked.'
   exit 0
 fi

@@ -44,7 +44,10 @@ if [[ $1 == build ]]; then
   if [[ ! -d $work/.git ]]; then
     [[ ! -e $work || -z $(ls -A "$work") ]] || fail 'Refusing to overwrite an existing teacher'
     install -d -o "$MAG_OWNER" -g "$MAG_OWNER" "$work"
-    as_owner git clone --no-checkout https://github.com/ChristianHohlfeld/kernengine.de.git "$work"
+    as_owner git init -q "$work"
+  fi
+  if ! as_owner git -C "$work" rev-parse --verify HEAD >/dev/null 2>&1; then
+    as_owner git -C "$work" fetch --no-tags --depth=1 https://github.com/ChristianHohlfeld/kernengine.de.git "$rev"
     as_owner git -C "$work" checkout -q --detach "$rev"
   fi
   [[ $(as_owner git -C "$work" rev-parse HEAD) == "$rev" ]] || fail 'Existing checkout differs. Preserve the trainer.'
@@ -101,6 +104,14 @@ install -m 0440 "$tmp/hooks" /etc/sudoers.d/kern-lehrer
 bash "$here/resume-guard.sh"
 systemctl disable mag-lehrer-update.timer
 [[ ! -e /etc/mag-stack/allow-kern-updates ]]
+# Also gate a direct restart after an interrupted installation.
+REPO=$(cd "$here/../.." && pwd)
+DONE=/var/lib/mag-install
+M10=${MAG_M10_CHIPS:-4}
+stop() { fail "$@"; }
+source "$here/epyc.sh"
+fresh_verify
+bash "$here/live.sh" epyc
 rm -f "$install_hold"
 systemctl start mag-lehrer.service
 check

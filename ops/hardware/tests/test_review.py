@@ -113,6 +113,39 @@ class Review(unittest.TestCase):
         (self.h.root/'var/lib/mag-hardware/before/recovery.sha256').write_bytes(b'')
         self.migrate('hold','--yes',fails='Kern')
 
+    def test_05_each_partial_guard_aborts(self):
+        # Reconstruct each persistent boundary of guard_kern, including
+        # marker-only states before systemd has been asked to reload.
+        self.teacher()
+        self.flag('virsh')
+        self.migrate('backup','--local-only',fails='virsh')
+        root = self.h.root
+        files = [root/'var/lib/mag-hardware/guard.owner',root/'etc/mag-stack/kern-hold',
+                 root/'etc/mag-stack/update-hold']
+        files += [root/('etc/systemd/system.control/'+name+'.d/95-mag-move.conf')
+                  for name in ('mag-lehrer.service','mag-lehrer-update.service','mag-lehrer-update.timer')]
+        boundaries = [(f,f.read_bytes()) for f in files]
+        self.migrate('abort','--yes')
+        for n in range(1,len(files)+1):
+            with self.subTest(writes=n):
+                for f,body in boundaries[:n]:
+                    f.write_bytes(body)
+                self.migrate('abort','--yes')
+                self.assertFalse(any(f.exists() for f in files))
+
+    def test_01_checked_identity_recovery(self):
+        self.migrate('backup','--local-only')
+        base_dir = self.h.root/'var/lib/mag-hardware'
+        old = base_dir/'before/hardware.json'
+        content = old.read_bytes()
+        old.unlink()
+        self.migrate('recover-id','--yes')
+        self.assertEqual(old.read_bytes(),content)
+        old.unlink()
+        (base_dir/'origin.json').write_bytes(content+b' ')
+        self.migrate('recover-id','--yes',fails='origin.json')
+        self.assertFalse(old.exists())
+
     def test_05_timer(self):
         self.teacher()
         (self.h.root/'fake/active/mag-lehrer-update.timer').touch()

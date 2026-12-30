@@ -15,7 +15,7 @@ identify() {
     [[ $MACHINE == intel ]] || stop 'Identität des Altgeräts fehlt'
     return
   fi
-  [[ -s $before && ! -L $before ]] && cmp -s "$before" "$STATE/origin.json" &&
+  [[ -s $before && ! -L $before && ! -L $STATE/origin.json && ! -L $STATE/origin.sha256 ]] && cmp -s "$before" "$STATE/origin.json" &&
     [[ $(identity "$before") == intel ]] || stop 'Identität fehlt oder beschädigt. Lokale Kopie prüfen.'
   (cd "$STATE" && sha256sum --quiet -c origin.sha256) || stop 'Identität ungesichert'
 }
@@ -23,7 +23,7 @@ on_new_hardware() { [[ $MACHINE == epyc ]]; }
 atomic() { local dest=$1; cat > "$dest.next" && mv -T "$dest.next" "$dest"; }
 invalidate() {
   local p
-  for p in "$@" accept; do undone "$p"; done
+  for p in accept "$@"; do undone "$p"; done
   rm -f "$STATE/accept.boot" "$STATE/accept.json"
 }
 fingerprint() {

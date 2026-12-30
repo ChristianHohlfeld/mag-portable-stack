@@ -9,11 +9,98 @@ OPS = Path(__file__).resolve().parents[2]
 
 
 class Review(unittest.TestCase):
+    def test_02_fresh_memory_proof(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            script = (OPS/'install/epyc.sh').read_text()
+            script = script.replace('/etc/mag-stack/',tmp+'/').replace('/proc/sys/kernel/random/boot_id',tmp+'/boot')
+            script = script.replace('== 0:600','== '+str(os.getuid())+':600')
+            (root/'epyc.sh').write_text(script)
+            for name in ['binding','hardware.json','probe-hip.jsonl','probe-cuda.jsonl','gpu','boot','memory-passed']:
+                (root/name).write_text('first')
+                (root/name).chmod(0o600)
+            def run(command):
+                return subprocess.run(['bash','-euc',
+                    'set -o pipefail; source "$DONE/epyc.sh"; stop(){ exit 3; }; python3(){ :; }; '+command],
+                    env=dict(os.environ,DONE=tmp,REPO=tmp,M10='4')).returncode
+            self.assertEqual(run('fresh_evidence > "$DONE/gpu.sha256"; fresh_verify'),0)
+            for name in ['boot','memory-passed','hardware.json','probe-hip.jsonl','probe-cuda.jsonl','binding']:
+                with self.subTest(name=name):
+                    (root/name).write_text('changed')
+                    self.assertNotEqual(run('fresh_verify'),0)
+                    (root/name).write_text('first')
+            (root/'gpu').unlink()
+            self.assertNotEqual(run('fresh_verify'),0)
+            self.assertIn('fresh_verify',script.split('p_kern() {')[1].split('p_network()')[0])
+            self.assertIn('fresh_verify',script.split('p_validate() {')[1])
+
     def test_08_interrupted_enable(self):
         script = (OPS/'install/kern.sh').read_text()
         self.assertIn('install-hold',script.split('mag-root-install.sh')[0])
         self.assertLess(script.index('resume-guard.sh'),script.index('rm -f "$install_hold"'))
         self.assertIn('verify-teacher',script.split('if systemctl is-active --quiet mag-lehrer.service')[0])
+
+    def test_08_boot_conditions_after_enable(self):
+        # Execute the install barrier, then simulate losing the installer right
+        # after upstream enable. No unit manager or host directory is used.
+        script = (OPS/'install/kern.sh').read_text()
+        barrier = script[script.index('install_hold='):script.index('# No automatic fetches')]
+        with tempfile.TemporaryDirectory() as tmp:
+            subprocess.run(['bash','-ec','systemctl(){ :; }\n' + barrier.replace('/etc/',tmp+'/etc/')],check=True)
+            marker = Path(tmp)/'etc/mag-stack/teacher-install-hold'
+            self.assertTrue(marker.exists())
+            for unit in ('mag-lehrer.service','mag-lehrer-update.service','mag-lehrer-update.timer'):
+                drop = Path(tmp)/'etc/systemd/system'/(unit+'.d')/'70-install.conf'
+                condition = drop.read_text().splitlines()[1]
+                self.assertEqual(condition, 'ConditionPathExists=!'+str(marker))
+                import shutil
+                if shutil.which('systemd-analyze'):
+                    check = subprocess.run(['systemd-analyze','condition',condition],capture_output=True)
+                    self.assertNotEqual(check.returncode,0)
+            marker.unlink()
+            if shutil.which('systemd-analyze'):
+                subprocess.run(['systemd-analyze','condition',condition],capture_output=True,check=True)
+
+    def test_12_retry_after_checkout_and_pip(self):
+        script = (OPS/'idol/env/setup.sh').read_text()
+        part = script[script.index('# pip is'):script.index('# 4. Weights')]
+        with tempfile.TemporaryDirectory() as tmp:
+            # Empty venv left by a half-complete pip. Both Git pins present.
+            root = Path(tmp)
+            for path in ('venv/bin/python','idol-sdk/.git/config','triposg/src/.git/config'):
+                (root/path).parent.mkdir(parents=True,exist_ok=True)
+                (root/path).touch()
+            runner = r'''
+wheels=() here=. IDOL_SDK_COMMIT=pin TRIPOSG_COMMIT=pin
+install(){ :; }
+as(){
+  case "$*" in
+    *"rev-parse"*) echo pin ;;
+    *"apply -R"*) test -e "$BASE/patched" ;;
+    *" apply "*) touch "$BASE/patched" ;;
+    *"pip install"*) echo pip >> "$BASE/pip"; test "$FAIL" = 0 ;;
+  esac
+}
+'''
+            for fail in ['1','0','0']:
+                result = subprocess.run(['bash','-ec',runner+part],env=dict(os.environ,BASE=tmp,FAIL=fail))
+                self.assertEqual(result.returncode,int(fail))
+            self.assertTrue((root/'patched').exists())
+            self.assertEqual(len((root/'pip').read_text().splitlines()),7)
+
+    def test_12_recheck_even_if_all_peripherals_marked(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            stub = root/'ops/host/install.sh'
+            stub.parent.mkdir(parents=True)
+            stub.write_text('echo "$1"; [[ $1 != "$FAIL" ]]\n')
+            for part in ('gateway','phone','video','vision'):
+                (root/('peripheral-'+part)).touch()
+            for fail in ('video','', ''):
+                result = subprocess.run(['bash','-ec','source "$1"; p_peripherals','test',str(OPS/'install/epyc.sh')],
+                    env=dict(os.environ,EPYC='1',REPO=tmp,DONE=tmp,FAIL=fail),text=True,capture_output=True)
+                self.assertEqual(result.returncode,int(bool(fail)))
+                self.assertEqual(result.stdout.split(),['gateway','phone','video']+([] if fail else ['vision']))
 
     def test_12_failed_retry(self):
         script = (OPS/'install/run.sh').read_text()

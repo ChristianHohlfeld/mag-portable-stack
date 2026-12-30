@@ -155,8 +155,10 @@ def build(backend):
     if backend:
         probe = b / "gpu-probe"
         ok = "false" if (FAKE / "break" / f"card-{backend}").exists() else "true"
-        probe.write_text('#!/bin/bash\nn=${ROCR_VISIBLE_DEVICES:-$CUDA_VISIBLE_DEVICES}\n'
-                         f'for u in ${{n//,/ }}; do echo "{{\\"ok\\":{ok}}}"; done\n[[ {ok} == true ]]\n')
+        hw = json.loads(subprocess.check_output([sys.executable, "-I", str(REPO/"ops/hardware/mag_hw.py"),"detect"]))
+        rows = [json.dumps(dict(device=i,pci=p,ok=ok=="true",tested_mib=256,wrong_words=0))
+                for i,p in enumerate(g["pci"] for g in hw["gpus"] if g["kind"]=={"hip":"mi50","cuda":"m10"}[backend])]
+        probe.write_text("#!/bin/bash\ncat <<'EOF'\n"+"\n".join(rows)+"\nEOF\n"+ok+"\n")
         probe.chmod(0o755)
 
 

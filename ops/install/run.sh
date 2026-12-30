@@ -177,8 +177,10 @@ p_secrets() {
     missing+=("/var/lib/magbot/room/access.json: copy $TPL/access.json and put the Tailscale login(s) of the owner in \"owners\" (chown magbot:magbot, 0640)")
   elif ! jq -e '.owners | type=="array" and length>0 and all(.[];type=="string" and length>0)' /var/lib/magbot/room/access.json >/dev/null; then
     missing+=("Invalid owner configuration in access.json")
-  elif jq -e '.owners | any(.[]; .=="owner@example.invalid" or .=="chris@github")' /var/lib/magbot/room/access.json >/dev/null && [[ ${MAG_OWNER_LOGIN_OK:-0} != 1 ]]; then
-    missing+=('access.json still names a template owner; set MAG_OWNER_LOGIN_OK=1 if that is really the login')
+  elif jq -e '.owners | index("owner@example.invalid")' /var/lib/magbot/room/access.json >/dev/null; then
+    missing+=('Replace the template owner in access.json')
+  elif jq -e --arg login "$MAG_REF_OWNER@github" '.owners | index($login)' /var/lib/magbot/room/access.json >/dev/null && [[ ${MAG_OWNER_LOGIN_OK:-0} != 1 ]]; then
+    missing+=('Confirm the reference login locally with MAG_OWNER_LOGIN_OK=1 or replace it')
   fi
   [[ -s /etc/mag-acme/acme-dns.json ]] || (( PROBE )) || missing+=("/etc/mag-acme/acme-dns.json (root 0600): the acme-dns account of $MAG_DOMAIN and $MAG_BOTS_ZONE, see $TPL/acme-dns.json and docs/INSTALL.md (register once: curl -X POST https://auth.acme-dns.io/register, then CNAME _acme-challenge.<name> to its fulldomain)")
   [[ -s /etc/mag-stack/hf-token || $EPYC == 1 ]] || note 'optional: /etc/mag-stack/hf-token (root 0600, a Hugging Face token with access to speridlabs/idol): without it photo to 3D stays off'

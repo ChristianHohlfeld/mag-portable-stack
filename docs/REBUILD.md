@@ -43,6 +43,10 @@ Vor `hardware` den vollständigen fehlerfreien Offline-Speichertest auf der
 endgültigen Bestückung bestätigen. Nur nach bestandenem Test als root mit
 `install -m 0600 /proc/sys/kernel/random/boot_id /etc/mag-stack/memory-passed`.
 Bei einem neuen Boot erneut prüfen. Die Bestätigung ersetzt keine Messung.
+Vor der Lehrerfreigabe und der Abschlussprüfung müssen der Speichertest und
+die GPU-Protokolle zu Boot, Release, Kartenprofil und Plan passen. Bei veraltetem
+Nachweis im Wartungsfenster ohne laufende GPU-Aufträge nach der RAM-Prüfung
+mit `sudo ./install.sh --epyc --from gpu` wiederholen.
 Die Beispielwerte in host.env einschließlich Kontakt und Domains ersetzen.
 Phasenmarken gelten pro Release und Kartenprofil. Eine Wiederholung ab
 einer Phase verwirft alle nachfolgenden Marken vor dem ersten Schreibzugriff
@@ -94,6 +98,13 @@ DKMS-Konfiguration, den Herstellerlink, Archivhash und neun Firmware-Hashes.
 Wenn der Anbieter den Download verschiebt, kann das identische Archiv unter
 `/var/cache/mag/ugreen.zip` bereitgestellt werden. Kein anderer Treiber als
 Ersatz. Abweichende Versionen und Prüfsummen stoppen die Installation.
+Für einen separaten Nachweis auf einer Wegwerfmaschine mit Docker aus dem
+Repo-Stamm als normaler Benutzer
+`bash ops/install/tests/driver.sh --local-zip /pfad/zum/original.zip`
+ausführen. Der Test baut und installiert beide Module in Ubuntu 24.04 ohne
+sie zu laden. Bei nicht erreichbarer Herstellerseite warnt die PR-CI und
+überspringt den Build. In diesem Fall fehlt der Nachweis bis zum erfolgreichen
+separaten Test.
 Ubuntu 24.04 mit GA-Kernel 6.8 verwenden. Erst nach Prüfung des WEXT-Schutzes
 darf der AP starten. Keine Abfragen über alte Wireless Extensions ausführen.
 

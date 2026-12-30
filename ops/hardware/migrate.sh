@@ -351,6 +351,11 @@ p_runtime() {
     hw detect | jq -e 'all(.gpus[] | select(.kind=="mi50"); .power_cap_w>0 and .power_cap_w<=72)' >/dev/null ||
       stop 'MI50-Leistungsgrenze vor Last nicht bestätigt.'
   fi
+  hw detect | jq -e --argjson amd "$(expected mi50)" --argjson nv "$(expected m10)" '
+    .ecc.readable and .ecc.controllers>0 and .ecc.corrected==0 and .ecc.uncorrected==0 and
+    all(.gpus[]; .ready) and
+    ([.gpus[]|select(.kind=="mi50")]|length|.>=$amd and (.==0 or $amd>0)) and
+    ([.gpus[]|select(.kind=="m10")]|length|.>=$nv and (.==0 or $nv>0))' >/dev/null || stop 'ECC oder Kartenbestand vor Last'
   # The builds must know that this is not the processor of the old binaries.
   printf 'MAG_BUILD_CPUS=%s\n' "$cpus" > "$STATE/build.env"; chmod 755 "$STATE"; chmod 644 "$STATE/build.env"
   build ops/models/build-runtime.sh
@@ -369,7 +374,8 @@ p_runtime() {
     mapfile -t env_ <<< "$resolved"
     out="$STATE/probe-$backend.jsonl"
     owner env "${env_[@]}" "$(runtime_bin "$backend")/gpu-probe" 0 | tee "$out" || stop "eine Karte hat den Speichertest nicht bestanden ($out)"
-    jq -se --argjson count "$(tr ',' '\n' <<<"$devices" | wc -l)" 'length==$count and all(.[];.ok==true)' "$out" >/dev/null || stop "nicht jede Karte wurde geprüft ($out)"
+    python3 -I "$HERE/probe-proof.py" "$devices" "$out" || stop 'Speichertest nicht bestanden'
+
   done
   (cd "$STATE" && sha256sum counts.json preflight.boot probe-*.jsonl | atomic probes.sha256)
   done_ runtime
@@ -450,7 +456,7 @@ p_accept() {
     local slots; slots=$(curl --noproxy '*' -fsS --max-time 10 "http://127.0.0.1:$(jq -r .port <<<"$m")/slots" 2>/dev/null | jq length 2>/dev/null || echo 0)
     if [[ $slots == "$(jq -r .slots <<<"$m")" ]]; then row ok "$slots Bot-Plätze antworten"; else row FAIL "$slots Bot-Plätze antworten"; fi
     if teacher_present && [[ ! -e $STATE/kern-permit || -e $R$KLOCK ]]; then
-      if (verify_kern "$STATE/before"); then row ok 'Kern-Kopie und Trainer geprüft'; else row FAIL 'Kern-Stand abweichend'; fi
+      if (generation && verify_kern "$GEN"); then row ok 'Kern-Kopie und Trainer geprüft'; else row FAIL 'Kern-Stand abweichend'; fi
     elif [[ ! -s $STATE/before/kern.sha256 ]]; then row OPEN 'Kern-Daten: keine Prüfsummen von vorher'
     elif sha256sum --quiet -c "$STATE/before/kern.sha256" >/dev/null 2>&1; then row ok "Kern-Daten unverändert ($(wc -l < "$STATE/before/kern.sha256") Dateien)"
     else row WARN 'Kern-Daten sind nicht mehr die von vorher (nach einem neuen Training ist das so; sonst aus der Sicherung prüfen)'; fi

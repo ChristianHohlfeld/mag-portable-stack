@@ -67,6 +67,15 @@ class Outputs(unittest.TestCase):
             install(src,dest)
         self.assertEqual(dest.read_text(),'local')
 
+    def test_probe_coverage(self):
+        verify = runpy.run_path(OPS/'hardware/probe-proof.py')['verify']
+        pci = ['0000:01:00.0','0000:02:00.0']
+        rows = [dict(pci=p,device=i,ok=True,wrong_words=0,tested_mib=256) for i,p in enumerate(pci)]
+        verify(pci,rows)
+        for override in [dict(pci=pci[0]),dict(wrong_words=1),dict(tested_mib=0),dict(device=0),dict(ok=False)]:
+            with self.assertRaises(ValueError):
+                verify(pci,[rows[0],dict(rows[1],**override)])
+
     def test_lease(self):
         check = runpy.run_path(OPS/'network/bambu.py')['lease_ok']
         mac = '02:00:00:00:00:01'

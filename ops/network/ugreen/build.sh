@@ -9,7 +9,7 @@ url=https://download.lulian.cn/2026-drive/UGREEN_AIC-AX900_LinuxDriver_V1.1.zip
 if [[ -f /var/cache/mag/ugreen.zip ]]; then cp /var/cache/mag/ugreen.zip driver.zip
 elif [[ -n ${MAG_UGREEN_URL:-} ]]; then
   curl --proto '=https' --proto-redir '=https' -fLsS --retry 3 "$MAG_UGREEN_URL" -o driver.zip
-else curl --proto '=https' --proto-redir '=https' -fLsS --retry 3 "$url" -o driver.zip; fi
+else curl --referer https://www.lulian.cn/download/462.html --proto '=https' --proto-redir '=https' -fLsS --retry 3 "$url" -o driver.zip; fi
 echo '85d3e0d62d82f874ad3aa3fe12061658aeca570adfeccff526c055a5e6218bd6  driver.zip' | sha256sum -c -
 mkdir unpack
 bsdtar --no-same-owner -xf driver.zip -C unpack

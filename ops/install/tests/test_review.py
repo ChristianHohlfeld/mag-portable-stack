@@ -137,6 +137,8 @@ p_check(){ :; }
             for line in patch.read_text().splitlines():
                 self.assertFalse(line.startswith(" ") and line.strip(), 'Vendor context')
         self.assertTrue((folder/'COPYING').is_file())
+        self.assertIn("make -C drivers/aic8800 KVER=", (folder/"dkms.conf").read_text())
+        self.assertNotIn("exit 0", (OPS/"install/tests/driver.sh").read_text())
 
 
 if __name__ == '__main__':

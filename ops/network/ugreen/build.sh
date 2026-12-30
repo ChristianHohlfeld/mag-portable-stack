@@ -11,19 +11,16 @@ elif [[ -n ${MAG_UGREEN_URL:-} ]]; then
   curl --proto '=https' --proto-redir '=https' -fLsS --retry 3 "$MAG_UGREEN_URL" -o driver.zip
 else curl --referer https://www.lulian.cn/download/462.html --proto '=https' --proto-redir '=https' -fLsS --retry 3 "$url" -o driver.zip; fi
 echo '85d3e0d62d82f874ad3aa3fe12061658aeca570adfeccff526c055a5e6218bd6  driver.zip' | sha256sum -c -
-mkdir unpack
-bsdtar --no-same-owner -xf driver.zip -C unpack
-# Some vendor releases wrap the source tree in another archive.
-for pass in 1 2; do
-  find unpack -type f -path '*/drivers/aic8800/Makefile' -print -quit | grep . >/dev/null && break
-  while IFS= read -r -d '' archive; do
-    dest=$(mktemp -d unpack/inner.XXXXX)
-    bsdtar --no-same-owner -xf "$archive" -C "$dest"
-  done < <(find unpack -type f \( -iname '*.zip' -o -iname '*.tar*' -o -iname '*.tgz' -o -iname '*.7z' \) -print0)
-done
-mapfile -d '' -t found < <(find unpack -type f -path '*/drivers/aic8800/Makefile' -print0)
-[[ ${#found[@]} == 1 ]] || { echo 'Unexpected UGREEN layout'; exit 1; }
-cd "${found[0]%/drivers/aic8800/Makefile}"
+# The pinned ZIP also contains a binary installer and localized PDFs.
+# Extract only the two source trees, independent of the host locale.
+python3 -I - <<'ZIP'
+from zipfile import ZipFile
+with ZipFile('driver.zip') as archive:
+    for member in archive.infolist():
+        if member.filename.startswith(('aic8800_linux_driver/drivers/', 'aic8800_linux_driver/fw/aic8800D80/')):
+            archive.extract(member, 'unpack')
+ZIP
+cd unpack/aic8800_linux_driver
 [[ -z $(find drivers fw -type l -print -quit) ]]
 (cd fw/aic8800D80 && sha256sum --strict -c "$here/firmware.sha256")
 patch -p1 --batch --fuzz=0 < "$here/monitor.patch"

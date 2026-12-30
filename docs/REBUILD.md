@@ -102,9 +102,8 @@ Für einen separaten Nachweis auf einer Wegwerfmaschine mit Docker aus dem
 Repo-Stamm als normaler Benutzer
 `bash ops/install/tests/driver.sh --local-zip /pfad/zum/original.zip`
 ausführen. Der Test baut und installiert beide Module in Ubuntu 24.04 ohne
-sie zu laden. Bei nicht erreichbarer Herstellerseite warnt die PR-CI und
-überspringt den Build. In diesem Fall fehlt der Nachweis bis zum erfolgreichen
-separaten Test.
+sie zu laden. Der PR-Test verlangt den erfolgreichen Download und den Build
+für die installierten Ubuntu-Kernelheader. Ein Ausfall der Quelle stoppt die CI.
 Ubuntu 24.04 mit GA-Kernel 6.8 verwenden. Erst nach Prüfung des WEXT-Schutzes
 darf der AP starten. Keine Abfragen über alte Wireless Extensions ausführen.
 

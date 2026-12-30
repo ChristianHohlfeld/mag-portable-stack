@@ -20,7 +20,7 @@ if [[ ${1:-} == check ]]; then check; exit; fi
 if systemctl is-active --quiet hostapd; then echo 'Existing hostapd. Refusing to replace it.' >&2; exit 1; fi
 kernel=$(uname -r)
 DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-  "linux-headers-$kernel" dkms iw hostapd dnsmasq-base usbutils usb-modeswitch iputils-arping libarchive-tools patch wireless-regdb netplan.io
+  "linux-headers-$kernel" dkms iw hostapd dnsmasq-base usbutils usb-modeswitch iputils-arping python3 patch wireless-regdb netplan.io
 bash "$here/../install/kern.sh" source
 src=/var/lib/mag-install/kern-source/kern/tools/mag-schutz/wext-guard
 guard=mag-wext-guard

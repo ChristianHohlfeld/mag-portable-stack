@@ -1,7 +1,10 @@
 ## UGREEN AX900 V1.1
 
 [Originalarchiv des Herstellers](https://www.lulian.cn/download/462.html).
-AICSemi, Quellkopf © RivieraWaves 2012–2019. Der Hersteller liefert die
+Im Originalarchiv V1.1 tragen die geänderten Dateien aic_priv_cmd.c
+den Hinweis © Aicsemi 2018–2024 und rwnx_main.c © RivieraWaves 2012–2019.
+Beide Kernelmodule nennen GPL. Das ZIP enthält keinen gemeinsamen
+Lizenztext für die angepassten Dateien. Der Hersteller liefert die
 Quellen und die Firmware separat. MODULE_LICENSE belegt keine Erlaubnis,
 das Gesamtarchiv oder die Firmware weiterzuverbreiten.
 

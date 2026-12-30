@@ -12,7 +12,7 @@ sind ohne eine erhaltene Kopie nicht rekonstruierbar.
 - Den regulären Benutzer `chris` mit sudo-Recht anlegen. Die fest eingebundene
   Kern-Version benutzt dieses Konto in ihren Units. Eine über Ethernet erreichbare
   Ubuntu-Installation mit Paketquellen einschließlich universe und multiverse,
-  Git, Python 3, KVM, BMC-Zugang und ausreichend Platz für die gewählten Modelle
+  Git, Python 3, curl für den automatischen Treiberdownload, KVM, BMC-Zugang und ausreichend Platz für die gewählten Modelle
   voraussetzen. Bei Secure Boot müssen die DKMS-Module vertrauenswürdig signiert
   und der Schlüssel auf diesem Board zugelassen sein.
 - An einem Testrechner eigene DNS-Namen und eine eigene Tailnet-Identität
@@ -23,6 +23,8 @@ sind ohne eine erhaltene Kopie nicht rekonstruierbar.
 - Drei MI50 mit je 32 GiB, eine Tesla M10 mit vier Chips, 48 physische Kerne,
   NPS1, 384 GiB Nennkapazität und eine NVMe sind das Prüfprofil. Lüftung und Versorgung
   bereits vor Last und vor dem Setzen der Softwaregrenzen dimensionieren.
+- Eine [private Kopie des UGREEN-Archivs](#wlan) für den Fall bereithalten,
+  dass der Herstellerdownload ausfällt.
 
 ```bash
 git clone https://github.com/ChristianHohlfeld/mag-portable-stack.git ~/mag-stack
@@ -92,12 +94,40 @@ von der Portnummer. Mehrdeutige Routen führen zum Abbruch. Die feste Adresse
 `netplan try` zur Bestätigung. Nur an der Konsole, mit freier Adresse und im
 passenden Netz verwenden. Bei abweichendem Netz DHCP beibehalten.
 
+<a id="wlan"></a>
+
 Der UGREEN AX900 wechselt von a69c:5721, 5723 oder 5724 über den Ladezustand
 zum Betriebsgerät 368b:8d85. `ops/network/ugreen` enthält den Patch,
 DKMS-Konfiguration, den Herstellerlink, Archivhash und neun Firmware-Hashes.
-Wenn der Anbieter den Download verschiebt, kann das identische Archiv unter
-`/var/cache/mag/ugreen.zip` bereitgestellt werden. Kein anderer Treiber als
-Ersatz. Abweichende Versionen und Prüfsummen stoppen die Installation.
+Der EPYC-Preflight prüft das Archiv vor der Paketinstallation. Er nutzt
+zuerst eine ausdrücklich angegebene Datei, dann den lokalen Cache, sonst
+den Herstellerlink mit der zugehörigen Downloadseite als Referenz. Für
+einen eigenen HTTPS-Spiegel kann lokal MAG_UGREEN_URL gesetzt werden.
+Keine signierten Links oder Zugangsdaten ins Repo schreiben.
+
+**Neuaufbau bei HTTP 403 oder ausgefallenem Hersteller**
+
+Die unveränderte Datei unabhängig vom Server privat aufbewahren, etwa
+im eigenen Dateispeicher. Auf dem neuen Rechner außerhalb des Checkouts
+ablegen. Weder alte SSD noch Sicherungsplatte sind nötig. Aus dem
+Repo-Stamm auf dem neuen Ubuntu ausführen.
+
+```bash
+zip="$HOME/Downloads/UGREEN_AIC-AX900_LinuxDriver_V1.1.zip"
+python3 -I ops/network/ugreen/archive.py --check "$zip"
+sudo MAG_UGREEN_ZIP="$zip" ./install.sh --epyc
+```
+
+Der erste Befehl mit Python prüft ohne Schreibzugriff. Der Installer
+übernimmt nur das geprüfte Original (3.942.645 Bytes, SHA-256
+`85d3e0d62d82f874ad3aa3fe12061658aeca570adfeccff526c055a5e6218bd6`)
+atomar als `/var/cache/mag/ugreen.zip` mit Modus 0600. Bei einem zweiten
+Lauf genügt `sudo ./install.sh --epyc`. Ein beschädigter Cache erfordert
+erneut eine gültige explizite Datei. Bei einer falschen oder fehlenden
+Eingabe bricht der Installer mit dem Dateinamen und dem Wiederholungsbefehl
+ab. Nur der Treiberbezug funktioniert damit offline. Der übrige Neuaufbau
+benötigt weiterhin Internet.
+
 Für einen separaten Nachweis auf einer Wegwerfmaschine mit Docker aus dem
 Repo-Stamm als normaler Benutzer
 `bash ops/install/tests/driver.sh --local-zip /pfad/zum/original.zip`

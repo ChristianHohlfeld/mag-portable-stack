@@ -4,12 +4,9 @@ set -euo pipefail
 here=$(cd -- "$(dirname -- "$0")" && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
+python3 -I "$here/archive.py"
 cd "$tmp"
-url=https://download.lulian.cn/2026-drive/UGREEN_AIC-AX900_LinuxDriver_V1.1.zip
-if [[ -f /var/cache/mag/ugreen.zip ]]; then cp /var/cache/mag/ugreen.zip driver.zip
-elif [[ -n ${MAG_UGREEN_URL:-} ]]; then
-  curl --proto '=https' --proto-redir '=https' -fLsS --retry 3 "$MAG_UGREEN_URL" -o driver.zip
-else curl --referer https://www.lulian.cn/download/462.html --proto '=https' --proto-redir '=https' -fLsS --retry 3 "$url" -o driver.zip; fi
+cp /var/cache/mag/ugreen.zip driver.zip
 echo '85d3e0d62d82f874ad3aa3fe12061658aeca570adfeccff526c055a5e6218bd6  driver.zip' | sha256sum -c -
 # The pinned ZIP also contains a binary installer and localized PDFs.
 # Extract only the two source trees, independent of the host locale.

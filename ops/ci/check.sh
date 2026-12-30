@@ -13,6 +13,7 @@ python3 -m py_compile ops/host/*.py ops/host/monitor/*.py ops/host/phone/*/*.py 
 python3 ops/install/tests/test_rebuild.py
 python3 ops/install/tests/test_review.py
 python3 ops/install/tests/outputs.py
+python3 ops/install/tests/test_ugreen.py
 # The normal deployment gate stays offline. A hosted PR runner also tests
 # the exact external supervisor. The adapter verifies its digest before exec.
 if [[ -n ${MAG_TEST_SUPERVISOR:-} ]]; then

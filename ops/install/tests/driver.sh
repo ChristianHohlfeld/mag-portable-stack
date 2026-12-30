@@ -11,21 +11,16 @@ fi
 dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
 source_dir=$PWD/ops/network/ugreen
-url=$(sed -n 's/^url=//p' "$source_dir/build.sh")
-if [[ $# == 2 ]]; then
-  cp -- "$2" "$dir/ugreen.zip"
-else
-  curl --retry 2 --retry-all-errors --referer https://www.lulian.cn/download/462.html --proto '=https' --proto-redir '=https' --max-time 45 -fsSL "$url" -o "$dir/ugreen.zip"
-fi
-echo "85d3e0d62d82f874ad3aa3fe12061658aeca570adfeccff526c055a5e6218bd6  $dir/ugreen.zip" | sha256sum -c -
-docker run --rm -i -v "$dir:/var/cache/mag:ro" -v "$source_dir:/src:ro" ubuntu:24.04 bash -seu <<'CONTAINER'
+if [[ $# == 2 ]]; then export MAG_UGREEN_ZIP=$2; fi
+python3 -I "$source_dir/archive.py" --stage "$dir"
+docker run --rm -i -v "$dir:/input:ro" -v "$source_dir:/src:ro" ubuntu:24.04 bash -seu <<'CONTAINER'
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
 apt-get install -y --no-install-recommends dkms linux-headers-generic build-essential python3 patch kmod
 export MAG_DKMS_KERNEL
 MAG_DKMS_KERNEL=$(ls /lib/modules | grep -- '-generic$' | sort -V | tail -1)
 test -n "$MAG_DKMS_KERNEL"
-if ! bash /src/build.sh; then
+if ! MAG_UGREEN_ZIP=/input/ugreen.zip bash /src/build.sh; then
   tail -80 /var/lib/dkms/mag-bambu-aic8800/1.0.0/build/make.log 2>/dev/null || :
   exit 1
 fi

@@ -11,3 +11,7 @@ vapid*.pem
 **/*vapid*private*
 /models/
 /state/
+
+# Local driver input only. Never redistribute vendor archives.
+UGREEN_AIC-AX900*.zip
+ugreen.zip

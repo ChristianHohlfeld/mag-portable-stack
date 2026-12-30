@@ -84,6 +84,10 @@ p_preflight() {
   note "owner $OWNER ($OWNER_HOME), room https://$MAG_DOMAIN, bots *.$MAG_BOTS_ZONE (/etc/mag-stack/host.env)"
   [[ $REPO == "$OWNER_HOME/mag-stack" ]] || note "WARN: the checkout is $REPO; deploys expect $OWNER_HOME/mag-stack"
   [[ -e /dev/kvm ]] || (( PROBE )) || stop '/dev/kvm is missing: enable virtualisation in the BIOS'
+  if (( EPYC )); then
+    python3 -I "$REPO/ops/network/ugreen/archive.py"
+    unset MAG_UGREEN_ZIP MAG_UGREEN_URL
+  fi
   local nodes cpus
   nodes=$(ls -d /sys/devices/system/node/node[0-9]* 2>/dev/null | wc -l)
   cpus=$(nproc --all)

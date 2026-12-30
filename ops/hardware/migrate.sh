@@ -5,7 +5,7 @@
 #   before the conversion, on the old hardware
 #     migrate.sh prepare --yes         local check, recovery copy and hold (no other disk)
 #     migrate.sh check                 what is missing for the move (reads only)
-#     migrate.sh backup                the whole host with models and Kern's data to another disk
+#     migrate.sh backup                configuration, models and Kern data to another disk
 #     migrate.sh check|backup --local-only
 #                                      no backup disk: only the state before, on this SSD, for rollback.sh
 #     migrate.sh hold --yes            last step: the services end, and what computes stays off at the next start
@@ -27,7 +27,7 @@
 #
 # Every phase can be run again. None restarts the host, touches the Kern
 # trainer, raises a power limit, or deletes data. Tests: MAG_MIGRATE_ROOT is a
-# made-up root with fakes of systemctl, virsh and apt-get in its bin/.
+# made-up root with fakes of systemctl and apt-get in its bin/.
 set -euo pipefail
 HERE=$(cd -- "$(dirname -- "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
 REPO=$(cd -- "$HERE/../.." && pwd)
@@ -46,7 +46,7 @@ confirm() { (( yes )) || stop "$1 Mit --yes bestätigen."; }
 p_check() {
   local bad=0
   ok() { echo "ok    $*"; }; warn() { echo "WARN  $*"; }; fail() { echo "FAIL  $*"; bad=1; }
-  if grep -aq pin-all "$R/usr/local/bin/magbot" 2>/dev/null && grep -q ctx_per_slot "$R$LIB/run.sh" 2>/dev/null; then ok 'der ausgerollte Stand kennt den Hardware-Plan'
+  if grep -q ctx_per_slot "$R$LIB/run.sh" 2>/dev/null; then ok 'der ausgerollte Stand kennt den Hardware-Plan'
   else fail 'der ausgerollte Stand kennt den Hardware-Plan nicht: erst diesen Branch freigeben, mergen und ausrollen'; fi
   if training; then fail 'ein Kern-Training läuft'; else ok 'kein Kern-Training'; fi
   if idol_busy; then fail 'Idol rechnet oder hat Wartende'; else ok 'Idol ruht'; fi
@@ -72,15 +72,19 @@ p_backup() {
   ! training || stop 'ein Kern-Training läuft; seine Daten ändern sich gerade.'
   (( local_only )) || [[ -n $(backup_target) ]] || stop 'kein Ziel auf einem anderen Datenträger (migrate.sh check sagt, wie).'
   identify initial
-  if [[ -d $STATE/before ]] && ! on_new_hardware; then old_config; fi
   if on_new_hardware; then stop 'das ist schon die neue Hardware; der Stand davor wird nicht überschrieben.'; fi
+  if [[ -d $STATE/before ]]; then
+    case $(phase) in backed|released|aborted) ;; *) stop 'Rückweg offen, Stand behalten' ;; esac
+  fi
+  if [[ -d $STATE/before ]]; then old_config; fi
   # The state before, as files of its own: what rollback.sh puts back.
   [[ ! -e $R$HOLD ]] || stop 'bereits angehalten, vorherigen Stand behalten'
   guard_kern
   local new="$STATE/before.next"
   if [[ -e $new ]]; then mv "$new" "$STATE/partial.$(date +%s%N)"; fi
   install -d -m 0700 "$new"
-  hw detect > "$new/hardware.json"
+  hw detect | jq --arg id "$(cat /proc/sys/kernel/random/uuid)" '.move=$id' > "$new/hardware.json"
+  if teacher_present; then cp "$STATE/guard.owner" "$new/guard.owner"; fi
   [[ $(identity "$new/hardware.json") == intel ]] || stop 'Identität'
   capture_services "$new"
   local f
@@ -93,13 +97,16 @@ p_backup() {
   done
   dpkg-query -W -f '${db:Status-Abbrev} ${Package}\n' | awk '$1 == "ii" {print $2}' > "$new/packages.txt"
   grep -E "$NV_PACKAGES" "$new/packages.txt" > "$new/nvidia-packages.txt" || :
-  local d
-  local domains; domains=$(vms --all)
-  for d in $domains; do virsh dumpxml --inactive "$d" > "$new/$d.xml"; done
   local bin; bin=$(runtime_bin)
   save_numa "$new"
   [[ ! -x $bin/llama-server ]] || cp -a "$bin" "$new/runtime-bin"
   save_host "$new"
+  local dst="$new/desired"
+  bash "$REPO/ops/network/stage.sh" move "$dst"
+  bash "$REPO/ops/host/base.sh" move "$dst"
+  install -d "$dst/etc/netplan"
+  (umask 077; printf '%s\n' '# ops/hardware/migrate.sh hold: the ports of another board. rollback.sh removes it.' \
+    'network:' '  version: 2' '  ethernets:' '    zz-mag-any-port:' '      match: {name: "en*"}' '      dhcp4: true' '      optional: true' > "$dst$NETPLAN")
   save_kern "$new"
   if (( local_only )); then
     date -u +%FT%TZ > "$new/local-only"
@@ -112,12 +119,9 @@ p_backup() {
   fi
   echo 'Prüfsummen der Kern-Daten (nur gelesen) ...'
   kern_files | xargs -0r sha256sum > "$new/kern.sha256"
-  # Now the whole host, models and Kern's checkpoints with it.
-  tool ops/backup/system.sh --with-models
-  local have want
-  want=$(wc -l < "$new/kern.sha256")
-  have=$(kern_in_snapshot)
-  (( have >= want )) || stop "in der Sicherung liegen $have von $want Kern-Dateien"
+  # Optional external copy. Never invoke the system/guest backup here.
+  backup_move "$new"
+  local want; want=$(wc -l < "$new/kern.sha256")
   keep_before "$new"
   done_ backup
   echo "Gesichert nach $(backup_target), $want Kern-Dateien mit Prüfsumme. Nicht darin: die H3-Gewichte (Lizenz; sie bleiben auf der SSD) und Zwischenspeicher."
@@ -129,6 +133,7 @@ keep_before() {
   local p
   cp "$1/hardware.json" "$1/origin.json"
   (cd "$1" && sha256sum origin.json | atomic origin.sha256)
+  echo backed > "$1/phase"
   snapshot publish "$1"
   # Compatibility copies. The authoritative pair moves with the generation.
   atomic "$STATE/origin.json" < "$STATE/before/origin.json"
@@ -149,43 +154,26 @@ p_hold() {
   bash "$REPO/ops/network/inputs.sh" || stop 'MAG-BAMBU fehlt'
   if [[ -z $R ]]; then bash "$REPO/ops/network/lan.sh" --tools; fi
   old_config
+  case $(phase) in holding|held|released|backed) ;; *) stop 'Rückweg offen' ;; esac
   snapshot pre-restore
   guard_kern
   verify_kern "$STATE/before"
   python3 -I "$HERE/check-kern.py" "${R:-/}" || stop "Kern-Stand prüfen"
-  # Off at the next start, whatever hardware is there then: the plan is not made yet.
-  install -d "$R/etc/mag-stack"
-  hold_marker
   local u
-  for u in "${HELD[@]}"; do
-    install -d "$R$CONTROL/$u.d"
-    local file="$R$CONTROL/$u.d/$HOLD_DROPIN"
-    [[ ! -e $file ]] || grep -qxF '# ops/hardware/migrate.sh hold' "$file" || stop 'Fremde Sperre'
-    printf '# ops/hardware/migrate.sh hold\n[Unit]\nConditionPathExists=!%s\n' "$HOLD" | atomic "$file"
-  done
-  vision_guard hold
-  # A new board has other interface names: any cabled port gets an address. It
-  # is read at the next start; the network of now is not touched.
-  [[ -d $R/etc/netplan ]] || stop "Netplan fehlt"
-  if [[ -d $R/etc/netplan ]]; then
-    [[ ! -e $R$NETPLAN ]] || grep -q '^# ops/hardware/migrate.sh hold:' "$R$NETPLAN" || stop "$NETPLAN ist fremd"
-    printf '%s\n' '# ops/hardware/migrate.sh hold: the ports of another board. rollback.sh removes it.' \
-      'network:' '  version: 2' '  ethernets:' '    zz-mag-any-port:' '      match: {name: "en*"}' '      dhcp4: true' '      optional: true' > "$R$NETPLAN"
-    chmod 600 "$R$NETPLAN"
-    snapshot stage
-    if [[ -z $R ]]; then netplan generate; fi
-  fi
-  systemctl daemon-reload
+  phase holding
+  apply_hold
   # As at a power-off: the switches Chris set on the page stay as they are.
   for u in "${HELD[@]}"; do systemctl stop "$u"; done
-  quiet_vms
-  if [[ -z $R ]]; then
-    bash "$REPO/ops/network/stage.sh" move
-    bash "$REPO/ops/host/base.sh" move
-    bash "$REPO/ops/host/firewall.sh" stage
-    install -D -m 0644 "$REPO/ops/boot/needrestart-mag.conf" /etc/needrestart/conf.d/mag-stack.conf
-  fi
   snapshot stage
+  if [[ -z $R ]]; then
+    netplan generate
+    systemctl daemon-reload
+    systemctl enable mag-bambu.service mag-hw-wacht.timer mag-absturz-bericht.timer
+    bash "$REPO/ops/host/firewall.sh" stage
+    install -D -m 0644 "$REPO/ops/boot/needrestart-mag.conf" /etc/needrestart/conf.d/mag-stack.conf.next
+    mv -T /etc/needrestart/conf.d/mag-stack.conf.next /etc/needrestart/conf.d/mag-stack.conf
+  fi
+  phase held
   done_ hold
   echo 'Angehalten. Jetzt den Rechner herunterfahren und umbauen.'
   echo 'Danach: migrate.sh preflight. Doch nicht umbauen: migrate.sh release.'
@@ -205,6 +193,9 @@ p_prepare() {
     (cd /lib/firmware/aic8800D80 && sha256sum --strict -c "$REPO/ops/network/ugreen/firmware.sha256")
     dpkg-query -W -f='${Status}' amd64-microcode | grep -Fx 'install ok installed' >/dev/null ||
       stop 'amd64-microcode vor dem Umbau installieren, danach update-initramfs -u'
+  fi
+  if [[ -d $STATE/before ]]; then
+    case $(phase) in holding|held) p_hold; return ;; esac
   fi
   p_backup
   keep_counts --mi50 3 --m10 4
@@ -244,7 +235,12 @@ p_kern() {
         taskset -c 0-55 python3 -I "$HERE/load-test.py" / "$trainer"
   fi
   verify_kern "$GEN"
-  if on_new_hardware; then p_accept; else prior_services check; fi
+  if on_new_hardware; then p_accept
+  else
+    [[ $(phase) == released ]] || stop 'erst release'
+    snapshot restored
+    prior_services check
+  fi
   kern_idle
   boot_id | atomic "$STATE/kern-permit"
   unlock "$KLOCK" mag-lehrer.service
@@ -275,13 +271,11 @@ p_updates() {
 
 p_release() {
   ! on_new_hardware || stop 'andere Hardware als vor dem Umbau: migrate.sh configure, dann start.'
-  old_config
-  restore_host
-  drop_hold
-  start_all
+  return_host
 }
 
 p_preflight() {
+  if [[ -z $R ]]; then modprobe dmi_sysfs || :; fi
   local m10 mi50 i
   m10=$(expected m10); mi50=$(expected mi50)
   [[ " $* " == *" --m10 "* ]] || set -- "$@" --m10 "$m10"
@@ -338,7 +332,7 @@ p_toolchain() {
   local -a packages=(build-essential git cmake ninja-build libnuma-dev libdrm-dev libelf-dev)
   if [[ $(expected m10) != 0 ]]; then packages+=(nvidia-cuda-toolkit g++-12); fi
   DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends --no-remove "${packages[@]}"
-  if [[ $(expected mi50) != 0 && ! -x $MAG_IDOL_BASE/rocm-6.3.4/current/lib/llvm/bin/clang++ ]]; then
+  if [[ $(expected mi50) != 0 && ! -x $R$MAG_IDOL_BASE/rocm-6.3.4/current/lib/llvm/bin/clang++ ]]; then
     [[ -z $R ]] || stop 'kein echter Build im Test'
     sudo -Hu "$MAG_OWNER" bash "$REPO/ops/video/h3/rocm.sh"
   fi
@@ -395,13 +389,24 @@ p_configure() {
   runtime_proof
   ! training || stop 'ein Kern-Training läuft.'
   is_done runtime || stop 'erst migrate.sh runtime.'
-  keep="$STATE/configs/$(date +%Y%m%d-%H%M%S-%N)"
+  keep="$STATE/configuring"
+  if [[ -e $keep ]]; then
+    # A kill between hardware.json and hardware.env must not turn a mixed
+    # pair into the next saved configuration.
+    snapshot check-config "$keep"
+    put_config "$keep"
+    mv -T "$keep" "$STATE/interrupted.$(date +%s%N)"
+  fi
   # First whether it can be planned at all; nothing is written until then.
   hw plan --models "$LIB/models.json" "$@" > "$STATE/plan.next" || stop 'so lässt es sich nicht planen (Grund oben); nichts geändert.'
   local backend; backend=$(jq -r .model.backend "$STATE/plan.next")
   [[ -x $(runtime_bin "$backend")/llama-server ]] || stop "die Laufzeit $backend ist nicht gebaut (migrate.sh runtime)"
-  save_config "$keep"
-  snapshot seal-config "$keep"
+  local next
+  next=$(mktemp -d "$STATE/config.XXXXXXXX")
+  save_config "$next"
+  snapshot seal-config "$next"
+  install -d "$STATE/configs"
+  mv -T "$next" "$keep"
   # EXIT, not ERR: a failure inside a function ends the script without the latter.
   trap 'echo "Fehlgeschlagen: der vorige Stand wird zurückgelegt." >&2; put_config "$keep"; rm -rf "$keep"' EXIT
   hw plan --models "$LIB/models.json" --write "$@" >/dev/null
@@ -409,29 +414,31 @@ p_configure() {
   systemctl daemon-reload
   systemctl enable mag-hw.service
   MAG_REPLACE_MODEL_CONFIG=placement tool ops/models/install.sh
-  "$R/usr/local/bin/magbot" pin-all
   trap - EXIT
+  mv -T "$keep" "$STATE/configs/$(date +%Y%m%d-%H%M%S-%N)"
   rm -f "$STATE/plan.next"
   fingerprint | atomic "$STATE/plan.sha256"
   done_ configure; undone start; undone accept
   jq -r '"Modell: \(.model.backend) \(.model.devices | join(" ")), Kerne \(.model.cpus), \(.model.slots) Plätze, je Bot \(.model.usable_per_bot) Token nutzbar",
          "Übrige Dienste: CPUs \(.cpu.service)", "Kern: \(.kern | join(" "))", "Idol: \(.idol | join(" "))", (.notes[] | "Hinweis: " + .)' "$R/etc/mag-stack/hardware.json"
-  echo "Voriger Stand: $keep. Weiter mit: migrate.sh start"
+  echo "Weiter mit: migrate.sh start"
 }
 
 p_start() {
-  if on_new_hardware && [[ ! -e $R/etc/mag-stack/hardware.json ]]; then stop 'andere Hardware und kein Plan: erst migrate.sh configure.'; fi
+  if ! on_new_hardware; then return_host; return; fi
+  if [[ ! -e $R/etc/mag-stack/hardware.json ]]; then stop 'andere Hardware und kein Plan: erst migrate.sh configure.'; fi
   ! training || stop 'ein Kern-Training läuft.'
   invalidate start
-  if on_new_hardware; then
-    runtime_proof
-    is_done configure && [[ $(fingerprint) == "$(cat "$STATE/plan.sha256")" ]] || stop 'erst configure'
-  fi
-  if [[ -e $R/etc/mag-stack/hardware.json ]]; then check_live; fi
+  runtime_proof
+  is_done configure && [[ $(fingerprint) == "$(cat "$STATE/plan.sha256")" ]] || stop 'erst configure'
+  complete_hold
+  check_live
   if [[ -z $R && $MACHINE == epyc ]]; then bash "$REPO/ops/host/firewall.sh" install; fi
+  phase starting
   drop_hold
   start_all
-  if on_new_hardware; then required_services; fi
+  required_services
+  phase started
   done_ start
   echo 'Weiter mit: migrate.sh accept'
 }
@@ -470,7 +477,7 @@ p_accept() {
     elif sha256sum --quiet -c "$STATE/before/kern.sha256" >/dev/null 2>&1; then row ok "Kern-Daten unverändert ($(wc -l < "$STATE/before/kern.sha256") Dateien)"
     else row WARN 'Kern-Daten sind nicht mehr die von vorher (nach einem neuen Training ist das so; sonst aus der Sicherung prüfen)'; fi
     [[ ! -e $STATE/before/local-only ]] || row OPEN "$NO_BACKUP"
-    row OPEN 'Eine echte Frage im Chat jedes Bots, Stop mitten in einer Antwort, Diktat, Browser der VM, ein Bild (Idol)'
+    row OPEN 'Eine echte Frage im Chat jedes Bots, Stop mitten in einer Antwort, Diktat, ein Bild (Idol)'
     row OPEN 'Temperatur und Leistung unter Dauerlast (jede Karte, CPU, Netzteil), danach PCIe- und ECC-Zähler: migrate.sh preflight'
     row OPEN 'Geschwindigkeit: migrate.sh bench --yes long ... ; vorher gilt kein Ziel als erreicht'
   }
@@ -523,7 +530,7 @@ p_status() {
 
 case $verb in
   prepare|memory|abort|recover-id|kern|updates|check|backup|hold|preflight|drivers|toolchain|runtime|configure|start|accept|bench|release|status)
-    if [[ $verb != status && $verb != check ]]; then lock; mag_job_lock "$R"; fi
+    if [[ $verb != status && $verb != check ]]; then lock; mag_job_lock "$R"; check_guards; fi
     case $verb in
       start|release|accept|kern|updates|memory)
         identify

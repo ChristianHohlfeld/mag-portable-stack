@@ -20,9 +20,12 @@ if [[ -n ${MAG_TEST_SUPERVISOR:-} ]]; then
   python3 ops/install/tests/test_teacher.py "$MAG_TEST_SUPERVISOR"
 elif [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted ]]; then
   bash ops/install/tests/phone-firewall.sh
+  if ! /usr/bin/python3 -I -c "import yaml"; then sudo apt-get install -y python3-yaml; fi
   bash ops/install/tests/driver.sh
+  (python3 ops/hardware/tests/test_recovery.py && python3 ops/hardware/tests/test_interruptions.py) & recovery_pid=$!
   python3 ops/hardware/tests/test_review.py
   python3 ops/hardware/tests/test_followup.py
+  wait "$recovery_pid"
   (
     rev=$(sed -n 's/^rev=//p' ops/install/kern.sh)
     [[ $rev =~ ^[0-9a-f]{40}$ ]]

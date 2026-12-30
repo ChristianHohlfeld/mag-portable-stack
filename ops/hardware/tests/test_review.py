@@ -65,8 +65,8 @@ class Review(unittest.TestCase):
 
     def test_05_abort_and_foreign_lock(self):
         self.teacher()
-        self.flag('virsh')
-        self.migrate('backup','--local-only',fails='virsh')
+        self.flag('dpkg-query')
+        self.migrate('backup','--local-only',fails='dpkg-query')
         self.assertTrue(self.h.exists('/etc/mag-stack/kern-hold'))
         self.migrate('abort','--yes')
         self.assertFalse(self.h.exists('/etc/mag-stack/kern-hold'))
@@ -117,8 +117,8 @@ class Review(unittest.TestCase):
         # Reconstruct each persistent boundary of guard_kern, including
         # marker-only states before systemd has been asked to reload.
         self.teacher()
-        self.flag('virsh')
-        self.migrate('backup','--local-only',fails='virsh')
+        self.flag('dpkg-query')
+        self.migrate('backup','--local-only',fails='dpkg-query')
         root = self.h.root
         files = [root/'var/lib/mag-hardware/guard.owner',root/'etc/mag-stack/kern-hold',
                  root/'etc/mag-stack/update-hold']

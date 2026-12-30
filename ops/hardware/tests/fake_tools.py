@@ -131,6 +131,7 @@ def apt_get():
 
 
 def dpkg_query():
+    broken("dpkg-query")
     if args[-1].startswith("${"):
         print("\n".join("ii  " + p for p in packages()))
     elif args[-1] in packages():
@@ -140,6 +141,11 @@ def dpkg_query():
 
 
 def restic():
+    if "backup" in args:
+        broken("backup")
+        print(json.dumps({"message_type":"summary","snapshot_id":"fixture"}))
+    if "ls" not in args:
+        return
     for top in ("var/lib/kern-lehrer", "opt/kern-lehrer"):
         for p in (ROOT / top).rglob("*"):
             if p.is_file() and not (FAKE / "break/snapshot").exists():

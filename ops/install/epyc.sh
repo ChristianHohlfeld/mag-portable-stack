@@ -43,6 +43,7 @@ p_hardware() {
       modprobe nvidia_uvm || stop 'Check Secure Boot and NVIDIA 580, reboot and resume the installer'
       DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends --no-remove nvidia-cuda-toolkit g++-12
     fi
+    modprobe dmi_sysfs || :
     python3 -I "$hw" check --profile epyc --cores 48 --ram-gib 384 --nvme 1 --mi50 3 --m10 "$M10"
     python3 -I "$hw" detect | jq -e --argjson m "$M10" \
       '([.gpus[]|select(.kind=="mi50" and .power_cap_w>0 and .power_cap_w<=72)]|length)==3 and ([.gpus[]|select(.kind=="m10")]|length)==$m' >/dev/null ||

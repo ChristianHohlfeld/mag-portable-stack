@@ -8,6 +8,8 @@ dhcp=/etc/netplan/90-mag-any-port.yaml
 for tool in netplan ip arping ping jq curl getent python3; do
   command -v "$tool" >/dev/null || { echo "LAN: $tool fehlt" >&2; exit 1; }
 done
+/usr/bin/python3 -I -c 'import yaml' || { echo 'LAN: python3-yaml fehlt' >&2; exit 1; }
+journal() { python3 -I "$here/../hardware/snapshot.py" "$1" / "$state" "${@:2}"; }
 route() {
   ip -j -4 route show default | jq -er 'select(length==1)|.[0]|select((.dev|test("^en[a-zA-Z0-9_.-]+$")) and .gateway)|[.dev,.gateway]|join(" ")'
 }
@@ -23,7 +25,8 @@ check() {
 }
 static() {
   [[ -f $file && ! -L $file && ! -e $dhcp ]] &&
-    netplan get "ethernets.$1.dhcp4" | grep -x false >/dev/null &&
+    { [[ ! -d $state ]] || journal check-lan; } &&
+    netplan get | /usr/bin/python3 -I "$here/lan-check.py" "$1" &&
     check "$1 192.168.0.1" 192.168.0.65/24
 }
 case ${1:-} in
@@ -33,16 +36,13 @@ case ${1:-} in
   *) exit 2 ;;
 esac
 umask 077
-journal() { python3 -I "$here/../hardware/snapshot.py" "$1" / "$state"; }
 if [[ $1 == --restore ]]; then
   [[ ${2:-} == "$state" ]]
   journal pre-restore
   read -r old gateway oldip < "$state/lan-before"
   expected="$old $gateway"
-  if [[ ! -e $file && ! -e $dhcp ]] || { [[ ! -e $dhcp ]] && cmp -s "$file" "$state/files$file"; }; then
-    check "$expected" "$oldip"
-    exit
-  fi
+  if [[ ! -e $dhcp ]] && { { [[ ! -e $file && ! -e $state/files$file ]]; } ||
+       cmp -s "$file" "$state/files$file"; } && check "$expected" "$oldip"; then exit 0; fi
 elif [[ $1 == --console && -d $state ]]; then
   journal pre-restore
 fi
@@ -68,10 +68,14 @@ for path in "$file" "$dhcp"; do
   [[ ! -L $path ]]
   if [[ -e $path ]]; then cp -a "$path" "$tmp/"; fi
 done
+replace() {
+  cp -aT "$1" "$tmp/replacement"
+  mv -T "$tmp/replacement" "$2"
+}
 rollback() {
   trap - EXIT
   for path in "$file" "$dhcp"; do
-    if [[ -f $tmp/${path##*/} ]]; then cp -aT "$tmp/${path##*/}" "$path"; else rm -f "$path"; fi
+    if [[ -f $tmp/${path##*/} ]]; then replace "$tmp/${path##*/}" "$path"; else rm -f "$path"; fi
   done
   netplan generate && netplan apply && [[ -n $ip0 ]] && check "$original" "$ip0" ||
     { echo "LAN-Rückfall prüfen, Kopien in $tmp" >&2; exit 3; }
@@ -81,7 +85,7 @@ rollback() {
 if [[ $1 == --restore ]]; then
   trap rollback EXIT
   for path in "$file" "$dhcp"; do
-    if [[ -f $state/files$path ]]; then cp -aT "$state/files$path" "$path"; else rm -f "$path"; fi
+    if [[ -f $state/files$path ]]; then replace "$state/files$path" "$path"; else rm -f "$path"; fi
   done
 else
   cat > "$tmp/static" <<YAML
@@ -95,9 +99,10 @@ network:
         - {to: default, via: 192.168.0.1}
       nameservers: {addresses: [192.168.0.1, 1.1.1.1]}
 YAML
+  if [[ -d $state ]]; then journal lan "$tmp/static"; fi
   if [[ -e $file ]]; then
     if cmp -s "$file" "$tmp/static"; then
-      if [[ ! -e $dhcp ]]; then static "$dev"; exit; fi
+      if [[ ! -e $dhcp ]] && static "$dev"; then exit 0; fi
     else
       [[ -d $state && -f $state/files$file ]] && cmp -s "$file" "$state/files$file" || exit 1
     fi
@@ -114,7 +119,6 @@ if [[ $1 == --restore ]]; then
   check "$expected" "$oldip"
 else
   static "$dev"
-  if [[ -d $state ]]; then journal lan; fi
 fi
 trap - EXIT
 rm -rf -- "$tmp"

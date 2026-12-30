@@ -253,16 +253,20 @@ EPYC=1 M10=4 mode=all; target='''+loop
         lan = self.root/'etc/netplan/95-mag-lan.yaml'
         lan.write_text('old port')
         self.migrate('prepare','--yes')
-        lan.write_text('new port')
-        subprocess.run(['python3','-I',OPS/'hardware/snapshot.py','lan',self.root,self.before],check=True)
+        pending = lan.with_suffix('.next')
+        pending.write_text('new port')
+        subprocess.run(['python3','-I',OPS/'hardware/snapshot.py','lan',self.root,self.before,pending],check=True)
+        pending.replace(lan)
         self.migrate('release')
         self.assertEqual(lan.read_text(),'old port')
 
     def test_m7_rollback_and_drift(self):
         lan = self.root/'etc/netplan/95-mag-lan.yaml'
         self.migrate('prepare','--yes')
-        lan.write_text('staged')
-        subprocess.run(['python3','-I',OPS/'hardware/snapshot.py','lan',self.root,self.before],check=True)
+        pending = lan.with_suffix('.next')
+        pending.write_text('staged')
+        subprocess.run(['python3','-I',OPS/'hardware/snapshot.py','lan',self.root,self.before,pending],check=True)
+        pending.replace(lan)
         lan.write_text('changed')
         self.migrate('release',fails='local drift')
         self.assertEqual(lan.read_text(),'changed')

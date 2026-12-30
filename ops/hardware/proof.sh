@@ -16,12 +16,22 @@ identify() {
     return
   fi
   snapshot verify
+  [[ -f $STATE/before/phase && -O $STATE/before/phase && ! -L $STATE/before/phase ]] || stop 'Sperre: Umzugsphase fehlt'
+  if [[ -f $STATE/before/guard.owner && $(phase) != aborted ]]; then
+    cmp -s "$STATE/before/guard.owner" "$STATE/guard.owner" || stop 'Fremde Sperre'
+  fi
   [[ -s $before && ! -L $before && ! -L $STATE/origin.json && ! -L $STATE/origin.sha256 ]] && cmp -s "$before" "$STATE/before/origin.json" &&
     [[ $(identity "$before") == intel ]] || stop 'Identität fehlt oder beschädigt. Lokale Kopie prüfen.'
   (cd "$STATE/before" && sha256sum --quiet -c origin.sha256) || stop 'Identität ungesichert'
 }
 on_new_hardware() { [[ $MACHINE == epyc ]]; }
-atomic() { local dest=$1; cat > "$dest.next" && mv -T "$dest.next" "$dest"; }
+atomic() {
+  local next
+  next=$(mktemp "$1.next.XXXXXXXX") || return 1
+  cat > "$next" || return 1
+  if [[ $1 == *.conf ]]; then chmod 0644 "$next"; fi
+  mv -T "$next" "$1"
+}
 invalidate() {
   local p
   for p in accept "$@"; do undone "$p"; done
@@ -96,22 +106,34 @@ p_recover-id() {
 }
 p_abort() {
   confirm 'Vorbereitung auf dem nachgewiesenen Altgerät abbrechen.'
-  [[ $(hw detect | identity) == intel && $(identity "$STATE/guard.owner") == intel ]] || stop 'Identität'
+  [[ $(hw detect | identity) == intel ]] || stop 'Identität'
   kern_idle
   if [[ -d $STATE/before ]]; then
     identify
     old_config
     [[ ! -e $STATE/converted ]] || stop 'rollback.sh old erforderlich'
-    generation
-    verify_kern "$GEN"
+    case $(phase) in
+      aborted)
+        if [[ -e $R$KLOCK || -e $R$ULOCK ]]; then
+          cmp -s "$STATE/guard.owner" "$STATE/guard.pending" || stop 'Sperre nach Abbruch'
+        fi ;;
+      backed) verify_kern "$STATE/before"; snapshot restored ;;
+      *) return_host ;;
+    esac
   elif [[ ! -s $STATE/guard.pending || -e $STATE/done/backup || -e $STATE/origin.json || -e $R$HOLD || -e $STATE/converted || -L $STATE/before ]]; then
     stop 'Kern-Kopie fehlt'
+  else
+    [[ ! -L $STATE/guard.pending && $(identity "$STATE/guard.pending") == intel ]] || stop 'Identität'
+    if [[ -e $STATE/guard.owner ]]; then
+      cmp -s "$STATE/guard.owner" "$STATE/guard.pending" || stop 'Fremde Sperre'
+    fi
   fi
-  if [[ -e $R$HOLD ]]; then identify; p_release; fi
+  if [[ -e $R$HOLD ]]; then stop 'Sperre besteht'; fi
   if [[ -e $R$KLOCK ]]; then unlock "$KLOCK" mag-lehrer.service; fi
   if [[ -e $R$ULOCK ]]; then unlock "$ULOCK" mag-lehrer-update.service mag-lehrer-update.timer; fi
-  rm -f "$STATE/guard.owner" "$STATE/guard.pending"
+  if [[ -d $STATE/before ]]; then phase aborted; fi
   undone backup
+  rm -f "$STATE/guard.owner" "$STATE/guard.pending"
 }
 save_host() {
   local dst=$1 u f enabled active

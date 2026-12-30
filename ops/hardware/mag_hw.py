@@ -243,34 +243,72 @@ def read_nvme():
     return out
 
 
+def memory_devices():
+    """Type 17 records from dmi_sysfs, or the kernel's raw SMBIOS table."""
+    entries = at('/sys/firmware/dmi/entries')
+    if entries.is_dir():
+        paths = sorted(p/'raw' for p in entries.iterdir() if p.name.startswith('17-'))
+        if paths:
+            for path in paths:
+                yield path.read_bytes()
+            return
+    table = at('/sys/firmware/dmi/tables/DMI').read_bytes()
+    pos = 0
+    while pos < len(table):
+        if pos+4 > len(table) or table[pos+1] < 4:
+            raise ValueError('SMBIOS-Kopf beschädigt')
+        end = table.find(b'\0\0',pos + table[pos+1])
+        if end < 0:
+            raise ValueError('SMBIOS-Tabelle unvollständig')
+        if table[pos] == 127:
+            break
+        if table[pos] == 17:
+            yield table[pos:end+2]
+        pos = end+2
+
+
 def dimms():
-    """SMBIOS type 17, device locator and size only. Never log serials."""
+    """Only slot and capacity leave this function, never serials."""
     slots = {}
-    for path in at('/sys/firmware/dmi/entries').glob('17-*/raw'):
-        try:
-            data = path.read_bytes()
-            if data[0] != 17 or data[1] < 18 or not data[16]:
-                continue
-            strings = data[data[1]:].split(b'\0')
-            locator = strings[data[16]-1].decode('ascii').upper().strip()
-            match = re.search(r'(?:^|[^A-Z]|DIMM)([A-H])[-_ ]?([12])$',locator)
-            if not match:
-                continue
-            slot = ''.join(match.groups())
+    try:
+        for data in memory_devices():
+            if (len(data)<18 or data[0]!=17 or not 18<=data[1]<=len(data)
+                    or not data.endswith(b'\0\0')):
+                raise ValueError('SMBIOS Typ 17 beschädigt')
             size = int.from_bytes(data[12:14],'little')
             if size == 0x7fff:
+                if data[1] < 32:
+                    raise ValueError('DIMM-Größe fehlt')
                 size = int.from_bytes(data[28:32],'little') & 0x7fffffff
             elif size == 0xffff:
                 size = 0
             elif size & 0x8000:
                 size = (size & 0x7fff)//1024
-            slots[slot] = size if slot not in slots else 0
-        except (OSError,IndexError,UnicodeError):
-            continue
-    return slots
+            strings = data[data[1]:].split(b'\0')
+            locator = strings[data[16]-1].decode('ascii').upper().strip() if data[16] else ''
+            match = re.search(r'(?:^|[^A-Z]|DIMM)([A-H])[-_ ]?([12])$',locator)
+            if not match:
+                if size:
+                    raise ValueError('Belegter DIMM ohne eindeutige Steckplatzbezeichnung')
+                continue
+            slot = ''.join(match.groups())
+            if slot in slots:
+                raise ValueError('Doppelte DIMM-Bezeichnung '+slot)
+            slots[slot] = size
+    except PermissionError:
+        return {}, 'Keine Leserechte auf SMBIOS, mit sudo prüfen'
+    except FileNotFoundError:
+        return {}, 'SMBIOS fehlt. dmi_sysfs mit sudo modprobe dmi_sysfs laden und erneut prüfen'
+    except (OSError,IndexError,UnicodeError):
+        return {}, 'SMBIOS Typ 17 nicht lesbar'
+    except ValueError as exc:
+        return {}, str(exc)
+    return slots, '' if slots else 'Keine zuordenbaren SMBIOS Typ 17 Einträge'
 
 
 def ram_channels(hw, requested=''):
+    if hw.get('dmi_error'):
+        return False, hw['dmi_error']
     slots = hw.get('dimms',{})
     occupied = sorted(k for k,v in slots.items() if v)
     if requested:
@@ -297,13 +335,14 @@ def epyc_identity(hw):
 
 
 def detect():
+    slots, dmi_error = dimms()
     gpus, unknown = read_gpus()
     total = re.search(r"MemTotal:\s+(\d+)", read(at("/proc/meminfo")))
     mcs = list(at("/sys/devices/system/edac/mc").glob("mc[0-9]*"))
     version = read(at("/proc/driver/nvidia/version")).splitlines()
     return {"source": "fixture" if ROOT else "hardware", "board": read(at("/sys/class/dmi/id/board_name")),
             "bios": read(at("/sys/class/dmi/id/bios_version")), "kernel": read(at("/proc/sys/kernel/osrelease")),
-            "cpu": read_cpu(), "mem": int(total.group(1)) * 1024 if total else 0, "dimms": dimms(),
+            "cpu": read_cpu(), "mem": int(total.group(1)) * 1024 if total else 0, "dimms": slots, "dmi_error": dmi_error,
             "ecc": {"controllers": len(mcs), "readable": all(read(m / k).isdecimal() for m in mcs for k in ("ue_count","ce_count")), "corrected": sum(number(m / "ce_count", 0) for m in mcs),
                     "uncorrected": sum(number(m / "ue_count", 0) for m in mcs)},
             "kvm": at("/dev/kvm").exists(), "nvidia_driver": version[0] if version else "",
@@ -475,6 +514,10 @@ def make_plan(hw, spec, backend="cpu", count=0, context="KEEP", reserve=0, facts
     profile = 'epyc' if hw['cpu']['vendor']=='AuthenticAMD' or hw['board'].startswith('MZ32-AR0') else 'host'
     if profile == 'epyc' and not epyc_identity(hw):
         raise ValueError('Board oder EPYC 7K62 nicht identifiziert')
+    if profile == 'epyc':
+        ok, message = ram_channels(hw)
+        if not ok:
+            raise ValueError(message)
     cpu = cpu_sets(hw["cpu"], reserve)
     slots = int(spec.get("slots", 1))
     if facts is None and at(spec["model"]["path"]).exists():

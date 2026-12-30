@@ -52,7 +52,10 @@ mit `sudo ./install.sh --epyc --recheck` wiederholen. Dafür müssen die
 Installation einschließlich Lehrer, Commit und Kartenprofil identisch sein.
 Die Wiederholung prüft bestehende Binärdateien unter der Auftragssperre,
 erneuert die Belege und kontrolliert den Betrieb. Sie startet weder Deployment
-noch Lehrer und verändert keine Jobs. Bei unterbrochener Erstinstallation ohne
+noch Lehrer und verändert keine Jobs. Nach Abbruch oder Fehler die Ursache
+beheben und im freien Wartungsfenster denselben `--epyc --recheck` wiederholen.
+Der vorherige Nachweis ist ungültig. Während der Prüfung keine neuen
+Idol-Aufträge annehmen. Bei unterbrochener Erstinstallation ohne
 Bestandsjob nur die GPU-Phase mit `--epyc --only gpu` erneuern und danach die
 Installation fortsetzen.
 Die Beispielwerte in host.env einschließlich Kontakt und Domains ersetzen.
@@ -317,9 +320,11 @@ davon ersetzt diese Abnahme.
 Nur auf frisch installiertem Ubuntu Server 24.04.4, alte SATA-SSD getrennt,
 eigener Hostname `mag-lab`, DHCP mit eigener Adresse, SVM aktiv. Keine
 Produktivdaten oder Zugangsdaten bereitstellen. Keine Grafikkarten und
-kein WLAN-Stick erforderlich. Zuerst im geprüften Checkout nur lesen.
+kein WLAN-Stick erforderlich. Im geprüften Checkout zuerst die Belegung prüfen. Der Modulaufruf gilt
+für den laufenden Boot. Alternativ wird die SMBIOS-Tabelle gelesen.
 
 ```bash
+sudo modprobe dmi_sysfs || sudo test -r /sys/firmware/dmi/tables/DMI
 sudo python3 -I ops/hardware/mag_hw.py check --profile epyc --mi50 0 --m10 0 --ram-gib 32 --ram-slots H1,C1,G1,D1 --nvme 1 --cores 48
 ```
 
@@ -329,8 +334,7 @@ ist nur die Abweichung zur Linux-Speichermenge belegbar. Im BIOS/BMC klären.
 Erst nach fehlerfreier Speicherprüfung auf dem Testaufbau weiterarbeiten.
 
 ```bash
-sudo bash ops/install/lab.sh install
-sudo reboot
+sudo bash ops/install/lab.sh install && sudo reboot
 # nach dem Neustart
 cd ~/mag-stack
 sudo bash ops/install/lab.sh check

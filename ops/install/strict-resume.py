@@ -17,26 +17,43 @@ def adapt(data):
     if hashlib.sha256(data).hexdigest() != REMOTE:
         raise ValueError('changed supervisor, review strict resume before updating')
     source = data.decode()
-    # Validate BEFORE publishing "waiting", touching workers.json or copying
-    # learner.ckpt. The native --resume validates the physics and PPO state.
-    source = once(source, 'if ckpt.is_file() and ckpt.stat().st_size:',
-                  '''self.mag_required_workers = json.loads((self.dir/"workers.json").read_text())["workers"]
-        if type(self.mag_required_workers) is not int or self.mag_required_workers != self.server.workers:
-            raise ValueError("MAG: saved affinity required")
-        if not 0 < ckpt.stat().st_size <= MAX_CHECKPOINT:
-            raise ValueError("MAG: missing checkpoint")
-        if native_checkpoint_iteration(ckpt.read_bytes()) > 0:''')
-    source = once(source, 'self.state, self.message = "waiting", "Continuing',
-                  '''else:
-            raise ValueError("MAG: no saved progress")
-        self.state, self.message = "waiting", "Continuing''')
+    # Only a newly admitted ordinary POST can set pending-first. Absence of
+    # a checkpoint alone never authorises a fresh start, including old jobs.
+    start = source.index('        if ckpt.is_file() and ckpt.stat().st_size:')
+    end = source.index('        self.state, self.message = "waiting", "Continuing',start)
+    source = source[:start] + """
+        pending = self.dir/"pending-first.json"
+        shape = self.dir/"workers.json"
+        resume = self.dir/"resume.ckpt"
+        fresh = pending.exists()
+        if fresh:
+            if (self.resume_digest or any(os.path.lexists(p) for p in (shape,ckpt,resume))
+                    or json.loads(pending.read_bytes()) != {"id":self.id,"workers":self.server.workers}):
+                raise ValueError("MAG: inconsistent first start")
+        else:
+            workers = json.loads(shape.read_bytes())["workers"]
+            if type(workers) is not int or workers != self.server.workers:
+                raise ValueError("MAG: saved affinity required")
+            if not 0 < ckpt.stat().st_size <= MAX_CHECKPOINT:
+                raise ValueError("MAG: missing checkpoint")
+            data = ckpt.read_bytes()
+            if not 0 < native_checkpoint_iteration(data) <= self.config["iterations"]:
+                raise ValueError("MAG: no saved progress")
+            native_checkpoint_progress(data)
+        if getattr(self,"mag_lease",None) is None:
+            self.mag_lease = Lease(self.server.root)
+        if not fresh:
+            atomic_bytes(resume, data)
+        self.mag_required_workers = None if fresh else workers
+""" + source[end:]
     source = once(source, 'if resume.is_file() and saved == threads:',
                   '''required = getattr(self, "mag_required_workers", None)
-                            if required is not None and (saved != required or not resume.is_file()):
+                            if required is not None and (saved != required or not resume.is_file()
+                                    or json.loads(shape.read_bytes())["workers"] != required):
                                 raise ValueError("MAG: refusing a different worker count or missing resume")
-                            if required is not None and 0 < threads < required:
+                            if 0 < threads < server.workers:
                                 raise HandOver("MAG: waiting for all saved workers")
-                            if required is not None and threads != required:
+                            if threads != server.workers:
                                 raise ValueError("MAG: unexpected worker count")
                             if resume.is_file() and saved == threads:''')
     source = once(source, 'elif resume.is_file():cmd += ["--weiter-von",str(resume)]',
@@ -80,10 +97,26 @@ class Lease:
                   """if "goOnFrom" in config: raise ValueError("MAG: carry disabled")
             self.mag_lease = Lease(server.root)
             self.dir.mkdir(mode=0o700,exist_ok=False)""")
-    source = once(source, 'atomic_bytes(self.dir/"resume.ckpt", ckpt.read_bytes())',
-                  """if getattr(self,"mag_lease",None) is None:
-                self.mag_lease = Lease(self.server.root)
-            atomic_bytes(self.dir/"resume.ckpt", ckpt.read_bytes())""")
+    source = once(source, 'job=Job(server,data["id"],cfg)', '''job=Job(server,data["id"],cfg)
+                        atomic_json(job.dir/"pending-first.json",{"id":job.id,"workers":server.workers})''')
+    source = once(source, 'atomic_json(shape,{"workers":threads})', '''atomic_json(shape,{"workers":threads})
+                                            (self.dir/"pending-first.json").unlink(missing_ok=True)''')
+    # Both POST routes must respect reservations during HandOver and after
+    # recovery. Explicit stop is the only cancellation of a waiting job.
+    source = once(source, 'if job and job.state not in TERMINAL:\n                            self.reply',
+                  'if job and (job.interrupted or job.state not in TERMINAL):\n                            self.reply')
+    source = once(source, 'job.id==data["id"] or job.state not in TERMINAL',
+                  'job.id==data["id"] or job.interrupted or job.state not in TERMINAL')
+    source = once(source, 'if self.state in TERMINAL:\n                return', '''if self.state in TERMINAL:
+                if action == "stop" and not by_service and self.interrupted:
+                    self.interrupted = False
+                    self.persist()
+                return''')
+    source = once(source, 'job.control(self.path[len(prefix):]);self.reply(200,job.public());return',
+                  '''with server.job_lock:
+                        job.control(self.path[len(prefix):])
+                        self.reply(200,job.public())
+                        return''')
     source = once(source, '    def run(self):', """    def run(self):
         try:
             self.mag_run()
@@ -98,7 +131,11 @@ class Lease:
                 except MaintenanceBusy:
                     return''')
     source = once(source, 'job.resume_digest=digest',
-                  'job.mag_required_workers=server.workers\n                        job.resume_digest=digest')
+                  '''if type(meta["workers"]) is not int or it <= 0:
+                            raise ValueError("MAG: invalid upload")
+                        atomic_json(job.dir/"workers.json",{"workers":server.workers})
+                        job.mag_required_workers=server.workers
+                        job.resume_digest=digest''')
     start = source.index('elif isinstance(cfg.get("goOnFrom"),str):')
     end = source.index('if cfg.get("startFrom"):',start)
     source = source[:start] + """elif "goOnFrom" in cfg: raise ValueError("MAG: unsafe carry")

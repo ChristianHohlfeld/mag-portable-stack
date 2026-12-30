@@ -10,8 +10,7 @@
 # "old" works on either side: on the new board before it is taken out (then
 # everything that computes stays held until migrate.sh release on the old one),
 # or on the old board after the disk is back. Chats, VMs, models, jobs and
-# Kern's data are never changed; they are in the backup if a disk is lost
-# (ops/backup/system-restore.sh), and nowhere else after "backup --local-only".
+# Kern data are never changed. Guests and chats are outside this procedure.
 set -euo pipefail
 HERE=$(cd -- "$(dirname -- "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
 REPO=$(cd -- "$HERE/../.." && pwd)
@@ -19,6 +18,7 @@ REPO=$(cd -- "$HERE/../.." && pwd)
 source "$HERE/migrate-lib.sh"
 lock
 mag_job_lock "$R"
+check_guards
 
 last() {
   local from; from=$(ls -1d "$STATE"/configs/* 2>/dev/null | tail -1 || :)
@@ -38,7 +38,7 @@ last() {
   start_all
   if on_new_hardware; then required_services; fi
   done_ start
-  mv "$from" "$STATE/restored.$(date +%s%N)"
+  # A retry restores the same target until the next configure.
   echo "Zurück auf den Stand $(basename "$from")."
 }
 
@@ -49,7 +49,9 @@ old() {
   ! idol_busy || stop 'Idol rechnet oder hat Wartende.'
   [[ ${1:-} == --yes ]] || stop 'das vergisst den Hardware-Plan. Mit --yes bestätigen.'
   identify
+  complete_hold
   snapshot pre-restore
+  verify_archive "$before"
   if [[ -z $R ]]; then bash "$REPO/ops/network/lan.sh" --tools; fi
   guard_kern
   if teacher_present; then
@@ -60,22 +62,10 @@ old() {
     rm -f "$STATE/kern-permit"
   fi
   local away=0 u
-  if on_new_hardware; then
-    away=1
-    install -d "$R/etc/mag-stack"
-    hold_marker
-    for u in "${HELD[@]}"; do
-      install -d "$R$CONTROL/$u.d"
-      if [[ -e $R$CONTROL/$u.d/$HOLD_DROPIN ]]; then
-        grep -Eq '^# ops/hardware/(migrate.sh hold|rollback.sh)$' "$R$CONTROL/$u.d/$HOLD_DROPIN" || stop 'Fremde Sperre'
-      fi
-      printf '# ops/hardware/rollback.sh\n[Unit]\nConditionPathExists=!%s\n' "$HOLD" > "$R$CONTROL/$u.d/$HOLD_DROPIN"
-    done
-    systemctl daemon-reload
-  fi
-  if (( away )); then vision_guard hold; fi
+  if on_new_hardware; then away=1; fi
+  phase rollback
+  apply_hold
   for u in "${HELD[@]}"; do systemctl stop "$u"; done
-  quiet_vms
   local was; was=$(mktemp -d)
   cp "$before/files$LIB/models.json" "$was/models.json"
   if [[ -e $before/files/etc/mag-stack/hardware.json ]]; then cp "$before"/files/etc/mag-stack/hardware.{json,env} "$was/"; fi
@@ -89,6 +79,7 @@ old() {
     mv "$bin.next" "$bin"
   fi
   packages "$before"
+  if [[ -d $STATE/configuring ]]; then mv -T "$STATE/configuring" "$STATE/interrupted.$(date +%s%N)"; fi
   atomic "$STATE/returned" < "$before/manifest.json"
   old_config
   undone preflight; undone drivers; undone runtime; undone configure; undone start; undone accept
@@ -96,9 +87,7 @@ old() {
     echo 'Der alte Stand liegt bereit. Modell und Idol bleiben aus, bis die SSD wieder im alten Rechner steckt:'
     echo 'herunterfahren, zurückbauen, dann migrate.sh release.'
   else
-    restore_host
-    drop_hold
-    start_all
+    return_host
     echo 'Der Rechner läuft wieder wie vor dem Umbau.'
   fi
 }

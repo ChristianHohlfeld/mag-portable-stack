@@ -43,7 +43,12 @@ Dazu zwei Lücken, die nur das Gerät beantwortet:
 ## A. Vor dem Umbau
 
 Erst nach Freigabe und mit dem geprüften Checkout auf dem Intel-Rechner.
-Der installierte Stack muss schon `pin-all` und `ctx_per_slot` kennen.
+Der installierte Stack muss `ctx_per_slot` kennen.
+Alte VMs und Chats bleiben außerhalb des Umzugs. Keine XML-Sicherung,
+kein Anhalten oder Wiederherstellen von Gästen, kein Umsetzen ihrer
+CPU-Zuordnung und kein Gasttest. Der Ablauf löscht keine Nutzdaten.
+Vorhandene libvirt-Autostarts bleiben unverändert und können weiterhin
+wirken. KVM wird als Fähigkeit des Hosts geprüft.
 Vorher den alten Rechner, RAM-Steckplätze und Fehlerzähler dokumentieren.
 BMC/Konsole, das SATA-SlimSAS-Kabel und den UEFI-Start prüfen. Der Bootloader
 braucht einen zur Secure-Boot-Einstellung passenden Fallback. Bei Verschlüsselung
@@ -63,13 +68,13 @@ SMT einschalten. Bei `--m10 0` die M10 physisch ausbauen.
    den ruhenden Lehrerdienst mit `sudo systemctl stop mag-lehrer.service` beenden. Bei ausdrücklich geplanter
    Unterbrechung für ein Resume den laufenden Job nur über den Dienst beenden.
    Ein in der Oberfläche pausierter oder gestoppter Job setzt sich nicht selbst fort.
-   Alte Aktivierungszustände aufschreiben. Keine VMs mit gespeichertem CPU-Zustand belassen.
+   Alte Aktivierungszustände aufschreiben.
 2. Vision-Aufträge auslaufen lassen, laufende Benutzerdienste aktiv lassen.
    Der Benutzer-Manager muss erreichbar sein. Nach der getrennten Erfassung
    von System- und Benutzerdiensten stoppt `hold` Watch und Vision.
    `start` und Rückweg starten zuvor aktive Dienste und prüfen den Gateway.
    Alte BMC- und sonstige Host-Skripte anhand des Inventars prüfen.
-3. Zustand von `amd64-microcode`, `ipmitool`, `iputils-arping` und `iputils-ping` prüfen.
+3. Zustand von `amd64-microcode`, `ipmitool`, `iputils-arping`, `iputils-ping` und `python3-yaml` prüfen.
    Fehlendes erst im freigegebenen Wartungsfenster installieren. Mit
    `sudo update-initramfs -u` das Startabbild erneuern und nach dem Umbau
    die aktive Microcode-Version im Kernelprotokoll prüfen. Erst dann im Checkout ausführen.
@@ -99,16 +104,23 @@ Fremde Sperren und unklare Zustände manuell untersuchen.
 Die normale Sperre, die Lehrer-Sperre und die
 Update-Sperre sind voneinander unabhängig. Ein bereits laufender Dienst
 wird durch eine Startbedingung allein nie beendet. Bei einem Fehler den Grund prüfen und nicht ausschalten.
-Bei bereits angelegtem Hold nach Behebung nur `hold --yes` wiederholen.
+Bei unterbrochenem Hold nach Behebung `hold --yes` oder `prepare --yes`
+wiederholen. Beide verwenden dieselbe Sicherung. Bei fehlender allgemeiner
+Sperre nach abgeschlossenem Hold zuerst die Ursache klären, dann auf Intel
+`hold --yes` wiederholen. Keine Sperrdateien von Hand löschen.
+Nach einem Fehler bei der Rückkehr denselben Rückweg erneut aufrufen.
+`before/phase` hält den Stand für diese Generation fest. Erst nach geprüften
+Dateien, Netz und Diensten darf `abort --yes` die Lehrer- und Updatesperren
+lösen. Der Lehrer und sein Timer müssen anschließend bewusst gestartet werden.
 Der bisherige Weg mit explizitem `backup --local-only` bleibt verfügbar.
 Die lokale Kopie unter `/var/lib/mag-hardware/before` enthält die Konfiguration,
-CPU-Laufzeit (falls vorhanden), VM-XML, Paketnamen sowie unter `recovery`
+CPU-Laufzeit (falls vorhanden), Paketnamen sowie unter `recovery`
 die Lehrer-Jobs und den Trainer-Build aus `/opt/kern-lehrer-dienst/build-hip` einschließlich BUILD. Sie braucht Platz auf der SATA-SSD.
 Ein Defekt der SSD kann alle Daten zerstören. Es gibt keine zweite Platte.
 Die Installation formatiert keine Datenträger.
 
 4. Vor dem Ausschalten prüfen, dass der Lehrer und sein Updater ruhen, die Sicherung
-   zum aktuellen Job passt, keine VM mehr läuft und `netplan generate` erfolgreich ist.
+   zum aktuellen Job passt, `netplan generate` erfolgreich ist.
    Bei Abbruch auf Intel `sudo ops/hardware/migrate.sh release` verwenden.
    Lehrer und Updates bleiben separat gesperrt. Siehe Abschnitt C.
 
@@ -134,6 +146,13 @@ Gateway `sudo bash ops/network/lan.sh --console` ausführen. Nach jedem Boot
 `sudo bash ops/network/lan.sh --check` prüfen. Siehe [LAN und Bambu](REBUILD.md).
 Keine neue Tailscale-Identität anfordern, solange
 die übernommene funktioniert. Die folgenden Befehle setzen eine M10 voraus.
+Der LAN-Wechsel protokolliert die Zieldatei vor dem Austausch. Bei Unterbrechung
+an der Konsole denselben Befehl wiederholen. Die Prüfung kontrolliert das
+zusammengeführte Netplan-Ergebnis für den aktiven Port, Adresse mit Präfix,
+Standardroute und DNS sowie die laufende Verbindung. Konkurrierende Netzregeln
+an der Konsole klären. `preflight`, Neuaufbau und Boot versuchen `dmi_sysfs`
+zu laden. Als zweite Quelle dient die rohe SMBIOS-Tabelle. Fehlt beides, ist
+die Kanalbelegung unbekannt und die Prüfung stoppt.
 
 ```bash
 cd ~/mag-stack
@@ -188,7 +207,10 @@ Arbeitsbereich und wird nicht verändert.
    Bei einem planmäßig beendeten Lauf gibt es keine automatische Fortsetzung.
    Nur unterbrochene Läufe werden fortgesetzt. Sind vorübergehend weniger
    als 56 Worker frei, bleibt der Auftrag unterbrochen. Der Supervisor versucht
-   es nach einer Minute erneut. Vor jedem Lehrerstart auf EPYC prüft der
+   es nach einer Minute erneut. Uploads speichern die Workerzahl vor der
+   Annahme. Nur ein ausdrücklich neuer Auftrag bekommt vor seinem ersten Start
+   eine Erststartmarkierung. Ein wartender Auftrag bleibt bis zum bewussten
+   Stop reserviert. Fehlende Metadaten sind kein Anlass zum Neustart bei null. Vor jedem Lehrerstart auf EPYC prüft der
    Dienst den Boot, den Plan und die Hardware. Bei einer Fortsetzung muss in den **neuen** Zeilen von
    `training.log` im Jobverzeichnis `resumed at iteration` mit der gemerkten
    Runde und anschließend eine höhere Iteration stehen. Weder ein neuer
@@ -260,9 +282,10 @@ Kern nimmt fest die MI50 Nummer 0 und 1, der Plan hält sie frei. Nimmt das Mode
 | Der neue startet nicht mehr | SSD in den alten Rechner, dort `sudo ops/hardware/rollback.sh old --yes` |
 | SSD defekt | [Neuaufbau](REBUILD.md). Ohne unabhängige Kopie sind die alten Inhalte verloren. |
 
-`rollback.sh old` vergisst den Plan und legt Modell-Einstellung, Laufzeit und die alte NUMA-Datei zurück. Abweichende NVIDIA-Paketnamen, VM-Autostarts oder fehlgeschlagene Pins
-brechen den Rückweg ab. Auf dem Altgerät werden AP-Dateien und Monitoring
-aus dem lokalen Inventar wiederhergestellt. Netplan an der lokalen Konsole
+`rollback.sh old` vergisst den Plan und legt Modell-Einstellung, Laufzeit und die alte NUMA-Datei zurück. Abweichende NVIDIA-Paketnamen brechen den Rückweg ab. Auf dem Altgerät werden AP-Dateien und Monitoring
+aus dem lokalen Inventar wiederhergestellt. Die installierte lokale Firewall
+für die S23- und Lehrerzugänge mit ihren systemd-Abhängigkeiten sowie der
+needrestart-Schutz gegen unerwartete Dienstneustarts bleiben bestehen. Netplan an der lokalen Konsole
 zurücksetzen lassen. Lokale Änderungen stoppen den Rückweg. `netplan try`
 bestätigen und alte Adresse, Route und DNS prüfen. Bei Fehlern wird die
 vorherige Konfiguration wieder angewandt. Eine geänderte DHCP-Lease kann die
@@ -296,7 +319,7 @@ Nichts davon ist geprüft. Bitte einzeln abhaken:
 - [ ] Idol: ein Bild, ein 3D-Auftrag, ein H3-Video (mit zwei, drei oder vier Karten)
 - [ ] Bilddienst des Telefons (`s23-vision-model`): hängt fest an Kartennummer 2; nach dem Umbau kann das eine andere Karte sein
 - [ ] Eigene Skripte außerhalb des Repositorys (`mag-hw-wacht`, BMC-Abfragen): sind für das alte Board geschrieben
-- [ ] Jeder Bot: eine echte Frage, Stop mitten in der Antwort, Browser der VM, Diktat
+- [ ] Jeder Bot: eine echte Frage, Stop mitten in der Antwort, Diktat
 - [ ] Ein Neustart ohne Zutun: danach neue vollständige Prüfkette ohne FAIL
 
 Nach einem Kernel-Update braucht die M10 `linux-modules-nvidia-580-<Kernelversion>`, sonst startet ein Modell auf ihr nicht. Es sagt dann warum und weicht nicht auf die CPU aus.

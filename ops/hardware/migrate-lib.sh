@@ -15,7 +15,7 @@ STATE=$R/var/lib/mag-hardware
 stop() { echo "Angehalten: $*" >&2; exit 3; }
 if [[ -n $R ]]; then
   # A made-up host: never the real tools of this one.
-  [[ $R == /* && $R != / && $(command -v systemctl) == "$R/bin/systemctl" && $(command -v virsh) == "$R/bin/virsh" && $(command -v apt-get) == "$R/bin/apt-get" ]] ||
+  [[ $R == /* && $R != / && $(command -v systemctl) == "$R/bin/systemctl" && $(command -v apt-get) == "$R/bin/apt-get" ]] ||
     stop 'MAG_MIGRATE_ROOT ohne eigene Attrappen in bin/'
   export MAG_HW_ROOT=$R MAG_HARDWARE_ENV=$R/etc/mag-stack/hardware.env MAG_HARDWARE_PLAN=$R/etc/mag-stack/hardware.json
 else
@@ -53,14 +53,31 @@ kern_files() {
     else find "$R$d" -type f \( -name '*.onnx' -o -name '*.ckpt' -o -name '*.pt' -o -name '*.toml' \) -print0; fi
   done
 }
-kern_in_snapshot() {
-  local id repo nopass=(--insecure-no-password)
-  id=$(jq -r .last_snapshot "$R/var/lib/mag-backup/system-status.json"); repo=$(backup_target)
+# Only for explicit backup without --local-only. Keep snapshots separate
+# from full system restores and never inspect a guest or the room store.
+backup_move() {
+  local repo dir new=$1
+  repo=$(backup_target)
+  local -a paths=("$new") opts=(-r "$repo")
   if [[ -f $R/etc/mag-backup/system.env ]]; then set -a; source "$R/etc/mag-backup/system.env"; set +a; fi
-  [[ -z ${RESTIC_PASSWORD_FILE:-} ]] || nopass=()
-  restic "${nopass[@]}" -r "$repo" ls --json "$id" /var/lib/kern-lehrer /opt/kern-lehrer /opt/kern-lehrer-dienst --recursive |
+  if [[ -z ${RESTIC_PASSWORD_FILE:-} ]]; then opts+=(--insecure-no-password); fi
+  if [[ -z $R ]]; then
+    source "$REPO/ops/host.sh"
+    for dir in /opt/kern-lehrer /opt/kern-lehrer-dienst /var/lib/kern-lehrer "$MAG_MODELS_HOME" "$MAG_IDOL_BASE/weights"; do
+      if [[ -d $dir ]]; then paths+=("$dir"); fi
+    done
+  fi
+  restic "${opts[@]}" cat config >/dev/null 2>&1 || restic "${opts[@]}" init
+  local id
+  id=$(restic "${opts[@]}" backup --tag hardware --exclude 'hyperflow-h3' --json "${paths[@]}" |
+    jq -er 'select(.message_type=="summary")|.snapshot_id|select(length>0)')
+  local have want
+  want=$(wc -l < "$new/kern.sha256")
+  have=$(restic "${opts[@]}" ls --json "$id" /var/lib/kern-lehrer /opt/kern-lehrer /opt/kern-lehrer-dienst --recursive |
     jq -r 'select(.type == "file") | .path' |
-    awk '/^\/var\/lib\// || /\.(onnx|ckpt|pt|toml)$/' | wc -l
+    awk '/^\/var\/lib\// || /\.(onnx|ckpt|pt|toml)$/' | wc -l)
+  (( have >= want )) || stop "in der Sicherung liegen $have von $want Kern-Dateien"
+  restic "${opts[@]}" check
 }
 
 source "$HERE/proof.sh"
@@ -104,17 +121,11 @@ put_config() {
     rm -rf "$R/run/mag-hw"
   fi
   systemctl daemon-reload
-  "$R/usr/local/bin/magbot" pin-all || stop 'VM-Pinning fehlgeschlagen'
 }
 
 drop_hold() {
   local u
-  if [[ -e $R$HOLD ]]; then hold_marker; fi
-  for u in "${HELD[@]}"; do
-    if [[ -e $R$CONTROL/$u.d/$HOLD_DROPIN ]]; then
-      grep -Eq '^# ops/hardware/(migrate.sh hold|rollback.sh)$' "$R$CONTROL/$u.d/$HOLD_DROPIN" || stop 'Fremde Sperre'
-    fi
-  done
+  check_guards
   vision_guard release
   rm -f "$R$HOLD"
   for u in "${HELD[@]}"; do
@@ -135,7 +146,6 @@ start_all() {
     case $u in mag-lehrer*|mag-120.service|mag-modeld.service|mag-model@*|mag-idol.service|mag-h3d.service|mag-cpu-tune.service|*@.service) continue ;; esac
     systemctl try-restart "$u" || stop "$u"
   done
-  restore_vm_boot
   systemctl restart mag-modeld.service
   for u in mag-h3d.service mag-idol.service mag-120.service; do
     if [[ $u == mag-h3d.service ]] && ! systemctl is-enabled --quiet "$u" && ! grep -Fxq "$u" "$STATE/before/active"; then continue; fi
@@ -158,4 +168,29 @@ start_all() {
     sleep "${MAG_MIGRATE_WAIT:-2}"
   done
   stop "das Modell wurde nicht bereit (${state:-keine Meldung}); journalctl -u mag-model@lena"
+}
+
+# Only the final successful checks authorise an abort to unlock the teacher.
+return_host() {
+  old_config
+  check_guards
+  case $(phase) in
+    held) complete_hold ;;
+    holding|backed|returning|released|rollback) ;;
+    *) stop 'Rückweg nicht nachgewiesen' ;;
+  esac
+  snapshot pre-restore
+  generation
+  verify_kern "$GEN"
+  phase returning
+  restore_host
+  drop_hold
+  start_all
+  prior_services check
+  local u
+  for u in mag-120.service mag-modeld.service; do
+    systemctl is-active --quiet "$u" || stop "$u inaktiv"
+  done
+  snapshot restored
+  phase released
 }

@@ -190,7 +190,7 @@ class Migration(unittest.TestCase):
         self.migrate("hold", fails="--yes")
         self.migrate("hold", "--yes")
         self.assertFalse(list((h.root / "fake/active").glob("mag-model*")))
-        self.assertEqual(h.read("/fake/vms"), "")
+        self.assertEqual(h.read("/fake/vms"), "magbot-agent1\n")
         self.assertIn('en*', h.read("/etc/netplan/90-mag-any-port.yaml"))
         h.new_board(nvidia=False)
         # First start on the new board: the room and compute services stay down.
@@ -319,7 +319,7 @@ class Migration(unittest.TestCase):
         timer.unlink()
         self.migrate("prepare", "--yes")
         self.assertFalse(timer.exists())
-        self.assertTrue(h.exists("/fake/autostart-disabled"))
+        self.assertFalse(h.exists("/fake/autostart-disabled"))
         self.assertTrue(h.exists("/etc/systemd/system.control/mag-lehrer-update.service.d/95-mag-move.conf"))
         self.migrate("kern", "--yes", fails="angehalten")
         h.new_board(nvidia=False, m10=1, nvme=1)
@@ -391,8 +391,6 @@ class Migration(unittest.TestCase):
         conf.parent.mkdir(parents=True)
         conf.write_text("original")
         self.flag("virsh")
-        self.migrate("backup", "--local-only", fails="failure: virsh")
-        self.flag("virsh", False)
         self.migrate("backup", "--local-only")
         self.migrate("hold", "--yes")
         conf.write_text("changed")
@@ -475,7 +473,7 @@ class Migration(unittest.TestCase):
         self.assertFalse(h.exists("/var/lib/mag-backup/system-status.json"))
         b = "/var/lib/mag-hardware/before/"
         for name in ("hardware.json", "files/usr/local/lib/mag-models/models.json", "files/etc/fstab", "files/etc/netplan/50-cloud-init.yaml",
-                     "packages.txt", "nvidia-packages.txt", "magbot-agent1.xml", "runtime-bin/llama-server", "local-only"):
+                     "packages.txt", "nvidia-packages.txt", "runtime-bin/llama-server", "local-only"):
             self.assertTrue(h.exists(b + name), name)
         self.assertFalse(h.exists(b + "kern.sha256"))
         self.assertIn("nvidia-driver-595-open", h.read(b + "nvidia-packages.txt"))
@@ -545,11 +543,7 @@ class Migration(unittest.TestCase):
         job.unlink()
         self.migrate("hold", fails="--yes")
         self.flag("vm-stays")
-        self.migrate("hold", "--yes", fails="VMs laufen noch")
-        self.flag("vm-stays", False)
         self.flag("managed-save")
-        self.migrate("hold", "--yes", fails="eingefrorene VM-Zustände")
-        self.flag("managed-save", False)
         self.migrate("hold", "--yes")
         self.assertNotIn("ops-backup-system", self.calls())
 

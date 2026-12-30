@@ -4,6 +4,8 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
+import tempfile
 import stat
 import sys
 import time
@@ -58,10 +60,13 @@ def describe(base):
     metadata = {k:record(base/k) for k in required}
     if not all(metadata.values()) or not read(base/'units').strip():
         raise ValueError('Kern-Kopie fehlt oder Hostinventar fehlt')
-    for k in ('teacher','numa.conf','no-numa','files/etc/mag-stack/hardware.json',
+    for k in ('teacher','guard.owner','numa.conf','no-numa','files/etc/mag-stack/hardware.json',
               'files/etc/mag-stack/hardware.env','runtime-bin/llama-server','lan-before'):
         metadata[k] = record(base/k)
-    return dict(saved=saved,metadata=metadata)
+    planned = {name:record(base/'desired'/name[1:]) for name in files}
+    if not planned[DHCP] or saved[DHCP]:
+        raise ValueError('unexpected DHCP file')
+    return dict(saved=saved,metadata=metadata,planned=planned)
 
 
 def config(base):
@@ -101,34 +106,51 @@ def publish(base):
         os.close(fd)
 
 
-def journal(root,base,mode):
-    snapshot = validate(base)['saved']
-    tag = record(base/'manifest.json')[-1]
-    path = base.parent/('staged-'+tag+'.json')
-    changed = json.loads(read(path)) if path.exists() else {}
-    for name, old in snapshot.items():
+def replace(source,dest):
+    dest.parent.mkdir(parents=True,exist_ok=True)
+    fd,tmp = tempfile.mkstemp(dir=dest.parent)
+    try:
+        shutil.copy2(source,tmp)
+        os.fsync(fd)
+        os.replace(tmp,dest)
+    finally:
+        os.close(fd)
+        Path(tmp).unlink(missing_ok=True)
+
+
+def journal(root,base,mode,candidate=None):
+    data = validate(base)
+    planned = data['planned']
+    receipt = base/'lan.json'
+    if receipt.exists():
+        planned[LAN] = json.loads(read(receipt))
+    # Validate the whole set before the first change. Never learn a digest
+    # from a live file after installation.
+    pending = []
+    for name, old in data['saved'].items():
         now = record(root/name[1:])
-        if now == old:
-            continue
-        if mode == 'stage' and name != LAN or mode == 'lan' and name == LAN:
-            if old is not None and name == DHCP:
-                raise ValueError('pre-existing LAN config changed')
-            if now is None:
-                raise ValueError(f'missing staged input: {name}')
-            if name in changed and changed[name] != now:
-                raise ValueError(f'local drift: {name}')
-            changed[name] = now
-        elif changed.get(name) != now or name not in changed:
+        if now != old and (not planned[name] or now != planned[name]):
             raise ValueError(f'local drift: {name}')
-    if mode in ('stage','lan'):
-        write(path,changed)
-    elif mode=='restored':
-        if any(record(root/k[1:]) != v for k,v in snapshot.items()):
-            raise ValueError('restore incomplete')
+        if mode == 'restored' and now != old:
+            raise ValueError(f'restore incomplete: {name}')
+        if mode == 'check-lan' and name == LAN and (not now or now != planned[name]):
+            raise ValueError('LAN outside journal')
+        if name != LAN and planned[name] and now != planned[name]:
+            pending.append(name)
+    if mode == 'lan':
+        new = record(Path(candidate))
+        if not new or planned[LAN] and planned[LAN] != new:
+            raise ValueError('different LAN candidate')
+        write(receipt,new)
+    elif mode == 'stage':
+        for name in pending:
+            replace(base/'desired'/name[1:],root/name[1:])
+            if planned[name] != record(root/name[1:]):
+                raise ValueError(f'installation failed: {name}')
 
 
 if __name__ == '__main__':
-    mode, raw, target = sys.argv[1:]
+    mode, raw, target, *args = sys.argv[1:]
     root, base = Path(raw), Path(target)
     try:
         if mode == 'seal-config':
@@ -140,8 +162,8 @@ if __name__ == '__main__':
             publish(base)
         elif mode == 'verify':
             validate(base)
-        elif mode in ('stage','lan','pre-restore','restored'):
-            journal(root,base,mode)
+        elif mode in ('stage','lan','check-lan','pre-restore','restored'):
+            journal(root,base,mode,*args)
         else:
             raise ValueError('unknown operation')
     except (OSError,ValueError) as exc:

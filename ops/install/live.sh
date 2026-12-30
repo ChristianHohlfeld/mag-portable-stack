@@ -17,6 +17,7 @@ fi
 for unit in "${units[@]}"; do systemctl is-active --quiet "$unit.service" || { echo "$unit inactive"; exit 1; }; done
 probe 8194/health | jq -e '.ok==true and (.engine|length)>0' >/dev/null
 jq -e 'now-.updated|.>=0 and .<=60' /run/mag-models/status.json >/dev/null
+[[ $profile != move ]] || exit 0
 bots=/var/lib/magbot/room/bots.json
 jq -e 'length>0 and all(.[];.vm|test("^agent[0-9]+$"))' "$bots" >/dev/null
 for vm in $(jq -r '.[].vm' "$bots"); do

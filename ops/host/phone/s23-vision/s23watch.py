@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """S23 Live-Watcher: Frame von s23fast.py (:8710) -> nur bei Bildaenderung ->
-lokales Qwen3-VL-4B (:8711, MI50 GPU 2) -> ein deutscher Satz nach /tmp/s23-live.log.
+lokales Qwen3-VL-4B (:8711, MI50 GPU 2) -> ein deutscher Satz nach ~/s23-vision/s23-live.log.
 Ersetzt den alten Claude-basierten ~/s23hid/s23live.py."""
 import base64, datetime, io, json, os, re, sys, time, urllib.request
 from PIL import Image, ImageChops, ImageStat
 
 FRAME_URL = "http://127.0.0.1:8710/frame"
 LLM_URL = "http://127.0.0.1:8711/v1/chat/completions"
-LOG = "/tmp/s23-live.log"
+os.umask(0o077)
+LOG = os.path.expanduser("~/s23-vision/s23-live.log")
 INTERVAL = 2.5          # Sekunden zwischen Abfragen
 THR = float(os.getenv("S23_THR", "6.0"))  # mittlere Grauwertdifferenz (0..255) wie s23live.py
 CROP = (0, 150, 368, 520)  # TV-Ausschnitt wie in s23live.py (Bild 368x800)
@@ -22,7 +23,6 @@ def err(msg):
 
 def log_line(text):
     line = f"{datetime.datetime.now():%H:%M:%S} {text}"
-    print(line, flush=True)
     with open(LOG, "a", encoding="utf-8") as f:
         f.write(line + "\n")
         f.flush()
@@ -91,13 +91,13 @@ def main():
                 t1 = time.monotonic()
                 s = ask(b, last)
                 if METRICS:
-                    print(f"diff={diff:.1f} latenz={time.monotonic()-t1:.2f}s antwort={s!r}", file=sys.stderr, flush=True)
+                    print(f"diff={diff:.1f} latenz={time.monotonic()-t1:.2f}s", file=sys.stderr, flush=True)
                 s = re.sub(r"^(Das )?Handy filmt (einen )?Fernseher[^:]*:\s*", "", s)
                 if not is_nothing(s) and s != last:
                     last = s
                     log_line(s)
         except Exception as e:  # nie abstuerzen
-            err(str(e)[:200])
+            err(type(e).__name__)
             time.sleep(2)
         time.sleep(max(0.2, INTERVAL - (time.monotonic() - t0)))
 

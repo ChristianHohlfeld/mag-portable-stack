@@ -47,10 +47,15 @@ case $1 in
   phone)
     cfg=/etc/mag-stack/s23.env
     [[ -s $cfg && ! -L $cfg && $(stat -c '%u:%a' "$cfg") == 0:600 ]] || { echo "Provision $cfg"; exit 1; }
-    grep -Eq '^S23_PHONE_SERIAL=[[:alnum:]-]+$' "$cfg"
-    grep -Eq '^S23_ADB_ADDRESS=[0-9.]+:[0-9]+$' "$cfg"
-    [[ $(grep '^S23_WEB_ORIGIN=' "$cfg") == "S23_WEB_ORIGIN=https://$(tailscale status --json | jq -er '.Self.DNSName | rtrimstr(".")'):8443" ]] || { echo 'Check S23_WEB_ORIGIN against the tailnet HTTPS name on 8443'; exit 1; }
+    python3 -I "$here/check-phone.py"
     [[ -f /etc/mag-stack/s23-acl-reviewed ]] || { echo 'Review tailnet ACLs for 8443 (docs/REBUILD.md)'; exit 1; }
+    # Restrict local control ports before even the first API starts.
+    [[ $uid =~ ^[1-9][0-9]*$ ]]
+    sed "s/@OWNER_UID@/$uid/g" "$here/s23-local.nft.in" > /etc/mag-stack/s23-local.nft
+    nft -c -f /etc/mag-stack/s23-local.nft
+    for private in s23ctl s23pub s23hid s23-vision .local/src/s23-agent-control .local/libexec/s23-native-udp; do
+      user install -d -m 0700 "$home/$private"
+    done
     user mkdir -p "$home/platform-tools"
     if ! user test -e "$home/platform-tools/adb"; then user ln -s /usr/bin/adb "$home/platform-tools/adb"; fi
     user python3 -m venv "$home/s23venv"
@@ -64,18 +69,28 @@ case $1 in
     user python3 -I "$here/restore-phone.py" "$src/scripts/mag"
     user bash "$here/s23-build.sh" hid
     user bash -ec 'umask 077; set -C; [[ -e ~/s23pub/token ]] || openssl rand -hex 32 > ~/s23pub/token'
+    user bash -ec '[[ -f ~/s23pub/token && ! -L ~/s23pub/token && -O ~/s23pub/token && $(stat -c %a ~/s23pub/token) == 600 ]]'
     install -m 0644 "$here"/../../devices/s23/systemd/s23-*.service "$here"/system/*.{service,timer} /etc/systemd/system/
-    for u in s23-api s23-reconnect s23-native-udp; do
+    for u in s23-api s23-reconnect s23-native-udp s23-adb-watch s23-public s23-ws; do
       install -d /etc/systemd/system/$u.service.d
-      printf '[Service]\nUMask=0077\nEnvironmentFile=%s\n' "$cfg" > "/etc/systemd/system/$u.service.d/80-profile.conf"
+      {
+        printf '[Unit]\nRequires=mag-s23-local.service\nAfter=mag-s23-local.service\n'
+        printf '[Service]\nUMask=0077\nEnvironment=NO_PROXY=127.0.0.1,localhost no_proxy=127.0.0.1,localhost\n'
+        case "$u" in
+          s23-api|s23-reconnect|s23-native-udp) printf 'EnvironmentFile=%s\n' "$cfg" ;;
+        esac
+      } > "/etc/systemd/system/$u.service.d/80-profile.conf"
     done
     user install -m 0644 "$here"/user/{s23*,open-terminal}.service "$home/.config/systemd/user/"
     systemctl daemon-reload
     manager daemon-reload
+    systemctl enable --now mag-s23-local.service
+    nft list table inet mag_s23 >/dev/null
     systemctl enable --now s23-reconnect.service s23-adb-watch.timer s23-api.service s23-public.service
     manager enable --now s23-frames.service
     ;;
   video)
+    python3 -I "$here/check-phone.py"
     dir=$home/.local/libexec/s23-native-udp
     user mkdir -p "$dir"
     checkout "$dir/src" ChristianHohlfeld/mag-s23-remote 4ebcbd8d149b6de86ebbf8642ab06dbaff264d11
@@ -94,7 +109,9 @@ case $1 in
     manager enable --now s23-vision-model.service s23-watch.service
     ;;
   check)
-    for u in mag-hw-wacht.timer mag-absturz-bericht.timer s23-api.service s23-reconnect.service s23-public.service s23-adb-watch.timer s23-native-udp.service; do
+    python3 -I "$here/check-phone.py"
+    nft list table inet mag_s23 >/dev/null
+    for u in mag-hw-wacht.timer mag-absturz-bericht.timer mag-s23-local.service s23-api.service s23-reconnect.service s23-public.service s23-adb-watch.timer s23-native-udp.service; do
       systemctl is-active --quiet "$u" || { echo "$u inactive"; exit 1; }
     done
     for u in bambu-gateway s23-frames s23-vision-model s23-watch; do

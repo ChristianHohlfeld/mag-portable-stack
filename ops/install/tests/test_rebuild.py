@@ -27,6 +27,62 @@ inventory = module(INSTALL/'inventory.py')
 
 
 class Phone(unittest.TestCase):
+    def test_phone_profile_private_route(self):
+        verify = module(OPS/'host/check-phone.py').check
+        dns = 'fixture.example.invalid'
+        host = dns + ':8443'
+        config = f'S23_PHONE_SERIAL=unit-test\nS23_ADB_ADDRESS=100.64.0.7:1234\nS23_WEB_ORIGIN=https://{host}\n'
+        web = {host: {'Handlers': {'/': {'Proxy': 'http://127.0.0.1:18767'}}}}
+        serve = {'TCP': {'8443': {'HTTPS': True}}, 'Web': web, 'AllowFunnel': {dns+':443': True}}
+        verify(config, dns+'.', serve)
+        for change in (dict(AllowFunnel={host: True}), dict(Web={}), dict(TCP={}),
+                       dict(Web={host: {'Handlers': {'/': {'Proxy': 'http://localhost:1234'}}}})):
+            with self.assertRaises(ValueError):
+                verify(config, dns, dict(serve, **change))
+        for bad in (config.replace('100.64.0.7', '192.0.2.1'), config.replace('1234', '99999'),
+                    config+'S23_PHONE_SERIAL=duplicate', config+'UNEXPECTED=1', config.replace(dns,'other.invalid')):
+            with self.assertRaises(ValueError):
+                verify(bad, dns, serve)
+
+    def test_owner_http_guard(self):
+        from email.message import Message
+        adapter = module(OPS/'host/restore-phone.py')
+        headers = Message()
+        headers['Host'] = '127.0.0.1:8710'
+        self.assertTrue(adapter.local_client(headers, 8710))
+        self.assertFalse(adapter.local_client(headers, 8720))
+        self.assertFalse(adapter.local_client({'host':'example.invalid:8710'}, 8710))
+        for k in ('Origin','Sec-Fetch-Site','Referer','Forwarded','X-Forwarded-For','X-Forwarded-Host'):
+            headers[k] = 'external'
+            self.assertFalse(adapter.local_client(headers, 8710))
+            del headers[k]
+        fake = b'#!/usr/bin/python3\ndef serve():\n    class Handler:\n        def do_GET(self):\n            pass\n'
+        data = adapter.private_runtime('s23hid/s23fast.py', fake)
+        compile(data, 'fake', 'exec')
+        self.assertIn(b'self.send_error(403)', data)
+        with self.assertRaises(ValueError):
+            adapter.private_runtime('s23hid/s23fast.py', b'#\npass\n')
+
+    def test_private_artifacts_and_logs(self):
+        phone = OPS/'host/phone'
+        reconnect = (phone/'s23ctl/reconnect.py').read_text()
+        for line in reconnect.splitlines():
+            if 'print(' in line:
+                self.assertNotRegex(line, r'TAILNET|PHONE|chosen|,ep,|repr\(exc\)')
+        watcher = (phone/'s23ctl/webrtc-watch.sh').read_text()
+        for line in watcher.splitlines():
+            if '>>"$LOG"' in line:
+                self.assertNotRegex(line, r'[$][{]?(have|want)')
+        for path in ('s23-vision/s23watch.py','s23hid/s23frames.py'):
+            text = (phone/path).read_text()
+            self.assertNotIn('/tmp/', text)
+            self.assertIn('os.umask(0o077)', text)
+        self.assertIn('WS_HOST=127.0.0.1', (phone/'s23ctl/ws.sh').read_text())
+        self.assertIn('Requires=mag-s23-local.service', (OPS/'host/install.sh').read_text())
+        self.assertIn('s23-acl-reviewed', RUN[RUN.index('p_funnel()'):].split('\n}',1)[0])
+        assets = json.loads((OPS/'host/s23-files.json').read_text())
+        self.assertEqual(len([s for s in assets.values() if s.get('installed')]), 5)
+
     def test_exact_model_pair(self):
         manifest = json.loads((INSTALL/'templates/s23-vision.json').read_text())
         self.assertEqual({name: (v['bytes'],v['sha256']) for name,v in manifest.items()}, {

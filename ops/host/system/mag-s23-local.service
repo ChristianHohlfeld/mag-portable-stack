@@ -1,0 +1,12 @@
+[Unit]
+Description=Separate phone control from other local accounts
+After=nftables.service
+Before=s23-api.service s23-reconnect.service s23-native-udp.service s23-public.service s23-adb-watch.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /etc/mag-stack/s23-local.nft
+
+[Install]
+WantedBy=multi-user.target

@@ -129,17 +129,29 @@ Die ZIPs, privaten Checkouts, Firmware und Binärdateien gehören nicht in diese
    Tailnet mit Port und die Seriennummer nur in `/etc/mag-stack/s23.env`
    aus der Vorlage eintragen (root 0600). Für S23_WEB_ORIGIN die vollständige
    HTTPS-Origin des neuen MagicDNS-Namens mit Port 8443 ohne abschließenden
-   Schrägstrich verwenden. Tailnet-Grants einschränken und von einem unbefugten
-   Client testen. 8443 darf nur im Tailnet auf 127.0.0.1:18767 führen.
-   Erst nach dieser Prüfung `/etc/mag-stack/s23-acl-reviewed` als root anlegen.
+   Schrägstrich verwenden. Die Tailnet-Grants vor der Phase `funnel`
+   einschränken und prüfen. Erst danach als root die lokale Datei
+   `/etc/mag-stack/s23-acl-reviewed` anlegen. Nach Einrichtung der Route
+   von einem unbefugten Gerät die Ablehnung prüfen. 8443 darf nur im Tailnet
+   auf 127.0.0.1:18767 führen. Der Installer prüft zusätzlich die Origin
+   und die Weiterleitung und lehnt einen öffentlichen S23-Funnel ab.
 2. `s23-agent-control@82d1506f41b968ff3840c68054fadbe19ebfb6f1` liefert
    die Vergleichsbasis für die Dateien in `ops/host/s23-files.json`.
-   `restore-phone.py` prüft Ein- und Ausgabe per SHA-256. s23fast.py entspricht
-   bytegenau der Hostdatei. s23hid.py verwendet wie dort S23_SERIAL oder die
+   `restore-phone.py` prüft zuerst den privaten Quelltext und die Rekonstruktion
+   per SHA-256. Der Zwischenstand von s23fast.py entspricht bytegenau der
+   Hostdatei. Danach folgen lokale Zugriffsbeschränkungen mit eigener Hashprüfung.
+   s23hid.py verwendet wie dort S23_SERIAL oder die
    Datei ~/s23ctl/serial. Ohne Ziel bricht es ab. Die frühere feste Adresse
    entfällt. s23d und s23pub erhalten lokale Anpassungen für ADB, validierte
    Eingaben und Authentifizierung nur per Bearer-Header. Der Token wird in
    ~/s23pub/token erzeugt. Die Veröffentlichung per Tunnel bleibt aus.
+   Der Dienst mag-s23-local beschränkt die lokalen Steuerports inklusive ADB
+   per nftables auf das Eigentümerkonto und root. Browser- und Proxy-Header
+   werden bei den lokalen Python-Steuerdiensten abgewiesen. Die Bridge mit
+   geprüftem Tailnet-Ursprung hat einen eigenen Zugang. Bilddateien liegen
+   unter ~/s23hid/frames und die Beschreibungen in ~/s23-vision/s23-live.log.
+   Nur der Eigentümer soll diese Verzeichnisse lesen können. Nach Neustarts
+   die Dienste, ihre Rechte und die Tabelle mag_s23 erneut prüfen.
 3. Der native Pfad verwendet `mag-s23-remote@4ebcbd8d149b6de86ebbf8642ab06dbaff264d11`,
    Go 1.23.12, scrcpy 4.1 und einen neuen ARM64-Build von s23udp aus diesem
    Quellstand. Für diesen Neubau wurde Android NDK r25c gewählt. Download

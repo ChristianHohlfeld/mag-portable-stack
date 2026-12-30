@@ -312,6 +312,9 @@ p_bots() {
 }
 
 p_funnel() {
+  if (( EPYC )) && [[ ! -f /etc/mag-stack/s23-acl-reviewed ]]; then
+    stop 'Review the S23 tailnet grants before configuring HTTPS (docs/REBUILD.md)'
+  fi
   bash "$REPO/ops/tailscale/apply-gitea-funnel.sh" || stop 'Check the tailnet policy for the Gitea Funnel'
 }
 

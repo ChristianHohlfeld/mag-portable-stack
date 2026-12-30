@@ -109,7 +109,8 @@
           "            try: c.mouse(1, 0); time.sleep(0.03); c.mouse(-1, 0)\n"
         ]
       ]
-    ]
+    ],
+    "installed": "8c192010364386a523050c484c43d47517e6adff95d6a5152f4efc900cc8d87e"
   },
   "s23hid/s23hid.py": {
     "source": "e5b4d1ccf59832c1a81fa5422b9783ff8ea4fda685cf0ff61d90d3dc9e9df456",
@@ -123,7 +124,8 @@
           "if not SERIAL: raise SystemExit(\"Pair S23 first\")\n"
         ]
       ]
-    ]
+    ],
+    "installed": "b7a0b3752deb2a288e550756602161f5cac84f3c36b57246be5a864ddc76d69f"
   },
   "s23ctl/s23d.py": {
     "source": "38dc26529a1a7983885406f249459937020257100bebd35a92aebf599f310d13",
@@ -147,7 +149,8 @@
           "    return key\n"
         ]
       ]
-    ]
+    ],
+    "installed": "c241e976ad186142d094460d6caa0f52ebabe6ef55bee8472b29eeb54c245936"
   },
   "s23pub/s23pub.py": {
     "source": "4a27d0394a5aaf9defc13b372811e5b685e6a72556b0a3b3c41133b44ffb36dd",
@@ -181,7 +184,8 @@
           "        tok = None; safe = u.path\n"
         ]
       ]
-    ]
+    ],
+    "installed": "c3d85bc2a22f6f64eefdbea5eb88a271a98139918cf69aa2ce0ae941d9ff93fa"
   },
   "s23hid/h.sh": {
     "source": "3e53be7e91b09c62b95239ef8bfcab03a7506e3a90aba7e65e56901ed9f9df0d",
@@ -201,6 +205,7 @@
   "s23hid/s23ctl.sh": {
     "source": "2317ce1b85f45190f77ef42611d9f87caf6949f2b5b7a106b864c949e45f1d14",
     "result": "2317ce1b85f45190f77ef42611d9f87caf6949f2b5b7a106b864c949e45f1d14",
-    "edits": []
+    "edits": [],
+    "installed": "6e0ee7dfd9e87449469b727ae7499ae8fd13ab850617eb4914124609bda2baba"
   }
 }

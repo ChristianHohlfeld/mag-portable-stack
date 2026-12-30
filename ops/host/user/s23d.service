@@ -1,6 +1,7 @@
 [Unit]
 Description=S23 control daemon
 [Service]
+ExecStartPre=/usr/bin/systemctl is-active --quiet mag-s23-local.service
 UMask=0077
 EnvironmentFile=%h/.config/s23.env
 WorkingDirectory=%h/s23ctl

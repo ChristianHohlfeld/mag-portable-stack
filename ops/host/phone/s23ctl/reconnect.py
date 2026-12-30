@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Reconnect only Chris' paired S23; prefer USB, otherwise discover TLS ADB.
+"""Reconnect only the configured paired S23; prefer USB, otherwise discover TLS ADB.
 
 CRITICAL: never call "adb tcpip" on a live wireless session — it restarts adbd
 and drops every open socket (scrcpy video → EOF / "video ended").
@@ -7,6 +7,7 @@ Also never disconnect the endpoint written in serial while it is still "device".
 """
 import fcntl, os, subprocess, time
 from pathlib import Path
+os.umask(0o077)
 ROOT=Path.home()/"s23ctl"
 ADB="/usr/bin/adb"
 PHONE=os.environ["S23_PHONE_SERIAL"]
@@ -36,12 +37,12 @@ def tick():
     if TAILNET in good:
         if previous!=TAILNET:
             SERIAL.with_suffix(".tmp").write_text(TAILNET+"\n"); SERIAL.with_suffix(".tmp").replace(SERIAL)
-            print(time.strftime("%F %T"),"S23 connected:",TAILNET,flush=True)
+            print(time.strftime("%F %T"),"S23 connected",flush=True)
         # drop every other wireless endpoint (LAN :5555, mdns TLS) -> no dual adb
         for ep,state in rows:
-            if ep!=TAILNET and ep!=PHONE and (":" in ep or "_adb-tls" in ep):
+            if ep in good and ep!=TAILNET and ep!=PHONE and (":" in ep or "_adb-tls" in ep):
                 adb("disconnect",ep)
-                print(time.strftime("%F %T"),"dropped duplicate",ep,flush=True)
+                print(time.strftime("%F %T"),"disconnected duplicate",flush=True)
         return
     # If current serial still good, keep it — do not flap to Tailnet/TLS.
     if previous and previous in good:
@@ -87,7 +88,7 @@ def tick():
         temp=SERIAL.with_suffix(".tmp")
         temp.write_text(chosen+"\n")
         temp.replace(SERIAL)
-        print(time.strftime("%F %T"),"S23 connected:",chosen,flush=True)
+        print(time.strftime("%F %T"),"S23 connected",flush=True)
     # Do NOT disconnect other endpoints of the same phone — that kills scrcpy
     # on the endpoint s23fast is using. Only drop true offline ghosts.
     for ep,state in rows:
@@ -96,5 +97,5 @@ def tick():
 if __name__=="__main__":
     while True:
         try: tick()
-        except Exception as exc: print("reconnect:",repr(exc),flush=True)
+        except Exception as exc: print("reconnect:",type(exc).__name__,flush=True)
         time.sleep(10)

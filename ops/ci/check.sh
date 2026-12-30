@@ -16,6 +16,7 @@ python3 ops/install/tests/test_rebuild.py
 if [[ -n ${MAG_TEST_SUPERVISOR:-} ]]; then
   python3 ops/install/tests/test_teacher.py "$MAG_TEST_SUPERVISOR"
 elif [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted ]]; then
+  bash ops/install/tests/phone-firewall.sh
   (
     rev=$(sed -n 's/^rev=//p' ops/install/kern.sh)
     [[ $rev =~ ^[0-9a-f]{40}$ ]]

@@ -3,6 +3,7 @@ Description=S23 Vision Model (Qwen3-VL-4B, MI50 GPU 2, Port 8711)
 After=network.target
 
 [Service]
+ExecStartPre=/usr/bin/systemctl is-active --quiet mag-s23-local.service
 UMask=0077
 Environment=ROCR_VISIBLE_DEVICES=2
 Environment=HIP_VISIBLE_DEVICES=0

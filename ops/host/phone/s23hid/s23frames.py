@@ -2,9 +2,9 @@
 """s23frames: holt alle 2,5 s ein Rohbild von s23fast (:8710/frame) und legt es ab.
 
 Ausgabe (atomar via temp + os.replace):
-  /tmp/s23frames/latest.jpg      neuestes Bild
-  /tmp/s23frames/latest.txt      Zeitstempel HH:MM:SS
-  /tmp/s23frames/frame-0..9.jpg  Ringpuffer der letzten 10 Bilder
+  ~/s23hid/frames/latest.jpg      neuestes Bild
+  ~/s23hid/frames/latest.txt      Zeitstempel HH:MM:SS
+  ~/s23hid/frames/frame-0..9.jpg  Ringpuffer der letzten 10 Bilder
 Kein Modell, keine Beschreibung. Fehler werden still uebersprungen.
 """
 import os
@@ -12,7 +12,9 @@ import time
 import urllib.request
 
 URL = "http://127.0.0.1:8710/frame"
-OUT = "/tmp/s23frames"
+os.umask(0o077)
+OUT = os.path.expanduser("~/s23hid/frames")
+HTTP = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 INTERVAL = 0.067
 RING = 10
 
@@ -29,8 +31,8 @@ def main():
     while True:
         t0 = time.monotonic()
         try:
-            os.makedirs(OUT, exist_ok=True)
-            with urllib.request.urlopen(URL, timeout=4) as r:
+            os.makedirs(OUT, mode=0o700, exist_ok=True)
+            with HTTP.open(URL, timeout=4) as r:
                 data = r.read()
             if len(data) > 100 and data[:2] == b"\xff\xd8":
                 write_atomic(os.path.join(OUT, f"frame-{n % RING}.jpg"), data)

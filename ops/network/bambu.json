@@ -1,0 +1,8 @@
+{
+  "ssid": "MAG-BAMBU",
+  "address": "192.168.237.1/24",
+  "pool": ["192.168.237.100", "192.168.237.199"],
+  "reservations": {},
+  "country": "DE",
+  "channel": 6
+}

@@ -54,9 +54,13 @@ fi
 get() { # url file [token]
   [[ -s $2 && ! -e $2.part ]] && return 0
   as install -d "$(dirname "$2")"
-  local auth=()
-  [[ -z ${3:-} ]] || auth=(-H "Authorization: Bearer $3")
-  as curl -fL --retry 10 --retry-delay 5 -C - "${auth[@]}" -o "$2.part" "$1" && as mv "$2.part" "$2"
+  if [[ -n ${3:-} ]]; then
+    [[ $3 =~ ^[[:alnum:]_-]+$ ]] || exit 2
+    printf 'Authorization: Bearer %s\n' "$3" | as curl -fL --retry 10 --retry-delay 5 -C - -H @- -o "$2.part" "$1"
+  else
+    as curl -fL --retry 10 --retry-delay 5 -C - -o "$2.part" "$1"
+  fi
+  as mv "$2.part" "$2"
 }
 W=$BASE/weights
 token=$(cat /etc/mag-stack/hf-token 2>/dev/null || true)
@@ -83,7 +87,7 @@ done
 # 8 GB) have fetch scripts of their own. Videos (HyperFlow H3 Flash) are
 # licensed to the owner personally: he runs ops/video/h3/fetch.sh and
 # ops/video/h3/build.sh himself.
-as bash "$here/../../imagegen/fetch.sh" || echo 'idol: picture weights incomplete; run ops/imagegen/fetch.sh again' >&2
-as env MAG_IDOL_BASE="$BASE" bash "$here/../paint/fetch.sh" || echo 'idol: paint weights incomplete; run ops/idol/paint/fetch.sh again' >&2
+as bash "$here/../../imagegen/fetch.sh"
+as env MAG_IDOL_BASE="$BASE" bash "$here/../paint/fetch.sh"
 echo 'idol: videos need ops/video/h3/fetch.sh and build.sh, run by the owner (licence)' >&2
 echo "idol: environment in $BASE"

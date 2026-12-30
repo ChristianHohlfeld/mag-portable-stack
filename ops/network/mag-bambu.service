@@ -1,0 +1,20 @@
+[Unit]
+Description=MAG-BAMBU access point on the AIC USB adapter
+After=systemd-modules-load.service network.target nftables.service
+Wants=mag-bambu-dhcp.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+RuntimeDirectory=mag-bambu
+RuntimeDirectoryMode=0700
+LoadCredential=psk:/etc/credstore/mag-bambu.psk
+UMask=0077
+ExecStartPre=/sbin/modprobe mag_wext_guard
+ExecStartPre=/usr/bin/python3 -I /usr/local/lib/mag-network/bambu.py
+ExecStart=/usr/sbin/hostapd /run/mag-bambu/ap.conf
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

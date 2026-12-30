@@ -7,8 +7,9 @@ cd "$(dirname "$0")/../.."
 scripts=(ops/deploy.sh ops/rollback.sh ops/health.sh ops/build-targets.sh ops/prune-releases.sh
   ops/boot/ensure-boot.sh ops/models/*.sh ops/idol/*.sh ops/video/h3/*.sh ops/stt/*.sh ops/forma/*.sh ops/promptgraph/*.sh ops/private-access/deploy-nginx.sh
   ops/magbot-guest-run ops/magbot-agent-ctl ops/ci/check.sh
-  ops/hardware/*.sh ops/bots/*.sh ops/release-files.sh ops/gitea-ci/bot-auth.sh ops/gitea-ci/admin-session.sh)
+  install.sh ops/install/*.sh ops/network/*.sh ops/backup/install.sh ops/idol/env/setup.sh ops/hardware/*.sh ops/bots/*.sh ops/release-files.sh ops/gitea-ci/bot-auth.sh ops/gitea-ci/admin-session.sh)
 for f in "${scripts[@]}"; do bash -n "$f"; done
+python3 ops/install/tests/test_rebuild.py
 bash ops/ci/test-health.sh
 python3 ops/gitea-ci/tests/test_cleanup.py
 python3 -m py_compile ops/idol/worker.py ops/idol/runner.py ops/idol/mesh.py ops/idol/objects.py ops/idol/director.py ops/idol/h3gen.py ops/forma/bridge.py ops/hardware/*.py ops/hardware/tests/*.py

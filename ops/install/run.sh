@@ -25,6 +25,10 @@ set -euo pipefail
 [[ $EUID == 0 ]] || { echo 'Run with sudo: sudo ./install.sh' >&2; exit 1; }
 REPO=$(cd -- "$(dirname -- "$(readlink -f "$0")")/../.." && pwd)
 DONE=/var/lib/mag-install
+[[ ! -e /etc/mag-stack/hardware-hold && ! -e /etc/mag-stack/kern-hold && ! -e /run/mag-lehrer-exclusive.json ]] ||
+  { echo 'Migration or training in progress. Installation refused.' >&2; exit 75; }
+exec 7>/run/lock/mag-install.lock
+flock -n 7 || exit 75
 TPL=$REPO/ops/install/templates
 # Who and where this host is: /etc/mag-stack/host.env, written once from the
 # template with the account that ran sudo as its owner (ops/host.env).
@@ -43,15 +47,27 @@ JOBS=$(( $(nproc) < 12 ? $(nproc) : 12 ))
 PROBE=0
 [[ " $* " == *" --probe "* ]] && PROBE=1
 install -d -m 0700 "$DONE"
+EPYC=0 M10=${MAG_M10_CHIPS:-4}
+[[ $M10 == 4 || $M10 == 0 ]] || { echo 'Use 4 for one M10, 0 only with the card removed'; exit 2; }
+if (( PROBE )); then
+  profile=probe
+elif [[ " $* " == *" --epyc "* ]] || grep -qs 'MZ32-AR0' /sys/class/dmi/id/board_name || grep -qs '^epyc$' "$DONE/profile"; then
+  EPYC=1 profile=epyc
+else profile=standard; fi
+if [[ -f $DONE/profile && $(cat "$DONE/profile") != "$profile" ]]; then
+  echo 'Do not reuse an installation (especially --probe) for another profile.' >&2
+  exit 3
+fi
+source "$REPO/ops/install/epyc.sh"
 log() { printf '\n== install: %s\n' "$*"; }
 note() { printf 'install: %s\n' "$*"; }
 stop() { printf '\ninstall: STOPPED in phase %s:\n  %s\nFix that, then run sudo ./install.sh again; it goes on here.\n' "$phase" "$*" >&2; exit 3; }
 as_owner() { sudo -u "$OWNER" -H taskset -c "$CPUS" nice -n 10 "$@"; }
 pinned() { taskset -c "$CPUS" nice -n 10 "$@"; }
 
-PHASES=(preflight packages users kernel secrets tailscale trust build libvirt audit golden tls gitea runtime media idol deploy bots funnel backup check)
+PHASES=(preflight packages users kernel secrets network tailscale trust hardware build libvirt audit golden tls gitea runtime gpu media idol deploy bots funnel kern backup check)
 # What a trial install leaves out (--probe): what needs a tailnet, a domain, KVM or the MI50.
-PROBE_SKIP=" tailscale golden tls idol bots funnel backup "
+PROBE_SKIP=" network hardware gpu kern tailscale golden tls idol bots funnel backup "
 
 # ------------------------------------------------------------------ phases
 p_preflight() {
@@ -67,7 +83,7 @@ p_preflight() {
   cpus=$(nproc --all)
   if [[ -e /etc/mag-stack/hardware.json ]]; then note "hardware plan: $(jq -r '"\(.host.cpu), model \(.model.backend) on \(.cpu.model), the rest on \(.cpu.service)"' /etc/mag-stack/hardware.json 2>/dev/null)"
   else
-    (( nodes >= 2 && cpus >= 56 || PROBE )) || note "WARN: $nodes NUMA nodes, $cpus CPUs; the repository's CPU sets are for 2 nodes and 56 CPUs. Another machine gets a plan first: sudo python3 ops/hardware/mag_hw.py plan --models $REPO/ops/models/models.json --write (docs/INSTALL.md)"
+    (( nodes >= 2 && cpus >= 56 || PROBE )) || note "WARN: $nodes NUMA nodes, $cpus CPUs; the repository's CPU sets are for 2 nodes and 56 CPUs. The hardware phase computes placement before deployment."
   fi
   local free; free=$(df -BG --output=avail / | tail -1 | tr -dc 0-9)
   (( free >= 700 || PROBE )) || note "WARN: ${free} GB free; the models and weights need about 600 GB"
@@ -124,9 +140,17 @@ p_secrets() {
     pem=$(openssl ecparam -name prime256v1 -genkey -noout)
     priv=$(openssl ec -outform DER 2>/dev/null <<<"$pem" | tail -c +8 | head -c 32 | basenc --base64url | tr -d '=\n')
     pub=$(openssl ec -pubout -outform DER 2>/dev/null <<<"$pem" | tail -c 65 | basenc --base64url | tr -d '=\n')
-    install -m 0600 /dev/null /etc/default/mag-room
-    sed -e "s|^MAG_ROOM_VAPID_PUBLIC=.*|MAG_ROOM_VAPID_PUBLIC=$pub|" -e "s|^MAG_ROOM_VAPID_PRIVATE=.*|MAG_ROOM_VAPID_PRIVATE=$priv|" \
-      "$TPL/mag-room.env" > /etc/default/mag-room
+    # Keep both the PEM and its derived private key out of process arguments.
+    local line generated
+    generated=$(mktemp /etc/default/.mag-room.XXXXXXXX)
+    while IFS= read -r line || [[ -n $line ]]; do
+      case $line in
+        MAG_ROOM_VAPID_PUBLIC=*) printf 'MAG_ROOM_VAPID_PUBLIC=%s\n' "$pub" ;;
+        MAG_ROOM_VAPID_PRIVATE=*) printf 'MAG_ROOM_VAPID_PRIVATE=%s\n' "$priv" ;;
+        *) printf '%s\n' "$line" ;;
+      esac
+    done < "$TPL/mag-room.env" > "$generated"
+    mv "$generated" /etc/default/mag-room
     note 'wrote /etc/default/mag-room with a new VAPID key pair (web push)'
   fi
   grep -q '^MAG_ROOM_BRAVE_KEY=.\+' /etc/default/mag-room || note 'optional: MAG_ROOM_BRAVE_KEY in /etc/default/mag-room (web search for the bots)'
@@ -137,13 +161,22 @@ p_secrets() {
   fi
   if [[ ! -s /var/lib/magbot/room/access.json ]]; then
     missing+=("/var/lib/magbot/room/access.json: copy $TPL/access.json and put the Tailscale login(s) of the owner in \"owners\" (chown magbot:magbot, 0640)")
+  elif ! jq -e '.owners | type=="array" and length>0 and all(.[];type=="string" and length>0)' /var/lib/magbot/room/access.json >/dev/null; then
+    missing+=("Invalid owner configuration in access.json")
   elif jq -e '.owners | index("chris@github")' /var/lib/magbot/room/access.json >/dev/null && [[ ${MAG_OWNER_LOGIN_OK:-0} != 1 ]]; then
-    note 'access.json still names the template owner chris@github; set MAG_OWNER_LOGIN_OK=1 if that is really the login'
+    missing+=('access.json still names the template owner chris@github; set MAG_OWNER_LOGIN_OK=1 if that is really the login')
   fi
   [[ -s /etc/mag-acme/acme-dns.json ]] || (( PROBE )) || missing+=("/etc/mag-acme/acme-dns.json (root 0600): the acme-dns account of $MAG_DOMAIN and $MAG_BOTS_ZONE, see $TPL/acme-dns.json and docs/INSTALL.md (register once: curl -X POST https://auth.acme-dns.io/register, then CNAME _acme-challenge.<name> to its fulldomain)")
-  [[ -s /etc/mag-stack/hf-token ]] || note 'optional: /etc/mag-stack/hf-token (root 0600, a Hugging Face token with access to speridlabs/idol): without it photo to 3D stays off'
+  [[ -s /etc/mag-stack/hf-token || $EPYC == 1 ]] || note 'optional: /etc/mag-stack/hf-token (root 0600, a Hugging Face token with access to speridlabs/idol): without it photo to 3D stays off'
   if ! tailscale status >/dev/null 2>&1 && [[ ! -s /etc/credstore/tailscale.authkey ]]; then
     note 'Tailscale: /etc/credstore/tailscale.authkey (root 0600) joins without asking; without it the next phase prints a login link'
+  fi
+  if (( EPYC )); then
+    [[ -f /etc/mag-stack/teacher-acl-reviewed ]] || missing+=("review the teacher access policy, see docs/REBUILD.md")
+    for file in /etc/credstore/mag-bambu.psk /etc/mag-stack/hf-token; do
+      [[ -f $file && -s $file && ! -L $file && $(stat -c '%u:%a' "$file") =~ ^0:(400|600)$ ]] ||
+        missing+=("$file (root 0600, nonempty)")
+    done
   fi
   if (( ${#missing[@]} )); then stop "secrets missing:$(printf '\n  - %s' "${missing[@]}")"; fi
   install -d -m 0755 /etc/mag-acme
@@ -152,6 +185,7 @@ p_secrets() {
   # A trial install downloads no model (mag-modeld leaves them missing).
   if (( PROBE )); then touch /etc/mag-stack/no-model-download; fi
   chown magbot:magbot /var/lib/magbot/room/access.json
+  chmod 0640 /var/lib/magbot/room/access.json
 }
 
 p_tailscale() {
@@ -160,40 +194,16 @@ p_tailscale() {
   local ip want
   ip=$(tailscale ip -4 | head -1)
   want=$(grep -h '^MAG_TAILNET_IP=' /etc/mag-stack/host.env | tail -1 | cut -d= -f2)
-  # A fixed address (the old host's): with a Tailscale API key the node takes
-  # it by itself; an offline node of the same name that holds it goes first.
   if [[ -n $want && $ip != "$want" ]]; then
-    [[ -s /etc/credstore/tailscale-api.key ]] ||
-      stop "this node has the address $ip, /etc/mag-stack/host.env wants $want. Either put a Tailscale API key into
-  /etc/credstore/tailscale-api.key (root 0600; the installer then moves the address), or set MAG_TAILNET_IP= (empty) to use $ip
-  and point the DNS of $MAG_DOMAIN and *.$MAG_BOTS_ZONE at it"
-    tailnet_take_address "$want"
-    ip=$(tailscale ip -4 | head -1)
-    [[ $ip == "$want" ]] || stop "the address $want was asked for; this node still has $ip (sudo tailscale down && sudo tailscale up, then run again)"
+    stop "Expected $want but received $ip. Adjust DNS and MAG_TAILNET_IP, or transfer the address in the admin console. No other node is modified."
   fi
   MAG_TAILNET_IP=$ip
+  MAG_TS_NAME=$(tailscale status --json | jq -er '.Self.DNSName | rtrimstr(".") | select(length>0)')
   local dns; dns=$(dig +short "$MAG_DOMAIN" A 2>/dev/null | tail -1)
-  [[ $dns == "$ip" ]] || note "WARN: $MAG_DOMAIN resolves to ${dns:-nothing}, this node is $ip: point its A record (and *.$MAG_BOTS_ZONE) at $ip"
+  [[ $dns == "$ip" ]] || stop "Update DNS for $MAG_DOMAIN to $ip"
+  dns=$(dig +short "mag-install-test.$MAG_BOTS_ZONE" A 2>/dev/null | tail -1)
+  [[ $dns == "$ip" ]] || stop "Update wildcard DNS for *.$MAG_BOTS_ZONE to $ip"
 }
-# Moves the Tailnet address <ip> to this node through the Tailscale API.
-tailnet_take_address() {
-  local want=$1 key self api=https://api.tailscale.com/api/v2 devices old
-  key=$(cat /etc/credstore/tailscale-api.key)
-  self=$(tailscale status --json | jq -r '.Self.ID')
-  devices=$(curl -fsS -u "$key:" "$api/tailnet/-/devices") || stop 'Tailscale API refused the key (devices:read/write needed)'
-  # Only a node that is offline and is not this one gives its address up.
-  old=$(jq -r --arg ip "$want" --arg self "$self" '.devices[] | select((.addresses | index($ip)) and .nodeId != $self and .id != $self) |
-        select((.lastSeen // "") < (now - 600 | todate)) | .id' <<<"$devices" | head -1)
-  if [[ -n $old ]]; then
-    note "removing the offline node that held $want"
-    curl -fsS -u "$key:" -X DELETE "$api/device/$old" >/dev/null
-  fi
-  curl -fsS -u "$key:" -H 'Content-Type: application/json' -d "{\"ipv4\":\"$want\"}" "$api/device/$self/ip" >/dev/null ||
-    stop "Tailscale API did not give this node $want (still held by an online node?)"
-  # The node learns its new address with the next network map.
-  for _ in $(seq 1 30); do [[ $(tailscale ip -4 | head -1) == "$want" ]] && return 0; sleep 2; done
-}
-
 p_trust() {
   bash "$REPO/ops/trust/install-trust.sh"
   [[ -x /usr/local/bin/restic ]] || bash "$REPO/ops/backup/install-restic-0181.sh"
@@ -230,7 +240,9 @@ p_tls() {
   install -D -m 0644 "$REPO/ops/nginx/nginx-restart.conf" /etc/systemd/system/nginx.service.d/mag-restart.conf
   rm -f /etc/nginx/sites-enabled/default
   systemctl daemon-reload
-  nginx -t && systemctl enable --now nginx && systemctl reload nginx
+  nginx -t
+  systemctl enable --now nginx
+  systemctl reload nginx
   install -d -m 0755 /usr/local/lib/mag-acme
   install -m 0755 "$REPO/ops/private-access/issue-cert.sh" "$REPO/ops/private-access/deploy-hook.sh" /usr/local/lib/mag-acme/
   local u
@@ -261,6 +273,11 @@ p_media() {
 p_idol() {
   grep -qs 0x66a1 /sys/bus/pci/devices/*/device || { note 'no MI50: Idol skipped'; return; }
   pinned bash "$REPO/ops/idol/env/setup.sh"
+  if [[ -f /etc/mag-stack/owner-approved-h3 ]]; then
+    for part in fetch build; do
+      as_owner bash "$REPO/ops/video/h3/$part.sh"
+    done
+  fi
 }
 
 # The release: room, gateway, model supervisor (it downloads and checks the
@@ -280,7 +297,7 @@ p_bots() {
 }
 
 p_funnel() {
-  bash "$REPO/ops/tailscale/apply-gitea-funnel.sh" || note 'Gitea Funnel not applied (Funnel must be allowed for this node in the tailnet policy)'
+  bash "$REPO/ops/tailscale/apply-gitea-funnel.sh" || stop 'Check the tailnet policy for the Gitea Funnel'
 }
 
 p_backup() {
@@ -302,11 +319,11 @@ p_check() {
     note 'PROBE OK: the release installs and runs from the repository alone'
     return
   fi
-  bash "$REPO/ops/health.sh" || note 'health check reports a problem (above)'
+  p_validate
   cat <<EOF
 
 MAG is installed. https://$MAG_DOMAIN from a device of the tailnet.
- - The model downloads now (about 16 GB): /usr/local/lib/mag-models/mag-modeld status
+ - Model ready. Status: /usr/local/lib/mag-models/mag-modeld status
  - Bot VMs: each bot's sheet shows its own VM.
  - Backups: nightly room/Gitea, nightly VM saves; the whole system on request
    (connect a disk at /mnt/mag-backup or set MAG_SYSTEM_REPO, docs/OPERATIONS.md).
@@ -316,24 +333,26 @@ EOF
 # ------------------------------------------------------------------ driver
 mode=all; target=
 args=()
-for a in "$@"; do [[ $a == --probe ]] || args+=("$a"); done
+for a in "$@"; do [[ $a == --probe || $a == --epyc ]] || args+=("$a"); done
 set -- "${args[@]}"
 case ${1:-} in
-  --list) for p in "${PHASES[@]}"; do printf '%-10s %s\n' "$p" "$([[ -e $DONE/$p ]] && echo done || echo -)"; done; exit 0 ;;
+  --list) for p in "${PHASES[@]}"; do printf '%-10s %s\n' "$p" "$([[ -e $DONE/$p ]] && echo "done" || echo -)"; done; exit 0 ;;
   --only|--from|--again) mode=${1#--}; target=${2:-}; [[ " ${PHASES[*]} " == *" $target "* ]] || { echo "unknown phase '$target' (--list)" >&2; exit 2; } ;;
   '') ;;
-  *) echo 'Usage: sudo ./install.sh [--probe] [--list | --only PHASE | --from PHASE]' >&2; exit 2 ;;
+  *) echo 'Usage: sudo ./install.sh [--probe | --epyc] [--list | --only PHASE | --from PHASE]' >&2; exit 2 ;;
 esac
 [[ $mode == again ]] && mode=only
+echo "$profile" > "$DONE/profile"
 started=0
 for phase in "${PHASES[@]}"; do
   case $mode in
     only) [[ $phase == "$target" ]] || continue ;;
     from) [[ $phase == "$target" ]] && started=1; (( started )) || continue ;;
-    all) [[ -e $DONE/$phase ]] && continue ;;
+    all) [[ $phase != check && -e $DONE/$phase ]] && continue ;;
   esac
   if (( PROBE )) && [[ $PROBE_SKIP == *" $phase "* ]]; then note "skipped (trial install): $phase"; continue; fi
   log "$phase"
+  rm -f "$DONE/$phase"
   "p_$phase"
   touch "$DONE/$phase"
 done

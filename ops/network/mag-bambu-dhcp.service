@@ -1,0 +1,13 @@
+[Unit]
+Description=DHCP for the dedicated MAG-BAMBU interface
+After=mag-bambu.service
+Requires=mag-bambu.service
+PartOf=mag-bambu.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+StateDirectory=mag-bambu
+ExecStart=/usr/sbin/dnsmasq --keep-in-foreground --conf-file=/run/mag-bambu/dhcp.conf --pid-file=
+Restart=on-failure
+RestartSec=10

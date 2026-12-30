@@ -6,8 +6,7 @@ CONTROL=/etc/systemd/system.control
 HOLD=/etc/mag-stack/hardware-hold
 HOLD_DROPIN=10-mag-hold.conf
 NETPLAN=/etc/netplan/90-mag-any-port.yaml
-# What computes on cards or on the model's cores. Everything else (room, nginx,
-# Gitea, Tailscale) comes up on any hardware.
+# Keep management reachable while the room, tuning and compute units are held.
 HELD=(mag-120.service mag-cpu-tune.service mag-modeld.service mag-model@lena.service mag-idol.service mag-h3d.service)
 NV_HEADLESS=nvidia-headless-no-dkms-580
 NV_PACKAGES='^(lib)?nvidia-.*-[0-9]{3}(-|$)|^libnvidia-.*-[0-9]{3}$|^linux-(modules|objects|signatures)-nvidia-|^xserver-xorg-video-nvidia-'

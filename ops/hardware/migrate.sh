@@ -60,7 +60,7 @@ p_check() {
   local missing=()
   for m in ahci nvme igb ixgbe i40e bnxt_en amdgpu kvm_amd amd64_edac k10temp ipmi_si; do modinfo -n "$m" >/dev/null 2>&1 || missing+=("$m"); done
   if (( ${#missing[@]} )); then fail "Treiber fehlen im Kernel: ${missing[*]}"; else ok 'Treiber für das neue Board im Kernel'; fi
-  if apt-cache policy "$NV_HEADLESS" 2>/dev/null | grep -q 'Candidate: 580'; then ok 'NVIDIA-Zweig 580 in den Paketquellen'; else warn 'NVIDIA-Zweig 580 nicht in den Paketquellen (apt-get update)'; fi
+  if apt-cache policy "$NV_HEADLESS" 2>/dev/null | grep 'Candidate: 580' >/dev/null; then ok 'NVIDIA-Zweig 580 in den Paketquellen'; else warn 'NVIDIA-Zweig 580 nicht in den Paketquellen (apt-get update)'; fi
   local free; free=$(df -BG --output=avail "$R/" | tail -1 | tr -dc 0-9)
   if (( free >= 40 )); then ok "$free GB frei"; else fail "nur $free GB frei, 40 nötig"; fi
   echo; echo 'Hardware, wie sie jetzt ist:'
@@ -119,7 +119,7 @@ p_backup() {
 
 # The new state before in its place; an older one is kept beside it.
 keep_before() {
-  local old
+  local old p
   if [[ -e $STATE/before ]]; then old="$STATE/before.$(date +%Y%m%d-%H%M%S)"; mv "$STATE/before" "$old"; echo "älterer Stand: $old"; fi
   mv "$1" "$STATE/before"
   for p in hold preflight drivers runtime configure start accept; do undone "$p"; done
@@ -231,7 +231,7 @@ p_drivers() {
   local want=("$NV_HEADLESS" nvidia-utils-580 "linux-modules-nvidia-580-$kernel")
   local gone; gone=$(dpkg-query -W -f '${db:Status-Abbrev} ${Package}\n' | awk '$1 == "ii" {print $2}' | grep -E "$NV_PACKAGES" | grep -vE -- '-580' || :)
   local missing=() p
-  for p in "${want[@]}"; do dpkg-query -W -f '${db:Status-Abbrev}' "$p" 2>/dev/null | grep -q '^ii' || missing+=("$p"); done
+  for p in "${want[@]}"; do dpkg-query -W -f '${db:Status-Abbrev}' "$p" 2>/dev/null | grep '^ii' >/dev/null || missing+=("$p"); done
   if [[ -z $gone && ${#missing[@]} == 0 ]]; then
     done_ drivers; echo 'NVIDIA-Zweig 580 ist installiert.'
     [[ -e $R/proc/driver/nvidia/version ]] || echo 'Noch nicht geladen: den Rechner einmal neu starten, dann migrate.sh preflight.'
@@ -250,6 +250,19 @@ p_drivers() {
   echo 'Jetzt den Rechner neu starten, dann: migrate.sh preflight.'
 }
 
+p_toolchain() {
+  need_preflight
+  confirm 'Installiert fehlende Werkzeuge für die GPU-Laufzeiten.'
+  source "$REPO/ops/host.sh"
+  local -a packages=(build-essential git cmake ninja-build libnuma-dev libdrm-dev libelf-dev)
+  if [[ $(expected m10) != 0 ]]; then packages+=(nvidia-cuda-toolkit g++-12); fi
+  DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends --no-remove "${packages[@]}"
+  if [[ $(expected mi50) != 0 && ! -x $MAG_IDOL_BASE/rocm-6.3.4/current/lib/llvm/bin/clang++ ]]; then
+    [[ -z $R ]] || stop 'kein echter Build im Test'
+    sudo -Hu "$MAG_OWNER" bash "$REPO/ops/video/h3/rocm.sh"
+  fi
+}
+
 p_runtime() {
   need_preflight
   ! training || stop 'ein Kern-Training läuft.'
@@ -258,6 +271,11 @@ p_runtime() {
   local cpus; cpus=$(hw plan --models "$LIB/models.json" | jq -r .cpu.service)
   owner() { if [[ -n $R ]]; then "$@"; else sudo -u "$MAG_OWNER" -H env MAG_BUILD_CPUS="$cpus" MAG_HARDWARE_ENV="$STATE/build.env" "$@"; fi; }
   build() { if [[ -n $R ]]; then tool "$@"; else owner bash "$REPO/$1" "${@:2}"; fi; }
+  if [[ -z $R && $(expected mi50) != 0 ]]; then
+    "$R/usr/local/lib/mag-idol/power-cap.sh"
+    hw detect | jq -e 'all(.gpus[] | select(.kind=="mi50"); .power_cap_w>0 and .power_cap_w<=72)' >/dev/null ||
+      stop 'MI50-Leistungsgrenze vor Last nicht bestätigt.'
+  fi
   # The builds must know that this is not the processor of the old binaries.
   printf 'MAG_BUILD_CPUS=%s\n' "$cpus" > "$STATE/build.env"; chmod 755 "$STATE"; chmod 644 "$STATE/build.env"
   build ops/models/build-runtime.sh
@@ -395,10 +413,10 @@ p_status() {
 }
 
 case $verb in
-  prepare|kern|updates|check|backup|hold|preflight|drivers|runtime|configure|start|accept|bench|release|status)
+  prepare|kern|updates|check|backup|hold|preflight|drivers|toolchain|runtime|configure|start|accept|bench|release|status)
     [[ $verb == status || $verb == check || $verb == bench ]] || lock
     case $verb in
-      drivers|runtime|configure|start|release|bench) kern_idle ;;
+      drivers|toolchain|runtime|configure|start|release|bench) kern_idle ;;
     esac
     "p_$verb" ${rest[@]+"${rest[@]}"} ;;
   *) sed -n '2,29p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;

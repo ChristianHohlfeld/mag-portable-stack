@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # Sourced after migrate-lib.sh. Never stop or restart a running trainer.
 KLOCK=/etc/mag-stack/kern-hold
 ULOCK=/etc/mag-stack/update-hold

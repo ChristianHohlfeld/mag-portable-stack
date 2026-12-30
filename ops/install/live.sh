@@ -6,6 +6,7 @@ profile=${1:?profile}
 probe() { curl --noproxy '*' -fsS --max-time 10 --retry 3 --retry-connrefused "http://127.0.0.1:$1"; }
 units=(mag-120 mag-audit-gateway mag-audit-webproxy mag-modeld mag-stt mag-browser-webrtc gitea nginx tailscaled mag-hw)
 if [[ $profile != standard ]]; then
+  if [[ $profile == move || -e /etc/netplan/95-mag-lan.yaml ]]; then bash "$(dirname "$0")/../network/lan.sh" --check; fi
   units+=(mag-idol mag-bambu mag-bambu-dhcp s23-api s23-public)
   probe 8793/api/idol/health | jq -e '.ok==true and .resumable' >/dev/null
   probe 8700/health | jq -e '.ok==true' >/dev/null

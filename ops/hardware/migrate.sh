@@ -72,6 +72,7 @@ p_backup() {
   ! training || stop 'ein Kern-Training läuft; seine Daten ändern sich gerade.'
   (( local_only )) || [[ -n $(backup_target) ]] || stop 'kein Ziel auf einem anderen Datenträger (migrate.sh check sagt, wie).'
   identify initial
+  if [[ -d $STATE/before ]] && ! on_new_hardware; then old_config; fi
   if on_new_hardware; then stop 'das ist schon die neue Hardware; der Stand davor wird nicht überschrieben.'; fi
   # The state before, as files of its own: what rollback.sh puts back.
   [[ ! -e $R$HOLD ]] || stop 'bereits angehalten, vorherigen Stand behalten'
@@ -81,10 +82,7 @@ p_backup() {
   install -d -m 0700 "$new"
   hw detect > "$new/hardware.json"
   [[ $(identity "$new/hardware.json") == intel ]] || stop 'Identität'
-  : > "$new/active"
-  for unit in mag-idol mag-h3d mag-120 mag-audit-gateway mag-audit-webproxy mag-browser-webrtc gitea nginx tailscaled s23-api s23-public s23-native-udp; do
-    if systemctl is-active --quiet "$unit.service"; then echo "$unit.service" >> "$new/active"; fi
-  done
+  capture_services "$new"
   local f
   for f in "$LIB/models.json" /etc/mag-stack /etc/netplan /etc/default/grub /etc/fstab /etc/systemd/system.control \
     /etc/udev/rules.d/99-mag-bambu-{ap,modeswitch}.rules /etc/modules-load.d/hw-sensors.conf \
@@ -128,11 +126,14 @@ p_backup() {
 
 # The new state before in its place; an older one is kept beside it.
 keep_before() {
-  local old p
-  if [[ -e $STATE/before ]]; then old="$STATE/before.$(date +%Y%m%d-%H%M%S)"; mv "$STATE/before" "$old"; echo "älterer Stand: $old"; fi
-  mv "$1" "$STATE/before"
-  atomic "$STATE/origin.json" < "$STATE/before/hardware.json"
-  (cd "$STATE" && sha256sum origin.json | atomic origin.sha256)
+  local p
+  cp "$1/hardware.json" "$1/origin.json"
+  (cd "$1" && sha256sum origin.json | atomic origin.sha256)
+  snapshot publish "$1"
+  # Compatibility copies. The authoritative pair moves with the generation.
+  atomic "$STATE/origin.json" < "$STATE/before/origin.json"
+  atomic "$STATE/origin.sha256" < "$STATE/before/origin.sha256"
+  rm -f "$STATE/converted" "$STATE/returned" "$STATE/guard.pending"
   rm -f "$STATE/latest" "$STATE/memtest.json" "$STATE/kern-permit"
   for p in hold preflight drivers runtime configure start accept; do undone "$p"; done
   rm -f "$STATE/counts.json"
@@ -146,8 +147,12 @@ p_hold() {
   identify
   on_new_hardware && stop 'das ist schon die neue Hardware.'
   bash "$REPO/ops/network/inputs.sh" || stop 'MAG-BAMBU fehlt'
+  if [[ -z $R ]]; then bash "$REPO/ops/network/lan.sh" --tools; fi
+  old_config
+  snapshot pre-restore
   guard_kern
   verify_kern "$STATE/before"
+  python3 -I "$HERE/check-kern.py" "${R:-/}" || stop "Kern-Stand prüfen"
   # Off at the next start, whatever hardware is there then: the plan is not made yet.
   install -d "$R/etc/mag-stack"
   hold_marker
@@ -167,6 +172,7 @@ p_hold() {
     printf '%s\n' '# ops/hardware/migrate.sh hold: the ports of another board. rollback.sh removes it.' \
       'network:' '  version: 2' '  ethernets:' '    zz-mag-any-port:' '      match: {name: "en*"}' '      dhcp4: true' '      optional: true' > "$R$NETPLAN"
     chmod 600 "$R$NETPLAN"
+    snapshot stage
     if [[ -z $R ]]; then netplan generate; fi
   fi
   systemctl daemon-reload
@@ -179,6 +185,7 @@ p_hold() {
     bash "$REPO/ops/host/firewall.sh" stage
     install -D -m 0644 "$REPO/ops/boot/needrestart-mag.conf" /etc/needrestart/conf.d/mag-stack.conf
   fi
+  snapshot stage
   done_ hold
   echo 'Angehalten. Jetzt den Rechner herunterfahren und umbauen.'
   echo 'Danach: migrate.sh preflight. Doch nicht umbauen: migrate.sh release.'
@@ -189,6 +196,7 @@ p_prepare() {
   local_only=1
   p_check
   if [[ -z $R ]]; then
+    bash "$REPO/ops/network/lan.sh" --tools
     for cmd in lsinitramfs unshare ipmitool usb_modeswitch dnsmasq hostapd iw nft; do
       command -v "$cmd" >/dev/null || stop "$cmd fehlt"
     done
@@ -208,6 +216,8 @@ p_kern() {
   [[ -e $R$KLOCK && ! -e $R$HOLD ]] || stop 'Lehrer nicht gesperrt oder MAG noch angehalten'
   generation
   verify_kern "$GEN"
+  teacher_present || stop 'Kern-Lehrer fehlt'
+  python3 -I "$HERE/check-kern.py" "${R:-/}" || stop 'Kern-Stand prüfen'
   if on_new_hardware; then
     is_done accept && [[ -s $STATE/accept.boot && $(cat "$STATE/accept.boot") == "$(boot_id)" ]] || stop 'erst accept auf dem aktuellen Boot'
     p_accept
@@ -230,13 +240,11 @@ p_kern() {
     bash "$REPO/ops/host/firewall.sh" install
     install -D -m 0644 "$REPO/ops/boot/needrestart-mag.conf" /etc/needrestart/conf.d/mag-stack.conf
     bash "$REPO/ops/install/resume-guard.sh" "$mode"
-    if [[ -e $GEN/teacher ]]; then
-      sudo -Hu "$MAG_OWNER" env LD_LIBRARY_PATH="$rocm/lib:$rocm/lib64" ROCR_VISIBLE_DEVICES=0,1 \
+    sudo -Hu "$MAG_OWNER" env LD_LIBRARY_PATH="$rocm/lib:$rocm/lib64" ROCR_VISIBLE_DEVICES=0,1 \
         taskset -c 0-55 python3 -I "$HERE/load-test.py" / "$trainer"
-    fi
   fi
   verify_kern "$GEN"
-  if on_new_hardware; then p_accept; fi
+  if on_new_hardware; then p_accept; else prior_services check; fi
   kern_idle
   boot_id | atomic "$STATE/kern-permit"
   unlock "$KLOCK" mag-lehrer.service
@@ -247,12 +255,11 @@ p_updates() {
   confirm 'Erlaubt den gepinnten Prüf-Timer im Leerlauf.'
   [[ ! -e $R$KLOCK && ! -e $R$HOLD && -e $R$ULOCK ]] || stop 'erst Lehrer prüfen'
   ! training || stop 'Training aktiv'
-  exec 9< "$R/var/lib/kern-lehrer/jobs"
-  flock -n 9 || stop 'Training aktiv'
   [[ -s $STATE/kern-permit && $(cat "$STATE/kern-permit") == "$(boot_id)" ]] || stop 'Lehrerfreigabe fehlt'
   if on_new_hardware; then
     is_done accept || stop 'erst accept'
     p_accept
+  else prior_services check
   fi
   generation
   python3 -I "$HERE/progress.py" "$GEN/recovery" "${R:-/}" || stop 'Fortsetzung fehlt'
@@ -268,6 +275,7 @@ p_updates() {
 
 p_release() {
   ! on_new_hardware || stop 'andere Hardware als vor dem Umbau: migrate.sh configure, dann start.'
+  old_config
   restore_host
   drop_hold
   start_all
@@ -286,7 +294,7 @@ p_preflight() {
     set -- "$@" --bus-only
   fi
   local rc=0
-  hw check --profile epyc "$@" | tee "$STATE/preflight.txt" || rc=$?
+  hw check "$@" --profile epyc | tee "$STATE/preflight.txt" || rc=$?
   if (( rc )); then
     undone preflight
     echo; echo 'Nicht abgenommen (FAIL oben): beheben. Ist bewusst weniger eingebaut, die Zahlen angeben, z. B. --m10 8.'; return 1
@@ -393,6 +401,7 @@ p_configure() {
   local backend; backend=$(jq -r .model.backend "$STATE/plan.next")
   [[ -x $(runtime_bin "$backend")/llama-server ]] || stop "die Laufzeit $backend ist nicht gebaut (migrate.sh runtime)"
   save_config "$keep"
+  snapshot seal-config "$keep"
   # EXIT, not ERR: a failure inside a function ends the script without the latter.
   trap 'echo "Fehlgeschlagen: der vorige Stand wird zurückgelegt." >&2; put_config "$keep"; rm -rf "$keep"' EXIT
   hw plan --models "$LIB/models.json" --write "$@" >/dev/null
@@ -514,9 +523,16 @@ p_status() {
 
 case $verb in
   prepare|memory|abort|recover-id|kern|updates|check|backup|hold|preflight|drivers|toolchain|runtime|configure|start|accept|bench|release|status)
-    [[ $verb == status || $verb == check || $verb == bench ]] || lock
+    if [[ $verb != status && $verb != check ]]; then lock; mag_job_lock "$R"; fi
     case $verb in
-      start|release|accept|kern|updates|memory) identify ;;
+      start|release|accept|kern|updates|memory)
+        identify
+        if ! on_new_hardware; then old_config; fi ;;
+      drivers|toolchain|runtime|configure)
+        identify
+        on_new_hardware || stop 'EPYC erforderlich'
+        touch "$STATE/converted"
+        rm -f "$STATE/returned" ;;
     esac
     case $verb in
       drivers|toolchain|runtime|configure|start|release|bench) kern_idle ;;

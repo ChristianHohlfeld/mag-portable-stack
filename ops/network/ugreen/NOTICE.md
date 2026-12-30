@@ -10,8 +10,10 @@ das Gesamtarchiv oder die Firmware weiterzuverbreiten.
 
 Der lokale MAG-Patch aus dem DKMS-Stand 89c3c7148facc3db9c0a7566afab65d476717827
 erkennt die rückportierte cfg80211-Signatur anhand der Kernel-Header.
-Am 30.12.2026 auf die reinen Änderungen ohne umgebenden Herstellercode
-reduziert. GPL-2.0, siehe COPYING für den Lizenztext der Anpassung.
+Die lokale Änderung entsteht erst beim Bauen durch adapt.py.
+Das Repo enthält die eigenen Ergänzungen, Positionen und Hashes der Ein-
+und Ausgaben. Die Lizenz GPL-2.0 (COPYING) gilt für die eigene Anpassung.
+Das ursprüngliche Archiv und die erzeugten Dateien bleiben lokal.
 Das separate mag_wext_guard-Modul stammt aus kernengine.de und trägt
 seinen eigenen GPL-Hinweis. Herstellerrechte an älteren Patchkontexten
 sind damit nicht geklärt.

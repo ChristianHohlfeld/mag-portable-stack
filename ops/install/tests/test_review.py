@@ -9,6 +9,49 @@ OPS = Path(__file__).resolve().parents[2]
 
 
 class Review(unittest.TestCase):
+    def test_lab_guards(self):
+        script = (OPS/'install/lab.sh').read_text().split('[[ $EUID')[0]
+        with tempfile.TemporaryDirectory() as tmp:
+            script = script[script.index('refuse()'):].replace('/etc/',tmp+'/etc/').replace('/var/',tmp+'/var/')
+            setup = '''set -eu
+hostname() { echo "$NAME"; }
+findmnt() { echo /dev/root; }
+lsblk() { echo "$DISK"; }
+ip() { echo "2: test inet $IP/24"; }
+systemctl() { [[ $1 == list-units || $3 == "$ACTIVE" ]]; }
+'''
+            def run(**env):
+                values = dict(NAME='mag-lab',IP='192.0.2.2',DISK='nvme0n1',ACTIVE='')
+                values.update(env)
+                return subprocess.run(['bash','-c',setup+script+'safe\n'],env=values,capture_output=True).returncode
+            self.assertEqual(run(),0)
+            for args in [dict(NAME='mag'),dict(IP='192.168.0.65'),dict(DISK='sda'),
+                         dict(ACTIVE='mag-lehrer.service'),dict(ACTIVE='tailscaled.service'),
+                         dict(ACTIVE='mag-bambu.service')]:
+                self.assertNotEqual(run(**args),0)
+            (Path(tmp)/'var/lib/tailscale').mkdir(parents=True)
+            (Path(tmp)/'var/lib/tailscale/tailscaled.state').touch()
+            self.assertNotEqual(run(),0)
+
+    def test_lab_dispatch(self):
+        script = (OPS/'install/run.sh').read_text()
+        phases = script[script.index('PHASES=('):script.index('p_preflight()')]
+        loop = script[script.index('mode=all; target='):]
+        with tempfile.TemporaryDirectory() as tmp:
+            stub = '''set -eu
+PROBE=1 EPYC=0 profile=probe
+log() { :; }
+note() { :; }
+'''
+            for phase in phases.split('(')[1].split(')')[0].split():
+                stub += 'p_'+phase+'() { echo "$phase"; }\n'
+            result = subprocess.run(['bash','-c',phases+stub+loop,'test','--probe'],capture_output=True,
+                                    text=True,env=dict(os.environ,DONE=tmp,REPO=str(OPS.parent)))
+            self.assertEqual(result.returncode,0,result.stderr)
+            actual = set(result.stdout.split())
+            self.assertTrue({'packages','deploy','check','build','libvirt'} <= actual)
+            self.assertFalse(actual & {'kern','network','tailscale','gpu','peripherals','hardware','funnel','bots','idol','backup'})
+
     def test_02_fresh_memory_proof(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

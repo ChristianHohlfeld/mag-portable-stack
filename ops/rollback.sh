@@ -7,6 +7,8 @@
 set -euo pipefail
 [[ $EUID == 0 && ${1:-} =~ ^[a-zA-Z0-9._-]+$ ]] || { echo 'Usage: sudo ops/rollback.sh RELEASE_ID' >&2; exit 1; }
 BACKUP="/var/backups/mag-stack/$1"
+source "$(dirname "$0")/maintenance.sh"
+mag_job_lock
 [[ -f $BACKUP/previous-release ]] || { echo "no rollback snapshot for $1" >&2; exit 1; }
 previous=$(cat "$BACKUP/previous-release")
 [[ -x $previous/bin/magroom ]] || { echo "previous release $previous is gone" >&2; exit 1; }

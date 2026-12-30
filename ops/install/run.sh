@@ -34,6 +34,8 @@ if [[ ! -s $DONE/profile && ( -e /opt/mag-stack/current || -e /var/lib/kern-lehr
 fi
 exec 7>/run/lock/mag-install.lock
 flock -n 7 || exit 75
+source "$REPO/ops/maintenance.sh"
+mag_job_lock
 TPL=$REPO/ops/install/templates
 # Who and where this host is: /etc/mag-stack/host.env, written once from the
 # template with the account that ran sudo as its owner (ops/host.env).
@@ -56,7 +58,7 @@ install -d -m 0700 "$DONE"
 EPYC=0 M10=${MAG_M10_CHIPS:-4}
 [[ $M10 == 4 || $M10 == 0 ]] || { echo 'Use 4 for one M10, 0 only with the card removed'; exit 2; }
 if (( PROBE )); then
-  profile=probe
+  profile=probe JOBS=2
 elif [[ " $* " == *" --epyc "* ]] || grep -qs 'MZ32-AR0' /sys/class/dmi/id/board_name || grep -qs '^epyc$' "$DONE/profile"; then
   EPYC=1 profile=epyc
 else profile=standard; fi
@@ -109,7 +111,7 @@ p_packages() {
   DEBIAN_FRONTEND=noninteractive apt-get install -y $list
   if (( EPYC )); then
     DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends --no-remove \
-      amd64-microcode ipmitool iputils-arping adb npm rustup
+      amd64-microcode ipmitool iputils-arping iputils-ping adb npm rustup
   fi
   # Go for the browser gateway (mag-room/webrtc), at a fixed minor release.
   snap list go >/dev/null 2>&1 || snap install go --classic --channel=1.27/stable
@@ -128,7 +130,7 @@ p_users() {
   fi
   # A trial machine has no CPUs 28-55 and one NUMA node: the services run on
   # whatever it has (persistent control drop-ins; deploys leave them alone).
-  if (( PROBE )) && ! taskset -c 28-55 true 2>/dev/null; then
+  if (( PROBE )); then
     local u
     for u in mag-120.service mag-modeld.service mag-stt.service mag-idol.service \
              mag-model@.service mag-model-fetch@.service; do
@@ -188,7 +190,7 @@ p_secrets() {
   fi
   [[ -s /etc/mag-acme/acme-dns.json ]] || (( PROBE )) || missing+=("/etc/mag-acme/acme-dns.json (root 0600): the acme-dns account of $MAG_DOMAIN and $MAG_BOTS_ZONE, see $TPL/acme-dns.json and docs/INSTALL.md (register once: curl -X POST https://auth.acme-dns.io/register, then CNAME _acme-challenge.<name> to its fulldomain)")
   [[ -s /etc/mag-stack/hf-token || $EPYC == 1 ]] || note 'optional: /etc/mag-stack/hf-token (root 0600, a Hugging Face token with access to speridlabs/idol): without it photo to 3D stays off'
-  if ! tailscale status >/dev/null 2>&1 && [[ ! -s /etc/credstore/tailscale.authkey ]]; then
+  if (( ! PROBE )) && ! tailscale status >/dev/null 2>&1 && [[ ! -s /etc/credstore/tailscale.authkey ]]; then
     note 'Tailscale: /etc/credstore/tailscale.authkey (root 0600) joins without asking; without it use sudo tailscale up after package installation'
   fi
   if (( EPYC )); then
@@ -241,7 +243,7 @@ p_build() {
 
 p_audit() {
   bash "$REPO/ops/audit/install-audit.sh" --apply
-  bash "$REPO/ops/audit/install-tailscale-egress.sh"
+  if (( ! PROBE )); then bash "$REPO/ops/audit/install-tailscale-egress.sh"; fi
 }
 
 p_libvirt() {
@@ -284,10 +286,10 @@ p_gitea() {
 # The model runtime (llama.cpp, pinned) and the speech recognizer:
 # built or fetched once into the owner's cache.
 p_runtime() {
-  as_owner bash "$REPO/ops/models/build-runtime.sh"
+  as_owner env MAG_BUILD_JOBS="$JOBS" bash "$REPO/ops/models/build-runtime.sh"
 }
 p_media() {
-  as_owner bash "$REPO/ops/stt/bootstrap.sh"
+  as_owner env MAG_STT_JOBS="$JOBS" bash "$REPO/ops/stt/bootstrap.sh"
   # forma is built from its pinned source with the owner's Cargo (rustup):
   # without Cargo the forma plugin stays off, nothing else depends on it.
   if (( EPYC )); then
@@ -365,10 +367,15 @@ args=()
 for a in "$@"; do [[ $a == --probe || $a == --epyc ]] || args+=("$a"); done
 set -- "${args[@]}"
 case ${1:-} in
+  --recheck)
+    [[ $# == 1 && ${EPYC:-0} == 1 ]] || exit 2
+    phase=recheck
+    recheck_hardware
+    exit 0 ;;
   --list) for p in "${PHASES[@]}"; do printf '%-10s %s\n' "$p" "$([[ -e $DONE/$p ]] && echo "done" || echo -)"; done; exit 0 ;;
   --only|--from|--again) mode=${1#--}; target=${2:-}; [[ " ${PHASES[*]} " == *" $target "* ]] || { echo "unknown phase '$target' (--list)" >&2; exit 2; } ;;
   '') ;;
-  *) echo 'Usage: sudo ./install.sh [--probe | --epyc] [--list | --only PHASE | --from PHASE]' >&2; exit 2 ;;
+  *) echo 'Usage: sudo ./install.sh [--probe | --epyc] [--list | --only PHASE | --from PHASE | --recheck]' >&2; exit 2 ;;
 esac
 [[ $mode == again ]] && mode=only
 # Invalidate the suffix before any phase can fail. The profile alone is

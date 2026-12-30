@@ -127,6 +127,7 @@ class Review(unittest.TestCase):
         boundaries = [(f,f.read_bytes()) for f in files]
         self.migrate('abort','--yes')
         for n in range(1,len(files)+1):
+            (root/"var/lib/mag-hardware/guard.pending").write_bytes(boundaries[0][1])
             with self.subTest(writes=n):
                 for f,body in boundaries[:n]:
                     f.write_bytes(body)

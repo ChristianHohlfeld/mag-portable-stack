@@ -17,7 +17,7 @@ fresh_evidence() {
 fresh_verify() {
   fresh_memory
   [[ -f $DONE/gpu && -s $DONE/gpu.sha256 ]] && fresh_evidence | cmp -s - "$DONE/gpu.sha256" ||
-    stop 'GPU proof missing or obsolete. Repeat from gpu in a maintenance window.'
+    stop 'GPU proof missing or obsolete. Use --epyc --recheck after a reboot in a maintenance window.'
   python3 -I "$REPO/ops/hardware/mag_hw.py" boot
 }
 
@@ -50,6 +50,7 @@ p_hardware() {
     as_owner bash "$REPO/ops/video/h3/rocm.sh"
     # The planner reads the teacher unit even before its binary is ready.
     bash "$REPO/ops/install/kern.sh" build
+    mag_job_lock
   fi
   if [[ ! -e /etc/mag-stack/hardware.json ]]; then
     mag_render "$REPO/ops/models/models.json" > "$manifest"
@@ -77,7 +78,7 @@ p_gpu() {
   for backend in hip cuda; do
     if [[ $backend == hip ]]; then count=3; else count=$M10; fi
     (( count > 0 )) || continue
-    as_owner bash "$REPO/ops/hardware/build-gpu-runtime.sh" "$backend"
+    if [[ ${1:-} != existing ]]; then as_owner bash "$REPO/ops/hardware/build-gpu-runtime.sh" "$backend"; fi
     local hw=$REPO/ops/hardware/mag_hw.py
     devices=$(python3 -I "$hw" detect | jq -er --arg b "$backend" \
       '[.gpus[]|select(.ready and .kind==(if $b=="hip" then "mi50" else "m10" end))|.pci]|join(",")')
@@ -90,6 +91,31 @@ p_gpu() {
   done
   fresh_evidence > "$DONE/gpu.sha256.next"
   mv -T "$DONE/gpu.sha256.next" "$DONE/gpu.sha256"
+}
+
+verify_installed_teacher() {
+  # Require the adapter that actually honours the jobs directory lease.
+  bash "$REPO/ops/install/verify-teacher.sh"
+  systemctl is-active --quiet mag-lehrer.service || stop 'Teacher not running'
+}
+
+recheck_hardware() {
+  local version
+  version=$(git -C "$REPO" rev-parse HEAD)
+  [[ $(cat "$DONE/binding") == "epyc:$M10:$version:v2" && -e $DONE/kern && -e $DONE/hardware ]] ||
+    stop 'Require the installed revision and chip profile'
+  mag_job_lock
+  rm -f "$DONE/check" "$DONE/gpu" "$DONE/gpu.sha256"
+  fresh_memory
+  if grep -lqE '"state": *"(running|queued)"' /var/lib/mag-idol/jobs/*/status.json 2>/dev/null; then
+    stop 'Idol busy'
+  fi
+  verify_installed_teacher
+  p_gpu existing
+  touch "$DONE/gpu"
+  p_validate
+  touch "$DONE/check"
+  echo 'Hardware and live services verified'
 }
 
 p_peripherals() {

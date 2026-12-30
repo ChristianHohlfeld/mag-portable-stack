@@ -8,7 +8,13 @@ work=/opt/kern-lehrer-dienst
 [[ $(show ExecStart) == *'/usr/bin/python3 -I /usr/local/lib/mag-stack/strict-resume.py /opt/kern-lehrer/kern/tools/lehrer_remote.py '* ]]
 [[ $(show Environment) == *'ROCR_VISIBLE_DEVICES=0,1'* ]]
 if grep -Eq '^[[:space:]]*(ROCR_VISIBLE_DEVICES|HIP_VISIBLE_DEVICES|CUDA_VISIBLE_DEVICES)=' /etc/kern-lehrer.env; then exit 1; fi
-if [[ -f /etc/mag-stack/hardware.json ]]; then
+if grep -qs MZ32-AR0 /sys/class/dmi/id/board_name || grep -qs AuthenticAMD /proc/cpuinfo; then
+  jq -e '.profile=="epyc" or .host.vendor=="AuthenticAMD"' /etc/mag-stack/hardware.json >/dev/null
+  for field in Requires After; do
+    [[ " $(show "$field") " == *' mag-hw.service '* ]]
+  done
+  [[ $(show ExecStartPre) == *'/usr/local/lib/mag-models/mag_hw.py teacher-check'* ]]
+  python3 -I /usr/local/lib/mag-models/mag_hw.py teacher-check
   jq -e '.kern|length==2' /etc/mag-stack/hardware.json >/dev/null
   systemctl is-active --quiet mag-hw.service
 fi

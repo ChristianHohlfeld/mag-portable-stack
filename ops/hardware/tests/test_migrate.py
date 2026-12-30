@@ -369,7 +369,8 @@ class Migration(unittest.TestCase):
         self.migrate("backup", "--local-only", fails="Kern-Stand prüfen")
         (job / "learner.ckpt").write_bytes(saved)
         (job / "workers.json").write_text('{"workers":96}')
-        self.migrate("backup", "--local-only", fails="Kern-Stand prüfen")
+        self.migrate("backup", "--local-only")
+        self.migrate("hold", "--yes", fails="Kern-Stand prüfen")
         self.assertTrue(self.h.exists("/etc/mag-stack/kern-hold"))
 
     def test_busy_or_damaged_teacher_is_never_restarted(self):

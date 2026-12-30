@@ -4,7 +4,7 @@
 # never regress (no model gating, no drain).
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-scripts=(ops/deploy.sh ops/rollback.sh ops/health.sh ops/build-targets.sh ops/prune-releases.sh
+scripts=(ops/maintenance.sh ops/deploy.sh ops/rollback.sh ops/health.sh ops/build-targets.sh ops/prune-releases.sh
   ops/boot/ensure-boot.sh ops/models/*.sh ops/idol/*.sh ops/video/h3/*.sh ops/stt/*.sh ops/forma/*.sh ops/promptgraph/*.sh ops/private-access/deploy-nginx.sh
   ops/magbot-guest-run ops/magbot-agent-ctl ops/ci/check.sh
   install.sh ops/install/*.sh ops/network/*.sh ops/network/ugreen/*.sh ops/host/*.sh ops/host/phone/s23ctl/*.sh ops/backup/install.sh ops/idol/env/setup.sh ops/hardware/*.sh ops/bots/*.sh ops/release-files.sh ops/gitea-ci/bot-auth.sh ops/gitea-ci/admin-session.sh)
@@ -22,6 +22,7 @@ elif [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted 
   bash ops/install/tests/phone-firewall.sh
   bash ops/install/tests/driver.sh
   python3 ops/hardware/tests/test_review.py
+  python3 ops/hardware/tests/test_followup.py
   (
     rev=$(sed -n 's/^rev=//p' ops/install/kern.sh)
     [[ $rev =~ ^[0-9a-f]{40}$ ]]

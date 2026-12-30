@@ -99,12 +99,40 @@ class Supervisor(unittest.TestCase):
             saved = self.ckpt.read_bytes()
             self.job.run()
             self.assertEqual(self.ckpt.read_bytes(), saved)
-            self.assertEqual(self.job.state, "error")
+            self.assertEqual(self.job.state, "stopped" if fit < 56 else "error")
             return launch
 
     def test_fit_cannot_shrink_a_resume(self):
         self.try_native(55).assert_not_called()
         self.assertEqual(json.loads((self.job.dir/"workers.json").read_text())["workers"], 56)
+
+    def test_fit_retries_the_same_checkpoint(self):
+        saved = self.ckpt.read_bytes()
+        self.try_native(40).assert_not_called()
+        self.assertTrue(self.job.continues())
+        self.assertTrue(json.loads((self.job.dir/'job.json').read_text())['public']['interrupted'])
+        server = self.job.server
+        server.job,server.closing = self.job,False
+        lock = ns['Lease'](server.root)
+        ns['Server'].retry(server)
+        self.assertTrue(self.job.continues())
+        self.assertEqual(self.ckpt.read_bytes(),saved)
+        lock.close()
+        def publish(job):
+            job.run()
+        server.publish = publish
+        with patch.dict(ns, fit=lambda *_: (56, "")), \
+             patch.object(ns['subprocess'], 'run', return_value=SimpleNamespace(stdout="HIP devices: 2")), \
+             patch.object(ns['subprocess'], 'Popen') as launch:
+            launch.return_value.stdout = io.StringIO("")
+            launch.return_value.wait.return_value = launch.return_value.poll.return_value = 0
+            ns['Server'].retry(server)
+            launch.assert_called_once()
+            cmd = launch.call_args.args[0]
+            self.assertEqual(cmd[cmd.index('--threads')+1],'56')
+            self.assertEqual(Path(cmd[cmd.index('--resume')+1]).read_bytes(),saved)
+            self.assertNotIn('--weiter-von',cmd)
+            self.assertFalse(self.job.interrupted)
 
     def test_native_refusal_is_final(self):
         launch = self.try_native(56)

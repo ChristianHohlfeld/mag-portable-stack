@@ -15,9 +15,10 @@ identify() {
     [[ $MACHINE == intel ]] || stop 'Identität des Altgeräts fehlt'
     return
   fi
-  [[ -s $before && ! -L $before && ! -L $STATE/origin.json && ! -L $STATE/origin.sha256 ]] && cmp -s "$before" "$STATE/origin.json" &&
+  snapshot verify
+  [[ -s $before && ! -L $before && ! -L $STATE/origin.json && ! -L $STATE/origin.sha256 ]] && cmp -s "$before" "$STATE/before/origin.json" &&
     [[ $(identity "$before") == intel ]] || stop 'Identität fehlt oder beschädigt. Lokale Kopie prüfen.'
-  (cd "$STATE" && sha256sum --quiet -c origin.sha256) || stop 'Identität ungesichert'
+  (cd "$STATE/before" && sha256sum --quiet -c origin.sha256) || stop 'Identität ungesichert'
 }
 on_new_hardware() { [[ $MACHINE == epyc ]]; }
 atomic() { local dest=$1; cat > "$dest.next" && mv -T "$dest.next" "$dest"; }
@@ -73,42 +74,46 @@ required_services() {
   for u in mag-idol.service mag-120.service mag-modeld.service; do
     systemctl is-active --quiet "$u" || stop "$u inaktiv"
   done
-  [[ -f $STATE/before/active ]] || stop 'Dienstinventar fehlt'
-  while read -r u; do
-    [[ -z $u ]] || systemctl is-active --quiet "$u" || stop "$u zuvor aktiv, jetzt inaktiv"
-  done < "$STATE/before/active"
+  prior_services check
   jq -e 'now-.updated|.>=0 and .<=60' "$R/run/mag-models/status.json" >/dev/null || stop 'Modellstatus veraltet'
   tool ops/install/live.sh move || stop 'Dienstprüfung fehlgeschlagen'
 }
 hold_marker() {
   if [[ -e $R$HOLD || -L $R$HOLD ]]; then
-    [[ ! -L $R$HOLD ]] && cmp -s "$STATE/origin.sha256" "$R$HOLD" || stop 'Fremde Sperre'
-  else atomic "$R$HOLD" < "$STATE/origin.sha256"; fi
+    [[ ! -L $R$HOLD ]] && cmp -s "$STATE/before/origin.sha256" "$R$HOLD" || stop 'Fremde Sperre'
+  else atomic "$R$HOLD" < "$STATE/before/origin.sha256"; fi
 }
 p_recover-id() {
   confirm 'Kennung der gesicherten Maschine wiederherstellen.'
-  (cd "$STATE" && sha256sum --quiet -c origin.sha256)
-  [[ $(identity "$STATE/origin.json") == intel && -d $STATE/before ]]
-  atomic "$STATE/before/hardware.json" < "$STATE/origin.json"
+  snapshot verify
+  if [[ -e $STATE/origin.json ]]; then cmp -s "$STATE/origin.json" "$STATE/before/origin.json" || stop 'origin.json beschädigt'; fi
+  (cd "$STATE/before" && sha256sum --quiet -c origin.sha256)
+  [[ $(identity "$STATE/before/origin.json") == intel ]]
+  atomic "$STATE/origin.json" < "$STATE/before/origin.json"
+  atomic "$STATE/origin.sha256" < "$STATE/before/origin.sha256"
+  atomic "$STATE/before/hardware.json" < "$STATE/before/origin.json"
   identify
 }
 p_abort() {
   confirm 'Vorbereitung auf dem nachgewiesenen Altgerät abbrechen.'
   [[ $(hw detect | identity) == intel && $(identity "$STATE/guard.owner") == intel ]] || stop 'Identität'
   kern_idle
-  if [[ -e $STATE/before/teacher ]]; then
+  if [[ -d $STATE/before ]]; then
     identify
+    old_config
+    [[ ! -e $STATE/converted ]] || stop 'rollback.sh old erforderlich'
     generation
     verify_kern "$GEN"
+  elif [[ ! -s $STATE/guard.pending || -e $STATE/done/backup || -e $STATE/origin.json || -e $R$HOLD || -e $STATE/converted || -L $STATE/before ]]; then
+    stop 'Kern-Kopie fehlt'
   fi
   if [[ -e $R$HOLD ]]; then identify; p_release; fi
   if [[ -e $R$KLOCK ]]; then unlock "$KLOCK" mag-lehrer.service; fi
   if [[ -e $R$ULOCK ]]; then unlock "$ULOCK" mag-lehrer-update.service mag-lehrer-update.timer; fi
-  rm -f "$STATE/guard.owner"
+  rm -f "$STATE/guard.owner" "$STATE/guard.pending"
   undone backup
 }
 save_host() {
-  [[ -z $R ]] || return 0
   local dst=$1 u f enabled active
   for u in mag-bambu-ap.service mag-bambu.service mag-bambu-dhcp.service mag-hw-wacht.timer mag-absturz-bericht.timer; do
     enabled=no active=no
@@ -116,16 +121,35 @@ save_host() {
     if systemctl is-active --quiet "$u"; then active=yes; fi
     echo "$u $enabled $active"
   done > "$dst/units"
-  for f in /etc/systemd/system/mag-bambu{,-dhcp}.service /etc/systemd/system/mag-{hw-wacht,absturz-bericht}.{timer,service} \
+  if [[ -z $R ]]; then bash "$REPO/ops/network/lan.sh" --snapshot > "$dst/lan-before"; fi
+  for f in /etc/netplan/95-mag-lan.yaml "$NETPLAN" /etc/mag-stack/printer.mac \
+      /etc/systemd/system/mag-bambu{,-dhcp}.service /etc/systemd/system/mag-{hw-wacht,absturz-bericht}.{timer,service} \
       /etc/systemd/system/mag-bambu{,-ap}.service.d/{90-local,90-portable}.conf /usr/local/lib/mag-network/bambu.py \
       /etc/mag-stack/bambu.json /etc/modules-load.d/hw-sensors.conf /usr/local/lib/mag-hw-wacht/mag-hw-wacht.py \
       /etc/udev/rules.d/99-mag-bambu-{ap,modeswitch}.rules; do
-    [[ ! -L $f ]] || stop "Link: $f"
+    [[ ! -L $R$f ]] || stop "Link: $f"
     echo "$f"
-    if [[ -f $f ]]; then install -D -m "$(stat -c %a "$f")" "$f" "$dst/files$f"; fi
+    if [[ -f $R$f ]]; then
+      install -d "$dst/files$(dirname "$f")"
+      cp -aT "$R$f" "$dst/files$f"
+    fi
   done > "$dst/managed"
 }
 restore_host() {
-  remove_netplan
-  if [[ -z $R ]]; then bash "$HERE/restore-host.sh"; fi
+  bash "$HERE/restore-host.sh"
+}
+
+snapshot() {
+  python3 -I "$HERE/snapshot.py" "$1" "${R:-/}" "${2:-$STATE/before}" || stop 'Kern-Kopie fehlt oder Hostinventar ungültig'
+}
+old_config() {
+  local f
+  for f in /etc/mag-stack/hardware.{json,env} "$LIB/models.json"; do
+    if [[ -e $R$f || -e $STATE/before/files$f || -L $R$f ]]; then
+      [[ ! -L $R$f ]] && cmp -s "$R$f" "$STATE/before/files$f" || stop 'anderer Prozessor oder Konfiguration: vor Freigabe rollback.sh old ausführen'
+    fi
+  done
+  if [[ -e $STATE/converted ]]; then
+    cmp -s "$STATE/returned" "$STATE/before/manifest.json" || stop 'rollback.sh old erforderlich'
+  fi
 }

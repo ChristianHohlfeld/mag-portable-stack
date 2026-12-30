@@ -1,2 +1,0 @@
-# A unified diff needs a leading space on unmodified context lines, even empty lines.
-monitor.patch whitespace=-blank-at-eol,-space-before-tab

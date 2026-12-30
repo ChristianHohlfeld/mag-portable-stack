@@ -28,9 +28,13 @@ with tempfile.TemporaryDirectory() as tmp:
     for count in (2,56):
         subprocess.run([binary,'--task','stand','--threads',str(count),'--envs',str(count),
                         '--iterations','1','--seed','1','--full-checkpoint','--checkpoint',ckpt,
-                        '--out','out.onnx','--save-every','1'],check=True,cwd=job,timeout=180,
+                        '--out','network.onnx','--save-every','1','--keep-every','1'],check=True,cwd=job,timeout=180,
                        stdout=subprocess.DEVNULL)
         probe(count==56)
+    if not any(p.samefile(ckpt) for p in job.glob('network_it*.ckpt')):
+        sys.exit('Expected native retained hardlink')
+    subprocess.run([sys.executable,'-I',loader.with_name('inventory.py'),root,'no'],
+                   check=True,stdout=subprocess.DEVNULL)
     damaged = bytearray(ckpt.read_bytes())
     damaged[24:32] = b'\xff'*8
     ckpt.write_bytes(damaged)

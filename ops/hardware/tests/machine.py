@@ -44,6 +44,14 @@ class Machine:
             self.cpu("GenuineIntel", 6, 79, "Intel(R) Xeon(R) CPU E5-2680 v4 @ 2.40GHz", 2, [range(0, 14), range(14, 28)], 28, [126, 252], "S2600CWR")
         else:
             per = 48 // nodes
+            for i,ch in enumerate("ABCDEFGH"):
+                raw = bytearray(32)
+                raw[0],raw[1],raw[16] = 17,32,1
+                size = ram*1024//8
+                raw[12:14] = min(size,32767).to_bytes(2,'little')
+                raw[28:32] = size.to_bytes(4,'little')
+                self.put(f"/sys/firmware/dmi/entries/17-{i}/raw","").write_bytes(
+                    raw + f'DIMM_{ch}1\0\0'.encode())
             self.cpu("AuthenticAMD", 23, 49, "AMD EPYC 7K62 48-Core Processor", 1, [range(i * per, (i + 1) * per) for i in range(nodes)], 48,
                      [ram // nodes] * nodes, "MZ32-AR0-00")
         for _ in range(mi50):

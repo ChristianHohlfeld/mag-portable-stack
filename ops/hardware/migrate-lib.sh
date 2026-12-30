@@ -24,6 +24,7 @@ fi
 install -d -m 0755 "$STATE" "$STATE/done"
 
 source "$HERE/move-guards.sh"
+source "$HERE/../maintenance.sh"
 
 lock() { exec 8>"$STATE/.lock"; flock -n 8 || stop 'eine andere Phase läuft gerade.'; }
 done_() { date -u +%FT%TZ | atomic "$STATE/done/$1"; }
@@ -63,6 +64,7 @@ kern_in_snapshot() {
 }
 
 source "$HERE/proof.sh"
+source "$HERE/services.sh"
 expected() { jq -r --arg k "$1" '.[$k] // ({mi50: 3, m10: 4}[$k])' "$STATE/counts.json" 2>/dev/null || { [[ $1 == mi50 ]] && echo 3 || echo 4; }; }
 keep_counts() {
   local mi50 m10; mi50=$(expected mi50) m10=$(expected m10)
@@ -130,7 +132,7 @@ start_all() {
   for d in "$R$CONTROL"/*.service.d; do
     [[ -e $d/80-mag-hardware.conf ]] || continue
     u=$(basename "$d" .d)
-    case $u in mag-120.service|mag-modeld.service|mag-model@*|mag-idol.service|mag-h3d.service|mag-cpu-tune.service|*@.service) continue ;; esac
+    case $u in mag-lehrer*|mag-120.service|mag-modeld.service|mag-model@*|mag-idol.service|mag-h3d.service|mag-cpu-tune.service|*@.service) continue ;; esac
     systemctl try-restart "$u" || stop "$u"
   done
   restore_vm_boot
@@ -142,6 +144,7 @@ start_all() {
     fi
     systemctl restart "$u" || stop "$u startet nicht"
   done
+  prior_services restore
   echo 'Warte auf das Modell (Laden dauert einige Minuten) ...'
   local tries=${MAG_MIGRATE_TRIES:-450} asked=0
   for (( ; tries > 0; tries-- )); do

@@ -41,7 +41,8 @@ guard_kern() {
   if [[ ! -e $STATE/guard.owner ]]; then
     for u in "$KLOCK" "$ULOCK" "$HOLD"; do [[ ! -e $R$u && ! -L $R$u ]] || stop 'Fremde Sperre'; done
     for u in "${KUNITS[@]}"; do [[ ! -e $R$CONTROL/$u.d/95-mag-move.conf ]] || stop 'Fremde Sperre'; done
-    hw detect | atomic "$STATE/guard.owner"
+    hw detect | atomic "$STATE/guard.pending"
+    atomic "$STATE/guard.owner" < "$STATE/guard.pending"
   fi
   for u in "$KLOCK" "$ULOCK"; do
     if [[ -e $R$u || -L $R$u ]]; then owned "$u"; else sha256sum < "$STATE/guard.owner" | atomic "$R$u"; fi
@@ -71,35 +72,42 @@ kern_idle() {
     esac
   done
 }
+teacher_mode() { if teacher_present; then echo yes; else echo no; fi; }
 inventory() {
-  local teacher=no
-  if teacher_present; then teacher=yes; fi
-  python3 -I "$HERE/inventory.py" "$1" "$teacher"
+  python3 -I "$HERE/inventory.py" "$1" "$(teacher_mode)" "${2:-source}"
 }
 save_kern() {
   local dst=$1 src
+  local -a paths=()
   kern_idle
   if teacher_present; then touch "$dst/teacher"; fi
   inventory "${R:-/}" > "$dst/recovery.sha256" || stop 'Kern-Stand prüfen'
   for src in /var/lib/kern-lehrer/jobs /opt/kern-lehrer-dienst/build-hip; do
-    [[ -d $R$src ]] || continue
-    install -d -m 0700 "$dst/recovery$(dirname "$src")"
-    cp -a --reflink=auto "$R$src" "$dst/recovery$src"
+    [[ -n $src && -d $R$src ]] || continue
+    paths+=(".${src}")
   done
+  install -d -m 0700 "$dst/recovery"
+  if (( ${#paths[@]} )); then
+    (cd "${R:-/}" && cp -a --parents --reflink=auto -- "${paths[@]}" "$dst/recovery/")
+  fi
+  python3 -I "$HERE/generation.py" "$dst" "$(teacher_mode)" create | atomic "$dst/generation.json"
   verify_kern "$dst"
 }
 verify_kern() {
   local dst=$1 side
-  if ! teacher_present && [[ ! -d $dst/recovery && ! -s $dst/recovery.sha256 ]]; then return 0; fi
-  [[ -d $dst/recovery && ! -L $dst/recovery && -s $dst/recovery.sha256 && ! -L $dst/recovery.sha256 ]] || stop 'Kern-Kopie fehlt'
+  [[ -d $dst/recovery && ! -L $dst/recovery && -f $dst/recovery.sha256 && ! -L $dst/recovery.sha256 ]] || stop 'Kern-Kopie fehlt'
+  python3 -I "$HERE/generation.py" "$dst" "$(teacher_mode)" || stop 'Kern-Kopie fehlt oder widersprüchlich'
   for side in "$dst/recovery" "${R:-/}"; do
-    inventory "$side" | cmp -s - "$dst/recovery.sha256" || stop 'Kern-Stand weicht von der Kopie ab'
-    python3 -I "$HERE/check-kern.py" "$side" || stop 'Kern-Stand prüfen'
+    local role=source
+    if [[ $side == "$dst/recovery" ]]; then role=copy; fi
+    inventory "$side" "$role" | cmp -s - "$dst/recovery.sha256" || stop 'Kern-Stand weicht von der Kopie ab'
+    python3 -I "$HERE/check-kern.py" "$side" --archive || stop 'Kern-Stand prüfen'
   done
 }
 generation() {
   GEN=$STATE/before
-  if [[ -e $STATE/latest ]]; then
+  if [[ -e $STATE/latest || -L $STATE/latest ]]; then
+    [[ -f $STATE/latest && ! -L $STATE/latest ]] || stop "Kern-Generation fehlt"
     local name
     name=$(cat "$STATE/latest")
     [[ $name =~ ^return\.[[:alnum:]]+$ ]] || stop 'Ungültige Generation'
@@ -149,33 +157,30 @@ restore_numa() {
   elif [[ -e $1/no-numa ]]; then rm -f "$R$NUMA_FILE"; fi
 }
 
-remove_netplan() {
-  if [[ -f $R$NETPLAN ]] && grep -q '^# ops/hardware/migrate.sh hold:' "$R$NETPLAN"; then
-    rm -f "$R$NETPLAN"
-  fi
-}
-
-# A user service can come back with linger or on the owner's next login.
-# Avoid changing its enabled state. Never kill a user job.
+# Capture both services before hold. Stop the watcher before its model.
 vision_guard() {
-  local mode=$1 dir=$R/etc/systemd/user/s23-vision-model.service.d
-  local file=$dir/95-mag-move.conf
-  [[ -z $R ]] || return 0
-  source "$REPO/ops/host.sh"
-  local uid
-  uid=$(id -u "$MAG_OWNER")
-  local -a manager=(sudo -u "$MAG_OWNER" -H env "XDG_RUNTIME_DIR=/run/user/$uid" systemctl --user)
-  if [[ $mode == hold ]]; then
-    install -d "$dir"
-    [[ ! -e $file ]] || grep -qxF '# MAG move' "$file" || stop "$file existiert bereits"
-    printf '# MAG move\n[Unit]\nConditionPathExists=!%s\n' "$HOLD" > "$file"
-  elif [[ -f $file ]] && grep -qxF '# MAG move' "$file"; then
-    rm -f "$file"
-  fi
-  if [[ -S /run/user/$uid/bus ]]; then
-    "${manager[@]}" daemon-reload
-    if [[ $mode == hold ]] && "${manager[@]}" is-active --quiet s23-vision-model.service; then
-      stop 's23-vision-model aktiv. Als Eigentümer kontrolliert stoppen, hold wiederholen.'
+  local mode=$1 dir file u
+  for u in s23-watch.service s23-vision-model.service; do
+    dir=$R/etc/systemd/user/$u.d
+    file=$dir/95-mag-move.conf
+    if [[ -e $file || -L $file ]]; then
+      [[ ! -L $file ]] && grep -qxF '# MAG move' "$file" || stop "$file existiert bereits"
     fi
+    if [[ $mode == hold ]]; then
+      install -d "$dir"
+      printf '# MAG move\n[Unit]\nConditionPathExists=!%s\n' "$HOLD" | atomic "$file"
+    else
+      rm -f "$file"
+    fi
+  done
+  owner_ctl daemon-reload
+  if [[ $mode == hold ]]; then
+    for u in s23-watch.service s23-vision-model.service; do
+      if owner_ctl is-active --quiet "$u"; then
+        grep -Fxq "$u" "$STATE/before/user-active" || stop "$u neu aktiv"
+        owner_ctl stop "$u"
+        if owner_ctl is-active --quiet "$u"; then stop "$u noch aktiv"; fi
+      fi
+    done
   fi
 }

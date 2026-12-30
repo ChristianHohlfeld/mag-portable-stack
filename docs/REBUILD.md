@@ -48,7 +48,13 @@ Bei einem neuen Boot erneut prüfen. Die Bestätigung ersetzt keine Messung.
 Vor der Lehrerfreigabe und der Abschlussprüfung müssen der Speichertest und
 die GPU-Protokolle zu Boot, Release, Kartenprofil und Plan passen. Bei veraltetem
 Nachweis im Wartungsfenster ohne laufende GPU-Aufträge nach der RAM-Prüfung
-mit `sudo ./install.sh --epyc --from gpu` wiederholen.
+mit `sudo ./install.sh --epyc --recheck` wiederholen. Dafür müssen die
+Installation einschließlich Lehrer, Commit und Kartenprofil identisch sein.
+Die Wiederholung prüft bestehende Binärdateien unter der Auftragssperre,
+erneuert die Belege und kontrolliert den Betrieb. Sie startet weder Deployment
+noch Lehrer und verändert keine Jobs. Bei unterbrochener Erstinstallation ohne
+Bestandsjob nur die GPU-Phase mit `--epyc --only gpu` erneuern und danach die
+Installation fortsetzen.
 Die Beispielwerte in host.env einschließlich Kontakt und Domains ersetzen.
 Phasenmarken gelten pro Release und Kartenprofil. Eine Wiederholung ab
 einer Phase verwirft alle nachfolgenden Marken vor dem ersten Schreibzugriff
@@ -286,7 +292,7 @@ erst nach Anpassung und Wiederholung dieses Tests freigeben.
    Verzeichnisse installieren. Fehlerfälle für fehlende Zugänge, Treiber und
    Dienste testen. Nach Behebung erneut aufrufen. Ein weiterer Lauf muss
    vorhandene Identitäten, Daten, Backups, VM-Images und Schlüssel erhalten.
-3. Zwei echte Neustarts. Jeweils `sudo ./install.sh --only check` und
+3. Zwei echte Neustarts. Jeweils nach erneuter RAM-Bestätigung `sudo ./install.sh --epyc --recheck` und
    `systemctl --failed` auswerten. Vor der Freigabe die Versionsstände und
    Testergebnisse ohne Zugangsdaten protokollieren.
 4. Eine echte Anmeldung von einem berechtigten Gerät, Ablehnung eines
@@ -304,3 +310,35 @@ erst nach Anpassung und Wiederholung dieses Tests freigeben.
 
 `--probe`, die Fixture-Tests und die statische CI sind Teilprüfungen. Keine
 davon ersetzt diese Abnahme.
+
+
+## NVMe-Testrechner
+
+Nur auf frisch installiertem Ubuntu Server 24.04.4, alte SATA-SSD getrennt,
+eigener Hostname `mag-lab`, DHCP mit eigener Adresse, SVM aktiv. Keine
+Produktivdaten oder Zugangsdaten bereitstellen. Keine Grafikkarten und
+kein WLAN-Stick erforderlich. Zuerst im geprüften Checkout nur lesen.
+
+```bash
+sudo python3 -I ops/hardware/mag_hw.py check --profile epyc --mi50 0 --m10 0 --ram-gib 32 --ram-slots H1,C1,G1,D1 --nvme 1 --cores 48
+```
+
+Bei nur zwei erkannten Testmodulen ist FAIL richtig. Die Zuordnung stammt
+aus SMBIOS Typ 17. Wenn das BIOS auch deaktivierte Module als bestückt meldet,
+ist nur die Abweichung zur Linux-Speichermenge belegbar. Im BIOS/BMC klären.
+Erst nach fehlerfreier Speicherprüfung auf dem Testaufbau weiterarbeiten.
+
+```bash
+sudo bash ops/install/lab.sh install
+sudo reboot
+# nach dem Neustart
+cd ~/mag-stack
+sudo bash ops/install/lab.sh check
+systemctl --failed
+```
+
+Der Test installiert die Basis mit `--probe`, lokalem Testzugang und ohne
+Produktivnetz, AP, Tailnet, Lehrer, Bot-VMs, Idol und LLM-Download. Er prüft
+Basisdienste und HTTP-Endpunkte, KVM-Gerät und libvirt. Dies testet weder
+eine laufende VM noch den späteren SSD-Umzug. Das Testprofil bleibt getrennt.
+Kein Wechsel in ein Produktivprofil auf derselben Installation.

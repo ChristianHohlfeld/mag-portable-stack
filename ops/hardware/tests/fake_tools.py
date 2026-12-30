@@ -192,6 +192,8 @@ elif name == "mountpoint":
 elif name == "mag-modeld":
     model(args[2])
 elif name == "curl":
+    if '4844/api/health' in ' '.join(args):
+        broken("gateway-health")
     print(json.dumps([{}] * 4))
 elif name == "ops-backup-system":
     broken("backup")

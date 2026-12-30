@@ -32,8 +32,12 @@ def adapt(data):
         self.state, self.message = "waiting", "Continuing''')
     source = once(source, 'if resume.is_file() and saved == threads:',
                   '''required = getattr(self, "mag_required_workers", None)
-                            if required is not None and (threads != required or saved != required or not resume.is_file()):
+                            if required is not None and (saved != required or not resume.is_file()):
                                 raise ValueError("MAG: refusing a different worker count or missing resume")
+                            if required is not None and 0 < threads < required:
+                                raise HandOver("MAG: waiting for all saved workers")
+                            if required is not None and threads != required:
+                                raise ValueError("MAG: unexpected worker count")
                             if resume.is_file() and saved == threads:''')
     source = once(source, 'elif resume.is_file():cmd += ["--weiter-von",str(resume)]',
                   'elif resume.is_file():raise ValueError("MAG: checkpoint worker mismatch")')
@@ -51,6 +55,9 @@ def adapt(data):
 
 import fcntl
 
+class MaintenanceBusy(ValueError):
+    pass
+
 class Lease:
     def __init__(self, path):
         fd = os.open(path, os.O_DIRECTORY|os.O_NOFOLLOW)
@@ -58,7 +65,7 @@ class Lease:
             fcntl.flock(fd, fcntl.LOCK_EX|fcntl.LOCK_NB)
         except OSError:
             os.close(fd)
-            raise ValueError("MAG: maintenance in progress")
+            raise MaintenanceBusy("MAG: maintenance in progress")
         self.fd = fd
 
     def close(self):
@@ -85,6 +92,11 @@ class Lease:
             self.mag_lease = None
 
     def mag_run(self):""")
+    # A maintenance lease must not make service startup permanently fail.
+    source = once(source, '                self.job.restart()', '''                try:
+                    self.job.restart()
+                except MaintenanceBusy:
+                    return''')
     source = once(source, 'job.resume_digest=digest',
                   'job.mag_required_workers=server.workers\n                        job.resume_digest=digest')
     start = source.index('elif isinstance(cfg.get("goOnFrom"),str):')

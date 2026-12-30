@@ -53,6 +53,10 @@ Der Intel-Host sah 378 GiB, obwohl EDAC 16 × 32 GiB meldete. Die Prüfung
 verlangt mindestens 96 % von 384 GiB. Das ist eine Untergrenze. Abweichungen
 pro Kanal und den fehlerhaften Speicher vor dem Produktivstart klären.
 Wenn tatsächlich alle Module wieder verfügbar sind, 512 ausdrücklich prüfen.
+Ausfallverdächtige Module vor dem Umzug ersetzen. Alle acht Kanäle A bis H
+müssen nachweisbar sein. Bei unklaren SMBIOS-Bezeichnungen bleibt das offen.
+Der Test mit vier Riegeln steht in [REBUILD](REBUILD.md#nvme-testrechner).
+SMT einschalten. Bei `--m10 0` die M10 physisch ausbauen.
 
 1. Laufende Arbeit abwarten. Der Umzug darf kein Training beenden. Im Wartungsfenster
    den Lehrer-Update-Timer mit `sudo systemctl stop mag-lehrer-update.timer` stoppen, ein eventuelles Update auslaufen lassen und
@@ -60,9 +64,12 @@ Wenn tatsächlich alle Module wieder verfügbar sind, 512 ausdrücklich prüfen.
    Unterbrechung für ein Resume den laufenden Job nur über den Dienst beenden.
    Ein in der Oberfläche pausierter oder gestoppter Job setzt sich nicht selbst fort.
    Alte Aktivierungszustände aufschreiben. Keine VMs mit gespeichertem CPU-Zustand belassen.
-2. Den Benutzer-Dienst `s23-vision-model` falls vorhanden nach Ende seiner Arbeit anhalten.
+2. Vision-Aufträge auslaufen lassen, laufende Benutzerdienste aktiv lassen.
+   Der Benutzer-Manager muss erreichbar sein. Nach der getrennten Erfassung
+   von System- und Benutzerdiensten stoppt `hold` Watch und Vision.
+   `start` und Rückweg starten zuvor aktive Dienste und prüfen den Gateway.
    Alte BMC- und sonstige Host-Skripte anhand des Inventars prüfen.
-3. Zustand von `amd64-microcode`, `ipmitool` und `iputils-arping` prüfen.
+3. Zustand von `amd64-microcode`, `ipmitool`, `iputils-arping` und `iputils-ping` prüfen.
    Fehlendes erst im freigegebenen Wartungsfenster installieren. Mit
    `sudo update-initramfs -u` das Startabbild erneuern und nach dem Umbau
    die aktive Microcode-Version im Kernelprotokoll prüfen. Erst dann im Checkout ausführen.
@@ -73,7 +80,12 @@ sudo ops/hardware/migrate.sh prepare --yes
 ```
 
 `prepare` führt Prüfung, lokale Momentaufnahme und `hold` aus. Es merkt sich
-3 MI50 und 4 M10-Chips. Auf dem aktuellen Host übernimmt es auch
+3 MI50 und 4 M10-Chips. Die Kopie erhält interne Hardlink-Gruppen.
+Externe Sicherungslinks von `network_it*.ckpt` werden nicht verfolgt.
+Die neue Kopie muss unabhängig sein. Andere externe Links, Symlinks und
+Spezialdateien sperren die Vorbereitung. Bei Abweichungen die Kopie nicht
+bearbeiten. Eine fehlende Kennung nur über `recover-id --yes` aus der
+geprüften Generation holen. Auf dem aktuellen Host übernimmt es auch
 die lokale WLAN-Passphrase über systemd und die Drucker-MAC aus der
 DHCP-Reservierung. Wenn diese fehlt, `/etc/mag-stack/printer.mac`
 lokal bereitstellen. Ohne Alt-Unit sind diese Datei und
@@ -116,8 +128,11 @@ Die Installation formatiert keine Datenträger.
 
 Den AP mit `sudo bash ops/network/install.sh check` und einem echten Client
 prüfen. Die portable Konfiguration bleibt auch auf dem alten Board nutzbar.
-Die Regeln für `en*` decken auch ens und enx ab. Für die feste Adresse siehe
-[LAN und Bambu](REBUILD.md). Keine neue Tailscale-Identität anfordern, solange
+Die Regeln für `en*` decken auch ens und enx ab. Vor `start` nur an der lokalen
+Konsole mit einem aktiven LAN-Port, freier Produktivadresse und passendem
+Gateway `sudo bash ops/network/lan.sh --console` ausführen. Nach jedem Boot
+`sudo bash ops/network/lan.sh --check` prüfen. Siehe [LAN und Bambu](REBUILD.md).
+Keine neue Tailscale-Identität anfordern, solange
 die übernommene funktioniert. Die folgenden Befehle setzen eine M10 voraus.
 
 ```bash
@@ -171,8 +186,10 @@ Arbeitsbereich und wird nicht verändert.
    Es installiert den Schutz und entsperrt nur den Lehrer.
 2. Wenn der Dienst vorher lief, `sudo systemctl start mag-lehrer.service`.
    Bei einem planmäßig beendeten Lauf gibt es keine automatische Fortsetzung.
-   Nur unterbrochene Läufe werden fortgesetzt. Die Lastschranke kann den Start
-   verzögern. Bei einer Fortsetzung muss in den **neuen** Zeilen von
+   Nur unterbrochene Läufe werden fortgesetzt. Sind vorübergehend weniger
+   als 56 Worker frei, bleibt der Auftrag unterbrochen. Der Supervisor versucht
+   es nach einer Minute erneut. Vor jedem Lehrerstart auf EPYC prüft der
+   Dienst den Boot, den Plan und die Hardware. Bei einer Fortsetzung muss in den **neuen** Zeilen von
    `training.log` im Jobverzeichnis `resumed at iteration` mit der gemerkten
    Runde und anschließend eine höhere Iteration stehen. Weder ein neuer
    Start bei null noch ein reiner Lernerimport ist zulässig.
@@ -184,8 +201,7 @@ Arbeitsbereich und wird nicht verändert.
    `goOnFrom` ist für neue Aufträge gesperrt. Der gepinnte Trainer kann
    Fehler bei `--weiter-von` mit Status 0 quittieren. Dieser Modus bleibt
    bis zu einem verbindlichen Fehler vor dem ersten Schreiben aus.
-   Bei weniger als 56 verfügbaren
-   Workern bricht die Wiederaufnahme vor dem Start des Trainers ab.
+   Eine andere **gespeicherte** Workerzahl sperrt die Wiederaufnahme.
 4. Erst nach beendeter Abnahme `sudo ops/hardware/migrate.sh updates --yes`.
    Bei unterbrochenem Training muss derselbe Job danach weitergekommen und
    wieder regulär beendet sein. Der Befehl startet nichts. Optional den
@@ -246,11 +262,18 @@ Kern nimmt fest die MI50 Nummer 0 und 1, der Plan hält sie frei. Nimmt das Mode
 
 `rollback.sh old` vergisst den Plan und legt Modell-Einstellung, Laufzeit und die alte NUMA-Datei zurück. Abweichende NVIDIA-Paketnamen, VM-Autostarts oder fehlgeschlagene Pins
 brechen den Rückweg ab. Auf dem Altgerät werden AP-Dateien und Monitoring
-aus dem lokalen Inventar wiederhergestellt. Eine nachträglich fest gesetzte
-LAN-Adresse vor dem Rückbau an der Konsole prüfen. Lehrer und Timer bleiben
+aus dem lokalen Inventar wiederhergestellt. Netplan an der lokalen Konsole
+zurücksetzen lassen. Lokale Änderungen stoppen den Rückweg. `netplan try`
+bestätigen und alte Adresse, Route und DNS prüfen. Bei Fehlern wird die
+vorherige Konfiguration wieder angewandt. Eine geänderte DHCP-Lease kann die
+Adressprüfung blockieren. Nach einer Umstellung ist `abort` gesperrt. Immer
+`rollback.sh old --yes` verwenden, auch wenn die SSD schon wieder auf Intel steckt.
+Lehrer und Timer bleiben
 gesperrt. Vor dem Rückbau den Lehrer kontrolliert beenden und den Update-Timer
 anhalten. Der neueste ruhende Stand wird unter `return.*` gesichert.
 `latest` verweist auf diese Generation. Die ursprüngliche bleibt erhalten.
+Eine andere Workerzahl darf gesichert werden. Die konkrete Fortsetzung
+dieses Auftrags ist nur mit 56 Workern erlaubt.
 Niemals ältere Jobs über neuere schreiben. Das Software-Release selbst geht wie immer mit `ops/rollback.sh RELEASE` zurück.
 
 ## Abnahme am Gerät

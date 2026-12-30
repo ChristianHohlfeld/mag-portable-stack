@@ -18,11 +18,14 @@ REPO=$(cd -- "$HERE/../.." && pwd)
 # shellcheck source=migrate-lib.sh
 source "$HERE/migrate-lib.sh"
 lock
+mag_job_lock "$R"
 
 last() {
   local from; from=$(ls -1d "$STATE"/configs/* 2>/dev/null | tail -1 || :)
   [[ -n $from ]] || stop 'es gibt keinen früheren Stand.'
   identify
+  snapshot check-config "$from"
+  if ! on_new_hardware; then stop "rollback.sh old erforderlich"; fi
   if on_new_hardware && [[ ! -e $from/hardware.json ]]; then stop 'davor gab es keinen Plan für diese Hardware: migrate.sh configure --backend cpu, oder rollback.sh old.'; fi
   ! training || stop 'ein Kern-Training läuft.'
   invalidate start
@@ -46,6 +49,8 @@ old() {
   ! idol_busy || stop 'Idol rechnet oder hat Wartende.'
   [[ ${1:-} == --yes ]] || stop 'das vergisst den Hardware-Plan. Mit --yes bestätigen.'
   identify
+  snapshot pre-restore
+  if [[ -z $R ]]; then bash "$REPO/ops/network/lan.sh" --tools; fi
   guard_kern
   if teacher_present; then
     local next
@@ -84,6 +89,8 @@ old() {
     mv "$bin.next" "$bin"
   fi
   packages "$before"
+  atomic "$STATE/returned" < "$before/manifest.json"
+  old_config
   undone preflight; undone drivers; undone runtime; undone configure; undone start; undone accept
   if (( away )); then
     echo 'Der alte Stand liegt bereit. Modell und Idol bleiben aus, bis die SSD wieder im alten Rechner steckt:'

@@ -24,6 +24,8 @@ check() {
   for u in mag-oom-schutz.timer mag-rtnl-wacht.timer; do systemctl is-active --quiet "$u" || fail "$u"; done
 }
 if [[ ${1:-} == check ]]; then check; exit; fi
+source "$here/../maintenance.sh"
+mag_job_lock
 [[ ! -e /run/mag-lehrer-exclusive.json && ! -e /etc/mag-stack/kern-hold && ! -e /etc/mag-stack/hardware-hold ]] || fail 'Held or training'
 [[ ! -e /var/lib/kern-lehrer/jobs/current.json ]] || fail 'Existing job. Use the migration procedure.'
 [[ $MAG_OWNER == chris ]] || fail 'The pinned upstream service requires the owner account chris'
@@ -41,6 +43,10 @@ fi
 [[ $(git -C "$src" rev-parse HEAD) == "$rev" ]] || fail 'Run the network/source phase first'
 git -C "$src" diff --quiet "$rev" -- || fail 'Source changed'
 if [[ $1 == build ]]; then
+  if [[ ! -d /var/lib/kern-lehrer/jobs ]]; then
+    install -d -o "$MAG_OWNER" -g "$MAG_OWNER" -m 0700 /var/lib/kern-lehrer{,/jobs}
+  fi
+  mag_job_lock
   if [[ ! -d $work/.git ]]; then
     [[ ! -e $work || -z $(ls -A "$work") ]] || fail 'Refusing to overwrite an existing teacher'
     install -d -o "$MAG_OWNER" -g "$MAG_OWNER" "$work"

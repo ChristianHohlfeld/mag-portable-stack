@@ -20,7 +20,7 @@ ZIP
 cd unpack/aic8800_linux_driver
 [[ -z $(find drivers fw -type l -print -quit) ]]
 (cd fw/aic8800D80 && sha256sum --strict -c "$here/firmware.sha256")
-patch -p1 --batch --fuzz=0 < "$here/monitor.patch"
+python3 -I "$here/adapt.py"
 target=/usr/src/mag-bambu-aic8800-1.0.0
 if [[ ! -e $target ]]; then
   install -d "$target"

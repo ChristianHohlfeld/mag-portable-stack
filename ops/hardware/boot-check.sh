@@ -5,11 +5,12 @@ r=${MAG_MIGRATE_ROOT:-}
 [[ -s $r/etc/fstab && -r $r/etc/fstab && ! -L $r/etc/fstab ]]
 ! grep -qE '^[[:space:]]*/dev/(sd|nvme|vd)' "$r/etc/fstab" || exit 1
 for mount in / /boot/efi; do
-  spec=$(awk -v m="$mount" '$2==m{print $1}' "$r/etc/fstab")
-  [[ $spec =~ ^(PART)?UUID=[a-zA-Z0-9-]+$ ]]
+  spec=$(awk -v m="$mount" '$1 !~ /^#/ && $2==m{print $1}' "$r/etc/fstab")
+  [[ $spec =~ ^((PART)?UUID=|/dev/disk/by-(part)?uuid/)[a-zA-Z0-9-]+$ ]]
   if [[ -z $r ]]; then
     actual=$(findmnt -rn -M "$mount" -o SOURCE)
-    [[ -b $actual && $(findfs "$spec" | xargs readlink -f) == "$(readlink -f "$actual")" ]]
+    if [[ $spec == /dev/* ]]; then expected=$spec; else expected=$(findfs "$spec"); fi
+    [[ -b $actual && -b $expected && $expected -ef $actual ]]
   fi
 done
 python3 -I - "$r" <<'PY'
@@ -33,7 +34,8 @@ if [[ -z $r ]]; then
   envs=$(grub-editenv - list)
   [[ $envs != *next_entry=* ]]
   root=$(findmnt -rn -M / -o UUID)
-  [[ -n $root && $(awk '$1=="linux"{print;exit}' "$cfg") == *"root=UUID=$root "* ]]
+  entry=$(awk '$1=="linux"{print;exit}' "$cfg")
+  [[ -n $root && " $entry " == *" root=UUID=$root "* ]]
   listing=$(lsinitramfs "/boot/initrd.img-$k")
 else listing=$(cat "$r/boot/initrd.img-$k"); fi
 grep -qx 'CONFIG_SATA_AHCI=y' "$r/boot/config-$k" || grep -Eq "/$k/.*/ahci\.ko(\..+)?$" <<<"$listing"

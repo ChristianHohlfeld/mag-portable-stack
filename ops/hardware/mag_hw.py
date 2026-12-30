@@ -243,6 +243,59 @@ def read_nvme():
     return out
 
 
+def dimms():
+    """SMBIOS type 17, device locator and size only. Never log serials."""
+    slots = {}
+    for path in at('/sys/firmware/dmi/entries').glob('17-*/raw'):
+        try:
+            data = path.read_bytes()
+            if data[0] != 17 or data[1] < 18 or not data[16]:
+                continue
+            strings = data[data[1]:].split(b'\0')
+            locator = strings[data[16]-1].decode('ascii').upper().strip()
+            match = re.search(r'(?:^|[^A-Z]|DIMM)([A-H])[-_ ]?([12])$',locator)
+            if not match:
+                continue
+            slot = ''.join(match.groups())
+            size = int.from_bytes(data[12:14],'little')
+            if size == 0x7fff:
+                size = int.from_bytes(data[28:32],'little') & 0x7fffffff
+            elif size == 0xffff:
+                size = 0
+            elif size & 0x8000:
+                size = (size & 0x7fff)//1024
+            slots[slot] = size if slot not in slots else 0
+        except (OSError,IndexError,UnicodeError):
+            continue
+    return slots
+
+
+def ram_channels(hw, requested=''):
+    slots = hw.get('dimms',{})
+    occupied = sorted(k for k,v in slots.items() if v)
+    if requested:
+        want = requested.upper().split(',')
+        if not all(re.fullmatch('[A-H][12]',s) for s in want) or len(set(want)) != len(want):
+            raise ValueError('RAM-Steckplätze z.B. H1,C1,G1,D1')
+        missing = sorted(set(want)-set(occupied))
+    else:
+        missing = sorted(set('ABCDEFGH')-{s[0] for s in occupied})
+    text = 'SMBIOS belegt: ' + (', '.join(occupied) or 'nicht nachweisbar')
+    if missing:
+        text += '. Fehlend, abgeschaltet oder nicht nachweisbar: ' + ', '.join(missing)
+    reported = sum(slots.values()) / 1024
+    mismatch = hw['mem'] < reported * GIB * 0.96
+    if mismatch:
+        text += f'. Firmware meldet {reported:g} GiB, Linux nur {hw["mem"]/GIB:.1f} GiB. Abschaltung im BIOS/BMC prüfen'
+    return not missing and not mismatch, text
+
+
+def epyc_identity(hw):
+    cpu = hw['cpu']
+    return (hw['board'].startswith('MZ32-AR0') and '7K62' in cpu['name'] and
+            (cpu['vendor'],cpu['family'],cpu['model']) == ('AuthenticAMD','23','49'))
+
+
 def detect():
     gpus, unknown = read_gpus()
     total = re.search(r"MemTotal:\s+(\d+)", read(at("/proc/meminfo")))
@@ -250,7 +303,7 @@ def detect():
     version = read(at("/proc/driver/nvidia/version")).splitlines()
     return {"source": "fixture" if ROOT else "hardware", "board": read(at("/sys/class/dmi/id/board_name")),
             "bios": read(at("/sys/class/dmi/id/bios_version")), "kernel": read(at("/proc/sys/kernel/osrelease")),
-            "cpu": read_cpu(), "mem": int(total.group(1)) * 1024 if total else 0,
+            "cpu": read_cpu(), "mem": int(total.group(1)) * 1024 if total else 0, "dimms": dimms(),
             "ecc": {"controllers": len(mcs), "readable": all(read(m / k).isdecimal() for m in mcs for k in ("ue_count","ce_count")), "corrected": sum(number(m / "ce_count", 0) for m in mcs),
                     "uncorrected": sum(number(m / "ue_count", 0) for m in mcs)},
             "kvm": at("/dev/kvm").exists(), "nvidia_driver": version[0] if version else "",
@@ -419,6 +472,9 @@ def choose_cards(hw, backend, count, facts, pool, kern):
 
 
 def make_plan(hw, spec, backend="cpu", count=0, context="KEEP", reserve=0, facts=None, kern=None):
+    profile = 'epyc' if hw['cpu']['vendor']=='AuthenticAMD' or hw['board'].startswith('MZ32-AR0') else 'host'
+    if profile == 'epyc' and not epyc_identity(hw):
+        raise ValueError('Board oder EPYC 7K62 nicht identifiziert')
     cpu = cpu_sets(hw["cpu"], reserve)
     slots = int(spec.get("slots", 1))
     if facts is None and at(spec["model"]["path"]).exists():
@@ -448,7 +504,7 @@ def make_plan(hw, spec, backend="cpu", count=0, context="KEEP", reserve=0, facts
             notes.append(f"{g['pci']}: {g['others'] / GIB:.1f} GiB belegt ein Dienst, der nicht zu MAG gehört")
         if not g["ready"]:
             notes.append(f"{g['pci']} ({g['kind']}) bleibt außen vor: {g['why']}")
-    return {"schema": 1, "source": hw["source"], "created": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    return {"schema": 1, "profile": profile, "source": hw["source"], "created": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             "host": {"board": hw["board"], "cpu": hw["cpu"]["name"], "vendor": hw["cpu"]["vendor"],
                      "build_cpu": "%s-%s-%s" % (hw["cpu"]["vendor"], hw["cpu"]["family"], hw["cpu"]["model"])},
             "cpu": cpu,
@@ -537,7 +593,10 @@ def boot(hw, plan):
         seen = sum(g["kind"] == kind for g in hw["gpus"])
         if seen != plan["expect"][kind]:
             problems.append(f"{kind.upper()}: {seen} statt {plan['expect'][kind]}")
-    if plan["host"]["board"].startswith("MZ32-AR0"):
+    if (plan.get("profile") == "epyc" or plan["host"]["vendor"] == "AuthenticAMD"
+            or hw["cpu"]["vendor"] == "AuthenticAMD" or hw["board"].startswith("MZ32-AR0")):
+        if plan.get("profile") != "epyc" or not epyc_identity(hw):
+            problems.append("EPYC-Profil oder Identität fehlt")
         expected = dict(plan["expect"], cores=48, ram_gib=384)
         expected["nvme"] = max(1, expected["nvme"])
         for row in check(hw, expected):
@@ -591,7 +650,9 @@ def check(hw, expect, epyc=True, bus_only=False):
     if epyc:
         need(cpu["vendor"] == "AuthenticAMD" and "EPYC" in cpu["name"], "Prozessor", cpu["name"] or "unbekannt")
         need(cpu["cores"] >= expect["cores"], "Kerne", f"{cpu['cores']} Kerne, {cpu['threads']} Threads (erwartet {expect['cores']})")
-        need("MZ32-AR0" in hw["board"], "Board", f"{hw['board'] or 'unbekannt'}, BIOS {hw['bios'] or '?'}", soft=True)
+        need(epyc_identity(hw), "Board", f"{hw['board'] or 'unbekannt'}, BIOS {hw['bios'] or '?'} (MZ32-AR0 / 7K62 erforderlich)")
+        complete, message = ram_channels(hw, expect.get('ram_slots',''))
+        need(complete, "RAM-Kanäle", message)
         need(len(cpu["nodes"]) == 1, "NUMA", f"{len(cpu['nodes'])} Knoten (empfohlen NPS1; andere werden verschränkt benutzt)", soft=True)
     else:
         row("ok", "Prozessor", f"{cpu['name']}, {cpu['cores']} Kerne, {len(cpu['nodes'])} NUMA-Knoten")
@@ -674,6 +735,7 @@ def main():
     sub.add_parser("detect")
     c = sub.add_parser("check")
     c.add_argument("--profile", choices=("epyc", "host"), default="epyc")
+    c.add_argument("--ram-slots", default="", help="diagnostic only: expected slots e.g. H1,C1,G1,D1")
     c.add_argument("--json", action="store_true")
     c.add_argument("--bus-only", action="store_true", help="count the M10 on the bus, their driver comes later")
     for name, value in (("mi50", 3), ("m10", 4), ("nvme", 1), ("cores", 48), ("ram-gib", 384)):
@@ -690,12 +752,13 @@ def main():
     c.add_argument("--backend", choices=("hip", "cuda"), required=True)
     c.add_argument("--devices", required=True)
     sub.add_parser("boot")
+    sub.add_parser("teacher-check")
     sub.add_parser("overlay")
     a = p.parse_args()
     if a.verb == "detect":
         print(json.dumps(detect(), indent=2, ensure_ascii=False))
     elif a.verb == "check":
-        rows = check(detect(), {"mi50": a.mi50, "m10": a.m10, "nvme": a.nvme, "cores": a.cores, "ram_gib": a.ram_gib}, a.profile == "epyc", a.bus_only)
+        rows = check(detect(), {"mi50": a.mi50, "m10": a.m10, "nvme": a.nvme, "cores": a.cores, "ram_gib": a.ram_gib, "ram_slots":a.ram_slots}, a.profile == "epyc", a.bus_only)
         if a.json:
             print(json.dumps({"source": "fixture" if ROOT else "hardware", "rows": rows}, indent=2, ensure_ascii=False))
         else:
@@ -719,6 +782,15 @@ def main():
     elif a.verb == "overlay":
         spec = json.load(sys.stdin)
         print(json.dumps(overlay(spec, json.loads(at(PLAN).read_text())) if at(PLAN).exists() else spec, ensure_ascii=False))
+    elif a.verb == "teacher-check":
+        data = at(PLAN).read_bytes()
+        plan = json.loads(data)
+        status = json.loads(at(RUN + "/status.json").read_bytes())
+        boot_id = read(at("/proc/sys/kernel/random/boot_id"))
+        if (not boot_id or plan.get('profile') != 'epyc' or status.get('ok') is not True
+                or status.get('boot') != boot_id or status.get('plan') != hashlib.sha256(data).hexdigest()
+                or not boot(detect(), plan)[0]['ok'] or at(PLAN).read_bytes() != data):
+            raise ValueError('Kein aktueller EPYC-Nachweis für den Lehrer')
     elif a.verb == "boot":
         if not at(PLAN).exists():
             print("kein Hardware-Plan: Referenzrechner, nichts zu tun")

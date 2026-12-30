@@ -6,7 +6,7 @@ import uuid
 import struct
 
 
-def check(root):
+def check(root, archive=False):
     jobs = root / 'var/lib/kern-lehrer/jobs'
     pointer = jobs / 'current.json'
     if not pointer.exists():
@@ -27,7 +27,7 @@ def check(root):
     if not build or meta['build'] != build or not (job / 'learner.ckpt').stat().st_size:
         raise ValueError('trainer BUILD or checkpoint mismatch')
     workers = json.loads((job / 'workers.json').read_text())['workers']
-    if type(workers) is not int or workers != 56:
+    if type(workers) is not int or workers <= 0 or (not archive and workers != 56):
         raise ValueError('invalid saved worker count')
     path = job / 'learner.ckpt'
     size = path.stat().st_size
@@ -59,6 +59,6 @@ def check(root):
 
 if __name__ == '__main__':
     try:
-        check(Path(sys.argv[1]))
+        check(Path(sys.argv[1]),sys.argv[2:]==['--archive'])
     except (OSError, KeyError, ValueError, TypeError, struct.error, AttributeError) as error:
         sys.exit(f'Kern: {type(error).__name__}. Checkpoint, Job, Worker und BUILD prüfen.')

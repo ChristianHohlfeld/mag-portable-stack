@@ -5,9 +5,9 @@ set -euo pipefail
 [[ $EUID == 0 ]] || exit 1
 here=$(cd -- "$(dirname -- "$0")" && pwd)
 source "$here/../host.sh"
-rev=e7cc6ea54003c31e56d7e2458c0d50be06564f5b
+rev=50b1651a2b1859cbf055c0c2e0b72a2ff0c5d743
 src=/var/lib/mag-install/kern-source
-work=/opt/kern-lehrer
+work=/opt/kern-lehrer-dienst
 out=$work/build-hip
 rocm=$MAG_IDOL_BASE/rocm-6.3.4/current
 fail() { echo "kern: $*" >&2; exit 1; }
@@ -56,6 +56,11 @@ if [[ $1 == build ]]; then
   as_owner kern/tools/trainer_id.sh --quelle | as_owner tee "$out/QUELLE" >/dev/null
   printf '%s\n' "$rocm/bin/hipcc" | as_owner tee "$out/.hipcc" >/dev/null
   # Readable to the planner, disabled until the rest of MAG is ready.
+  install -d /opt/kern-lehrer
+  for unit in mag-lehrer mag-lehrer-update; do
+    install -d "/etc/systemd/system/$unit.service.d"
+    printf '[Service]\nBindPaths=%s:/opt/kern-lehrer\n' "$work" > "/etc/systemd/system/$unit.service.d/10-eigener-checkout.conf"
+  done
   install -m 0644 "$src/kern/tools/mag-lehrer.service" /etc/systemd/system/
   systemctl daemon-reload
   exit
@@ -64,7 +69,8 @@ fi
 for lock in /var/lib/mag-idol/gpu.lock{,.idol}; do
   [[ -f $lock ]] && as_owner test -w "$lock" || fail "GPU lock $lock is missing or inaccessible"
 done
-[[ -e /etc/kern-lehrer.env ]] || install -m 0600 /dev/null /etc/kern-lehrer.env
+[[ -f /etc/kern-lehrer.env ]] || fail 'Provision /etc/kern-lehrer.env first'
+if systemctl is-active --quiet mag-lehrer.service; then check; exit; fi
 # No automatic fetches or standing orders on first boot. Explicit enablement
 # after verifying the Studio release and its trainer id (see REBUILD.md).
 for unit in mag-lehrer-update.timer mag-lehrer-update.service; do
@@ -72,8 +78,8 @@ for unit in mag-lehrer-update.timer mag-lehrer-update.service; do
   printf '[Unit]\nConditionPathExists=/etc/mag-stack/allow-kern-updates\n' > "/etc/systemd/system/$unit.d/80-mag-opt-in.conf"
 done
 install -d /etc/systemd/system/mag-lehrer.service.d
-printf '[Unit]\nAfter=mag-hw.service\nRequires=mag-hw.service\n[Service]\nEnvironment=LD_LIBRARY_PATH=%s/lib\n' \
-  "$rocm" > /etc/systemd/system/mag-lehrer.service.d/80-mag.conf
+printf '[Unit]\nAfter=mag-hw.service\nRequires=mag-hw.service\n[Service]\nEnvironment=LD_LIBRARY_PATH=%s/lib:%s/lib64\n' \
+  "$rocm" "$rocm" > /etc/systemd/system/mag-lehrer.service.d/80-mag.conf
 # Keep the upstream installer out of sudoers. Only the three GPU operations
 # are needed by the running service. Updates of root files require review.
 tmp=$(mktemp -d)
@@ -83,5 +89,6 @@ hook=/usr/local/lib/kern-lehrer/mag-exclusive.py
 printf '%s ALL=(root) NOPASSWD: %s take, %s enter, %s leave\n' "$MAG_OWNER" "$hook" "$hook" "$hook" > "$tmp/hooks"
 visudo -cf "$tmp/hooks" >/dev/null
 install -m 0440 "$tmp/hooks" /etc/sudoers.d/kern-lehrer
+bash "$here/resume-guard.sh"
 systemctl start mag-lehrer.service
 check

@@ -1,0 +1,13 @@
+[Unit]
+Description=mag: Zeuge für Strom-, PCIe-, CPU- und Speicherfehler (BMC-SEL + Messwerte, nur lesend)
+After=systemd-journald.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I /usr/local/lib/mag-hw-wacht/mag-hw-wacht.py wacht
+Nice=19
+IOSchedulingClass=idle
+CPUWeight=5
+MemoryMax=256M
+# Der erste Lauf übernimmt das ganze SEL (ca. 2 min), danach ca. 3 s.
+TimeoutStartSec=15min

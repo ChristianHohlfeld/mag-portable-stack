@@ -1,0 +1,11 @@
+[Unit]
+Description=S23 control daemon
+[Service]
+UMask=0077
+EnvironmentFile=%h/.config/s23.env
+WorkingDirectory=%h/s23ctl
+ExecStart=%h/s23venv/bin/uvicorn s23d:app --host 127.0.0.1 --port 8700 --no-access-log
+Restart=always
+RestartSec=3
+[Install]
+WantedBy=default.target

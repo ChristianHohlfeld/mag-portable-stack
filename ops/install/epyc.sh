@@ -11,6 +11,7 @@ p_hardware() {
       "linux-headers-$kernel" "linux-modules-extra-$kernel" linux-firmware dkms libnuma-dev \
       libdrm-dev libelf-dev libtinfo6 libzstd-dev libxml2 libedit2 earlyoom
     usermod -aG render,video "$OWNER"
+    bash "$REPO/ops/host/base.sh" fresh
     modprobe amdgpu
     udevadm settle
     bash "$REPO/ops/idol/power-cap.sh"
@@ -21,7 +22,7 @@ p_hardware() {
       modprobe nvidia_uvm || stop 'Check Secure Boot and NVIDIA 580, reboot and resume the installer'
       DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends --no-remove nvidia-cuda-toolkit g++-12
     fi
-    python3 -I "$hw" check --profile epyc --cores 48 --ram-gib 512 --nvme 1 --mi50 3 --m10 "$M10"
+    python3 -I "$hw" check --profile epyc --cores 48 --ram-gib 384 --nvme 1 --mi50 3 --m10 "$M10"
     python3 -I "$hw" detect | jq -e --argjson m "$M10" \
       '([.gpus[]|select(.kind=="mi50" and .power_cap_w>0 and .power_cap_w<=72)]|length)==3 and ([.gpus[]|select(.kind=="m10")]|length)==$m' >/dev/null ||
       stop 'Check GPU counts and all three MI50 power limits before applying load.'
@@ -39,6 +40,7 @@ p_hardware() {
   # Idol can start before the model installer on the first deploy.
   install -D -m 0755 "$hw" /usr/local/lib/mag-models/mag_hw.py
   install -D -m 0755 "$REPO/ops/idol/power-cap.sh" /usr/local/lib/mag-idol/power-cap.sh
+  unset MAG_BUILD_CPUS  # Reload placement after writing the first hardware plan.
   source "$REPO/ops/host.sh"
   CPUS=$MAG_BUILD_CPUS
 }
@@ -62,8 +64,19 @@ p_gpu() {
   done
 }
 
+p_peripherals() {
+  (( EPYC )) || return 0
+  local part
+  for part in gateway phone video vision; do
+    [[ -f $DONE/peripheral-$part ]] && continue
+    bash "$REPO/ops/host/install.sh" "$part"
+    touch "$DONE/peripheral-$part"
+  done
+}
+
 p_kern() {
   (( EPYC )) || return 0
+  [[ -f /etc/mag-stack/teacher-acl-reviewed ]] || stop 'Review teacher ACLs first (docs/REBUILD.md)'
   bash "$REPO/ops/install/kern.sh" start
   python3 -I "$REPO/ops/install/teacher-serve.py"
 }
@@ -86,6 +99,7 @@ p_validate() {
   done
   if (( EPYC )); then
     for u in mag-bambu mag-bambu-dhcp mag-idol mag-lehrer; do systemctl is-active --quiet "$u.service" || stop "$u inactive"; done
+    bash "$REPO/ops/host/install.sh" check
     bash "$REPO/ops/network/install.sh" check
     bash "$REPO/ops/install/kern.sh" check
     python3 -I "$REPO/ops/install/teacher-serve.py" --check

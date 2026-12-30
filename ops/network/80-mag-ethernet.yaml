@@ -4,6 +4,6 @@ network:
   ethernets:
     mag-lan:
       match:
-        name: "en[ops]*"
+        name: "en*"
       dhcp4: true
       optional: true

@@ -12,7 +12,7 @@ LoadCredential=psk:/etc/credstore/mag-bambu.psk
 UMask=0077
 ExecStartPre=/sbin/modprobe mag_wext_guard
 ExecStartPre=/usr/bin/python3 -I /usr/local/lib/mag-network/bambu.py
-ExecStart=/usr/sbin/hostapd /run/mag-bambu/ap.conf
+ExecStart=/usr/bin/python3 -I /usr/local/lib/mag-network/bambu.py serve
 Restart=on-failure
 RestartSec=10
 

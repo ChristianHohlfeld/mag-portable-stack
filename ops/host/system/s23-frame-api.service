@@ -1,0 +1,16 @@
+[Unit]
+Description=Local phone frame adapter
+After=s23-api.service
+Requires=s23-api.service
+
+[Service]
+User=chris
+Group=chris
+WorkingDirectory=/home/chris/s23ctl
+ExecStart=/home/chris/s23venv/bin/uvicorn frames_api:app --host 127.0.0.1 --port 8710 --no-access-log
+Restart=on-failure
+UMask=0077
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

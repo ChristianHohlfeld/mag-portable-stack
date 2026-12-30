@@ -1,0 +1,3 @@
+ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="a69c", ATTR{idProduct}=="5721", RUN+="/usr/sbin/usb_modeswitch -KQ -v 0xa69c -p 0x5721 -b $attr{busnum} -g $attr{devnum}"
+ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="a69c", ATTR{idProduct}=="5723", RUN+="/usr/sbin/usb_modeswitch -KQ -v 0xa69c -p 0x5723 -b $attr{busnum} -g $attr{devnum}"
+ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="a69c", ATTR{idProduct}=="5724", RUN+="/usr/sbin/usb_modeswitch -KQ -v 0xa69c -p 0x5724 -b $attr{busnum} -g $attr{devnum}"

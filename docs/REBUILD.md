@@ -1,0 +1,190 @@
+# MAG auf einem leeren EPYC-Rechner
+
+Dieser Weg richtet die Software auf einem frisch installierten Ubuntu Server
+24.04 x86-64 ein. Er braucht Internet, die unten genannten Freigaben und den
+Checkout. Er formatiert keine Platte. Bei vorhandener MAG-SSD stattdessen
+[den Umzug](EPYC.md) verwenden. Der Neuaufbau erzeugt einen neuen Raum mit
+neuen VMs. Frühere Chats, VM-Inhalte, Gitea-Daten, Schlüssel und Lernstände
+sind ohne eine erhaltene Kopie nicht rekonstruierbar.
+
+## Vor dem ersten Lauf
+
+- Den regulären Benutzer `chris` mit sudo-Recht anlegen. Die fest eingebundene
+  Kern-Version benutzt dieses Konto in ihren Units. Eine über Ethernet erreichbare
+  Ubuntu-Installation mit Paketquellen einschließlich universe und multiverse,
+  Git, Python 3, KVM, BMC-Zugang und ausreichend Platz für die gewählten Modelle
+  voraussetzen. Bei Secure Boot müssen die DKMS-Module vertrauenswürdig signiert
+  und der Schlüssel auf diesem Board zugelassen sein.
+- An einem Testrechner eigene DNS-Namen und eine eigene Tailnet-Identität
+  verwenden. Keine Produktivadresse umhängen. Bei fehlendem LAN vor dem
+  Download DHCP im Ubuntu-Installer einrichten. Eine Vorlage liegt unter
+  `ops/network/80-mag-ethernet.yaml`. Sie erweitert kein produktives Netplan
+  automatisch. Konflikte mit vorhandenen Regeln und mehrere Standardrouten vermeiden.
+- Drei MI50 mit je 32 GiB, eine Tesla M10 mit vier Chips, 48 physische Kerne,
+  NPS1, 384 GiB Nennkapazität und eine NVMe sind das Prüfprofil. Lüftung und Versorgung
+  bereits vor Last und vor dem Setzen der Softwaregrenzen dimensionieren.
+
+```bash
+git clone https://github.com/ChristianHohlfeld/mag-portable-stack.git ~/mag-stack
+cd ~/mag-stack
+# Zum Review vor einem Merge genau den geprüften PR-Commit auschecken.
+sudo ./install.sh --epyc
+```
+
+Der Aufruf setzt nach einem Stopp bei der ersten unvollständigen Phase fort.
+`sudo ./install.sh --list` zeigt den Fortschritt. Der Installer übernimmt auf
+diesem Board automatisch das EPYC-Profil. Der Parameter macht die Auswahl
+explizit. Für eine absichtlich ausgebaute M10 bei jedem Lauf
+`sudo MAG_M10_CHIPS=0 ./install.sh --epyc` verwenden. Das ist kein Ersatz für
+die Abnahme mit der M10. Nach einem Treiberwechsel oder einer Schlüsselregistrierung
+kann ein Neustart und derselbe Aufruf nötig sein. Kein Neustart erfolgt automatisch.
+
+## Externe Eingaben
+
+Vorlagen liegen unter `ops/install/templates`. Nur Namen und nicht geheime
+Einstellungen in Git ablegen. Ein privater Passwortmanager mit eigenem
+Wiederherstellungszugang hält die benötigten Geheimnisse unabhängig vom MAG-Host.
+Die Dateien auf der Maschine über einen geschützten Kanal bereitstellen.
+Werte weder als Argumente noch im Terminalprotokoll, Issue oder Testbericht ablegen.
+
+| Pfad | Inhalt und Rechte |
+| --- | --- |
+| `/etc/mag-stack/host.env` | Owner, Domains und optionale Tailnet-Adresse, ohne Geheimnisse |
+| `/var/lib/magbot/room/access.json` | Autorisierte Tailscale-Logins, magbot 0640, keine Testidentität |
+| `/etc/mag-acme/acme-dns.json` | ACME-Konten, root 0600. CNAMEs vorab einrichten |
+| `/etc/credstore/tailscale.authkey` | Optionaler kurzlebiger Beitrittsschlüssel, root 0600. Alternativ interaktiver Login |
+| `/etc/credstore/mag-bambu.psk` | WLAN-Passphrase oder PSK, root 0600. systemd übergibt sie separat. Laufzeitdatei unter /run im geschützten Verzeichnis |
+| `/etc/mag-stack/hf-token` | Hugging-Face-Lesezugang mit Idol-Freischaltung, root 0600 |
+| `/etc/default/mag-room` | Generierte Push-Schlüssel und optional Brave, root 0600 |
+| `/etc/kern-lehrer.env` | Geprüfte lokale Umgebungsdatei, root 0600. Kommentar, wenn keine Variablen nötig sind |
+
+DNS für die Raumdomain und die Wildcard der Bots muss auf die neue Tailscale-IP
+zeigen. Nur Gitea und die vorgesehenen öffentlichen Routen dürfen über den
+Funnel an 443 gehen. Die vorhandene MAG-Konfiguration verwendet 8443 bereits.
+Der neue Lehrer nutzt deshalb Tailscale Serve auf 8448 zum lokalen Port 8799.
+Seine API hat keinen eigenen Anmeldeschlüssel. Vor der ersten Freigabe den
+Zugriff in den Tailnet-Grants auf vertrauenswürdige Geräte einschränken und
+von einem unberechtigten Gerät verifizieren. Erst dann als root die leere
+Datei `/etc/mag-stack/teacher-acl-reviewed` anlegen. Sie dokumentiert die
+externe Prüfung. Der Installer kann die Tailnet-Policy nicht selbst beurteilen.
+Ein fremder Listener auf 8448 oder eine öffentliche Freigabe führt zum Abbruch.
+
+## LAN und Bambu
+
+Boot und erste Installation über ein verkabeltes LAN mit DHCP und genau einer
+IPv4-Standardroute. Das AP-Skript bestimmt den Uplink über die Route, unabhängig
+von der Portnummer. Mehrdeutige Routen führen zum Abbruch. Die feste Adresse
+192.168.0.65/24, Gateway 192.168.0.1 und DNS 192.168.0.1 sowie 1.1.1.1 stellt
+`sudo bash ops/network/lan.sh --console` nach einer Kollisionsprüfung mit
+`netplan try` zur Bestätigung. Nur an der Konsole, mit freier Adresse und im
+passenden Netz verwenden. Bei abweichendem Netz DHCP beibehalten.
+
+Der UGREEN AX900 wechselt von a69c:5721, 5723 oder 5724 über den Ladezustand
+zum Betriebsgerät 368b:8d85. `ops/network/ugreen` enthält den Patch,
+DKMS-Konfiguration, den Herstellerlink, Archivhash und neun Firmware-Hashes.
+Wenn der Anbieter den Download verschiebt, kann das identische Archiv unter
+`/var/cache/mag/ugreen.zip` bereitgestellt werden. Kein anderer Treiber als
+Ersatz. Abweichende Versionen und Prüfsummen stoppen die Installation.
+Ubuntu 24.04 mit GA-Kernel 6.8 verwenden. Erst nach Prüfung des WEXT-Schutzes
+darf der AP starten. Keine Abfragen über alte Wireless Extensions ausführen.
+
+`MAG-BAMBU` nutzt nl80211, WPA2-CCMP, DE, Kanal 6, Client-Isolation und
+192.168.237.1/24. DHCP .50–.99 für 24 Stunden, Drucker .10 über die echte
+MAC in `/etc/mag-stack/printer.mac` (eine Zeile, root 0600). DNS 9.9.9.9
+und 1.1.1.1. Nur öffentliche IPv4-Ziele über den LAN-Uplink erhalten NAT.
+Die Firewall sperrt private Netze und den Zugriff auf den Host außer DHCP
+und Antworten. Kein globaler Flush. Bei geänderter Tabelle oder Route startet
+der AP neu. Mit Drucker und Kamera nach Kaltstart und Umstecken prüfen.
+Der alte isolierte Hotspot bleibt inaktiv.
+
+## Hostdienste
+
+- `ops/host/base.sh` installiert den Hardware-Zeugen und den Absturzbericht.
+  Berichte liegen unter `/var/lib/mag-schutz/hw-wacht`. Nur S2600CW bekommt
+  die Intel-spezifische SEL-Deutung. BMC-Sensoren am Gigabyte verifizieren.
+- `peripherals` baut [Bambu Gateway v3.2.0](https://github.com/leolobato/bambu-gateway/tree/135d90bcaa9e08e34f89ea2703ed89203c20ac8e)
+  direkt aus der Quelle (MIT, © 2026 Leonardo Lobato). Keine fertigen Assets in
+  Git. `~/bambu-gateway/env` und `~/bambu-gateway/data/printers.json` gehören
+  chris mit 0600. Vorlagen `bambu-gateway.env` und `printers.json` nutzen.
+  Seriennummer und Drucker-Zugangscode nur vor Ort eintragen. Das Gateway
+  bleibt auf Loopback. Die Prüfung mit einem echten Druckauftrag steht aus.
+- `/etc/mag-stack/s23.env` aus der Vorlage anlegen (root 0600), Telefon per
+  ADB als chris koppeln und Tailscale-Origin für 8443 prüfen. Die Bridge wird
+  aus `ChristianHohlfeld/mag-s23-remote@4ebcbd8` mit dem Git-Lesezugang
+  von chris gebaut. Der originale Binärstand war nicht im Paket.
+  Nur die Bridge bauen, kein fremdes Deploy-Skript ausführen. Der Gegenpart
+  auf dem Telefon und die Autorisierung bleiben extern.
+- Reconnect, ADB-Watch, API, UDP-Bridge, lokaler S23-Publisher, Frame-Dienst
+  und Vision laufen über systemd. Der Publisher erzeugt seinen Bearer-Token
+  unter `~/s23pub/token`. Kein automatischer öffentlicher Zugriff.
+  Die alten Cron-Doppelstarts werden durch systemd ersetzt. Das Skript zur
+  adaptiven LAN-Umschaltung bleibt als Alternative deaktiviert.
+  Die unvollständig belegten Altwege ws-scrcpy, Open Terminal und der zweite
+  API-Start s23d bleiben aus. Sie werden nicht für das neue Profil benötigt.
+- Der lokale Adapter `frames_api.py` ersetzt das fehlende s23fast auf 8710.
+  Gesten, Bildausschnitt und Latenz am Telefon vergleichen. Für die neue
+  Installation ist Qwen3-VL-4B-Instruct Q4_K_M mit F16-Projektor bei
+  `bdc4688` und SHA-256 in `ops/install/templates/s23-vision.json` festgelegt.
+  Die Identität mit den bisherigen Dateien ist unbekannt. Die dritte MI50
+  muss vor Aktivierung der Benutzer-Unit frei sein. Keine alten Modelle ersetzen.
+- Nur die für Dienste benötigten Konten, keine Kennworthashes, kein globales
+  NOPASSWD und keine Kopie des kompletten Paketzustands. Zusätzliche Benutzer,
+  SSH-Zugriff und Rechte anhand der eigenen Freigabe neu einrichten.
+  Das Inventar liefert keine vollständigen root-only Konfigurationen.
+
+## Lehrer und Modelle
+
+Der Installer verwendet den in `ops/install/kern.sh` festgelegten Kern-Commit.
+Die Units, Werkzeuge, Slice und Wächter werden aus diesem Stand bezogen. Der privilegierte Teil kommt aus einem separaten, root-eigenen Checkout. Der
+Benutzer baut den HIP-Trainer in `/opt/kern-lehrer-dienst` mit gfx906. BindPaths bildet dies innerhalb beider Dienste auf `/opt/kern-lehrer` ab. Die Kennung unter `build-hip/BUILD`
+muss mit dem freigegebenen Studio übereinstimmen. Das Installationsprofil
+begrenzt sudoers auf die drei GPU-Operationen. Der Timer für automatische
+Updates und seine Aufträge bleiben durch eine systemd-Bedingung gesperrt.
+Erst nach Prüfung von Studio, Quellstand und Auftragsdateien kann der Betreiber
+`/etc/mag-stack/allow-kern-updates` anlegen und den Timer starten. Änderungen
+an Root-Dateien brauchen eine eigene Prüfung. Keine fremden Aufträge auf
+dem Testrechner ausführen.
+
+Der Inferenzserver startet zunächst auf der CPU. Die GPU-Tests müssen die
+drei AMD-Geräte und vier NVIDIA-Chips einzeln bestätigen. Ein blockierter
+Treiber, fehlende Gewichte oder fehlende Modell-Slots gelten als Fehler.
+Die H3-Videogewichte dürfen nur vom persönlich berechtigten Eigentümer auf
+dessen Rechner bezogen werden. Nach seiner ausdrücklichen Freigabe kann
+die leere Datei `/etc/mag-stack/owner-approved-h3` vor der Idol-Phase den
+Download und Build unter dem Eigentümerkonto einschalten. Keine Gewichte in Git.
+
+Der Resume-Adapter prüft die exakte Supervisor-Datei und unterbindet das
+Umschalten von --resume auf --weiter-von. Der Abgleich lässt sich ohne
+Training mit `python3 ops/install/tests/test_teacher.py /pfad/zu/lehrer_remote.py`
+gegen den festgelegten Stand ausführen. Updates mit verändertem Supervisor
+erst nach Anpassung und Wiederholung dieses Tests freigeben.
+
+## Abnahme vor dem Merge
+
+1. Geheimnisfreie Bestandsliste abgleichen. `sudo python3 ops/install/inventory.py`
+   listet ausgewählte Pfade ohne Inhalte. Eine geprüfte JSON-Liste als Argument
+   meldet Abweichungen. Zusätzlich ausführende Benutzer, Timer, Geräte,
+   Firmwarequellen, Skripte außerhalb dieser Pfade, Firewall und Netzwerk
+   separat abgleichen. Keine Rohkonfigurationen in den öffentlichen PR laden.
+2. Auf einer frischen Wegwerfmaschine ohne alte Platte, Restore oder vorbereitete
+   Verzeichnisse installieren. Fehlerfälle für fehlende Zugänge, Treiber und
+   Dienste testen. Nach Behebung erneut aufrufen. Ein weiterer Lauf muss
+   vorhandene Identitäten, Daten, Backups, VM-Images und Schlüssel erhalten.
+3. Zwei echte Neustarts. Jeweils `sudo ./install.sh --only check` und
+   `systemctl --failed` auswerten. Vor der Freigabe die Versionsstände und
+   Testergebnisse ohne Zugangsdaten protokollieren.
+4. Eine echte Anmeldung von einem berechtigten Gerät, Ablehnung eines
+   unberechtigten Geräts, DNS/TLS, SSH, Gitea, VM-Netz und Isolation,
+   WLAN-Wiederverbindung, Druckeradresse und DHCP-Lease nachweisen.
+5. Je Bot eine Chatfrage, warmen Präfix, vier Slots, Stop während der Ausgabe,
+   Browser und Diktat testen. Ein Bild und einen 3D-Auftrag prüfen. H3 nur
+   bei vorliegender Berechtigung. Temperatur, Leistungsgrenzen, PCIe und ECC
+   unter Last kontrollieren.
+6. Einen eigenen kurzen Testjob auf dem neuen System trainieren. Checkpoint,
+   BUILD, Worker, Wiederaufnahme bei der gespeicherten Iteration und anschließenden
+   Fortschritt belegen. GPU-Sperren und Rückgabe an MAG kontrollieren.
+7. SATA-Rückweg separat gemäß EPYC.md prüfen. Der Neuaufbau liefert keinen
+   Beweis für einen erfolgreichen physischen Rückbau.
+
+`--probe`, die Fixture-Tests und die statische CI sind Teilprüfungen. Keine
+davon ersetzt diese Abnahme.

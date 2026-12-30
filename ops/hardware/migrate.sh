@@ -22,7 +22,7 @@
 #     migrate.sh release               undo of hold on the same hardware
 #     rollback.sh                      back (ops/hardware/rollback.sh)
 #
-# counts: --mi50 3 --m10 16 --nvme 1 --cores 48 --ram-gib 512 (what is built in; they are kept)
+# counts after prepare: --mi50 3 --m10 4 --nvme 1 --cores 48 --ram-gib 384 (what is built in; they are kept)
 # plan:   --backend cpu|hip|cuda --count N --context KEEP|128k|256k|N --service-cores N
 #
 # Every phase can be run again. None restarts the host, touches the Kern
@@ -58,13 +58,13 @@ p_check() {
   else fail 'EFI/BOOT/BOOTX64.EFI fehlt (sudo grub-install --removable)'; fi
   if grep -qx 'MODULES=most' "$R/etc/initramfs-tools/initramfs.conf"; then ok 'initramfs mit allen Treibern'; else fail 'initramfs nur mit Treibern dieses Rechners: MODULES=most setzen, update-initramfs -u'; fi
   local missing=()
-  for m in ahci nvme igb ixgbe i40e bnxt_en amdgpu kvm_amd amd64_edac k10temp ipmi_si; do modinfo -n "$m" >/dev/null 2>&1 || missing+=("$m"); done
+  for m in ahci nvme tg3 igb ixgbe i40e bnxt_en amdgpu kvm_amd amd64_edac k10temp ipmi_si; do modinfo -n "$m" >/dev/null 2>&1 || missing+=("$m"); done
   if (( ${#missing[@]} )); then fail "Treiber fehlen im Kernel: ${missing[*]}"; else ok 'Treiber für das neue Board im Kernel'; fi
   if apt-cache policy "$NV_HEADLESS" 2>/dev/null | grep 'Candidate: 580' >/dev/null; then ok 'NVIDIA-Zweig 580 in den Paketquellen'; else warn 'NVIDIA-Zweig 580 nicht in den Paketquellen (apt-get update)'; fi
   local free; free=$(df -BG --output=avail "$R/" | tail -1 | tr -dc 0-9)
   if (( free >= 40 )); then ok "$free GB frei"; else fail "nur $free GB frei, 40 nötig"; fi
   echo; echo 'Hardware, wie sie jetzt ist:'
-  hw check --profile host --mi50 0 --m10 0 --nvme 0 --cores 1 --ram-gib 1 || :
+  hw check --profile host --mi50 0 --m10 0 --nvme 0 --cores 1 --ram-gib 1 || fail "Hardwareprüfung des bisherigen Rechners fehlgeschlagen"
   (( ! bad )) || { echo; echo 'Noch nicht bereit (FAIL oben).'; return 1; }
   if (( local_only )); then echo; echo 'Bereit. Weiter mit: migrate.sh backup --local-only'
   else echo; echo 'Bereit. Weiter mit: migrate.sh backup'; fi
@@ -81,7 +81,10 @@ p_backup() {
   rm -rf "$new"; install -d -m 0700 "$new"
   hw detect > "$new/hardware.json"
   local f
-  for f in "$LIB/models.json" /etc/mag-stack /etc/netplan /etc/default/grub /etc/fstab /etc/systemd/system.control; do
+  for f in "$LIB/models.json" /etc/mag-stack /etc/netplan /etc/default/grub /etc/fstab /etc/systemd/system.control \
+    /etc/udev/rules.d/99-mag-bambu-{ap,modeswitch}.rules /etc/modules-load.d/hw-sensors.conf \
+    /etc/systemd/system/mag-lehrer{,-update}.service.d /etc/systemd/system/mag-bambu-ap.service \
+    /usr/local/lib/mag-hw-wacht /etc/systemd/system/mag-{hw-wacht,absturz-bericht}.{timer,service}; do
     [[ -e $R$f ]] || continue
     install -d "$new/files$(dirname "$f")"; cp -a "$R$f" "$new/files$f"
   done
@@ -148,7 +151,7 @@ p_hold() {
   if [[ -d $R/etc/netplan ]]; then
     [[ ! -e $R$NETPLAN ]] || grep -q '^# ops/hardware/migrate.sh hold:' "$R$NETPLAN" || stop "$NETPLAN ist fremd"
     printf '%s\n' '# ops/hardware/migrate.sh hold: the ports of another board. rollback.sh removes it.' \
-      'network:' '  version: 2' '  ethernets:' '    zz-mag-any-port:' '      match: {name: "en[ops]*"}' '      dhcp4: true' '      optional: true' > "$R$NETPLAN"
+      'network:' '  version: 2' '  ethernets:' '    zz-mag-any-port:' '      match: {name: "en*"}' '      dhcp4: true' '      optional: true' > "$R$NETPLAN"
     chmod 600 "$R$NETPLAN"
     if [[ -z $R ]]; then netplan generate; fi
   fi
@@ -156,6 +159,10 @@ p_hold() {
   # As at a power-off: the switches Chris set on the page stay as they are.
   for u in "${HELD[@]}"; do systemctl stop "$u"; done
   quiet_vms
+  if [[ -z $R ]]; then
+    bash "$REPO/ops/network/stage.sh" move
+    bash "$REPO/ops/host/base.sh" move
+  fi
   done_ hold
   echo 'Angehalten. Jetzt den Rechner herunterfahren und umbauen.'
   echo 'Danach: migrate.sh preflight. Doch nicht umbauen: migrate.sh release.'
@@ -165,6 +172,13 @@ p_prepare() {
   confirm 'Sperrt den Wiederanlauf und hält MAG an.'
   local_only=1
   p_check
+  if [[ -z $R ]]; then
+    for cmd in ipmitool usb_modeswitch dnsmasq hostapd iw nft; do
+      command -v "$cmd" >/dev/null || stop "$cmd fehlt"
+    done
+    dpkg-query -W -f='${Status}' amd64-microcode | grep -Fx 'install ok installed' >/dev/null ||
+      stop 'amd64-microcode vor dem Umbau installieren, danach update-initramfs -u'
+  fi
   p_backup
   keep_counts --mi50 3 --m10 4
   p_hold
@@ -174,12 +188,24 @@ p_kern() {
   confirm 'Erlaubt den separaten Lehrerstart ohne Update.'
   [[ -e $R$KLOCK && ! -e $R$HOLD ]] || stop 'Lehrer nicht gesperrt oder MAG noch angehalten'
   if on_new_hardware; then
-    is_done accept || stop 'erst accept'
+    is_done accept && [[ -s $STATE/accept.boot && $(cat "$STATE/accept.boot") == "$(boot_id)" ]] || stop 'erst accept auf dem aktuellen Boot'
     jq -e '.ok' "$R/run/mag-hw/status.json" >/dev/null || stop 'Hardware prüfen'
     jq -e '.kern | length == 2' "$R/etc/mag-stack/hardware.json" >/dev/null || stop 'Kern braucht zwei MI50'
   fi
   kern_idle
   verify_kern "$STATE/before"
+  if [[ -z $R ]]; then
+    local work=/opt/kern-lehrer-dienst trainer build mode=fresh
+    trainer=$work/build-hip/kern_lehrer
+    [[ -x $trainer && -s $work/build-hip/BUILD ]] || stop 'Trainer fehlt'
+    build=$(sudo -Hu chris env LD_LIBRARY_PATH=/home/chris/idol-mi50/rocm-6.3.4/current/lib:/home/chris/idol-mi50/rocm-6.3.4/current/lib64 \
+      "$work/kern/tools/trainer_id.sh" "$trainer")
+    [[ $build =~ ^[0-9a-f]{40}$ && $build == "$(cat "$work/build-hip/BUILD")" ]] || stop 'Trainer-ID abweichend'
+    local result
+    result=$(python3 -I "$HERE/check-kern.py" /)
+    if [[ $result == Iteration* ]]; then mode=resume; fi
+    bash "$REPO/ops/install/resume-guard.sh" "$mode"
+  fi
   unlock "$KLOCK" mag-lehrer.service
   echo 'Lehrer freigegeben. Erst jetzt manuell starten, Iteration im Log prüfen, danach updates --yes.'
 }
@@ -188,10 +214,7 @@ p_updates() {
   confirm 'Erlaubt automatische Lehrerupdates.'
   [[ ! -e $R$KLOCK && ! -e $R$HOLD && -e $R$ULOCK ]] || stop 'erst Lehrer prüfen'
   unlock "$ULOCK" mag-lehrer-update.service mag-lehrer-update.timer
-  if [[ -e $STATE/resume-timer ]]; then
-    systemctl start mag-lehrer-update.timer
-    rm -f "$STATE/resume-timer"
-  fi
+  echo 'Updates entsperrt. Timer nur bei Bedarf bewusst starten.'
 }
 
 p_release() {
@@ -272,7 +295,7 @@ p_runtime() {
   owner() { if [[ -n $R ]]; then "$@"; else sudo -u "$MAG_OWNER" -H env MAG_BUILD_CPUS="$cpus" MAG_HARDWARE_ENV="$STATE/build.env" "$@"; fi; }
   build() { if [[ -n $R ]]; then tool "$@"; else owner bash "$REPO/$1" "${@:2}"; fi; }
   if [[ -z $R && $(expected mi50) != 0 ]]; then
-    "$R/usr/local/lib/mag-idol/power-cap.sh"
+    bash "$REPO/ops/idol/power-cap.sh"
     hw detect | jq -e 'all(.gpus[] | select(.kind=="mi50"); .power_cap_w>0 and .power_cap_w<=72)' >/dev/null ||
       stop 'MI50-Leistungsgrenze vor Last nicht bestätigt.'
   fi
@@ -348,6 +371,11 @@ p_accept() {
     local m plan="$R/etc/mag-stack/hardware.json"
     if tool ops/health.sh >/dev/null 2>&1; then row ok 'Raum, nginx, Tailscale, Modellwächter'; else row FAIL 'ops/health.sh meldet einen Fehler'; fi
     if jq -e .ok "$R/run/mag-hw/status.json" >/dev/null 2>&1; then row ok 'Hardware wie geplant'; else row FAIL 'Hardware weicht vom Plan ab (journalctl -u mag-hw)'; fi
+    if [[ -z $R && -f /etc/mag-stack/bambu.json ]]; then
+      if bash "$REPO/ops/network/install.sh" check && systemctl is-active --quiet mag-bambu-dhcp.service; then
+        row ok 'MAG-BAMBU, Firewall und DHCP'
+      else row FAIL 'MAG-BAMBU, Firewall oder DHCP'; fi
+    fi
     m=$(jq -c '.bots.lena' "$R/run/mag-models/status.json" 2>/dev/null || echo '{}')
     if [[ $(jq -r .state <<<"$m") == ready ]]; then row ok 'Modell bereit'; else row FAIL "Modell: $(jq -r '"\(.state) \(.detail)"' <<<"$m")"; fi
     if jq -e --slurpfile p "$plan" '($p[0].model) as $w | .backend == $w.backend and .slots == $w.slots and
@@ -370,6 +398,7 @@ p_accept() {
   accept_rows > "$out"; cat "$out"
   bad=$(grep -c '^FAIL' "$out" || :)
   (( bad == 0 )) || { undone accept; return 1; }
+  boot_id > "$STATE/accept.boot"
   done_ accept
 }
 

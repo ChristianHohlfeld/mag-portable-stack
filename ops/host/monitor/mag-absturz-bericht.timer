@@ -1,0 +1,8 @@
+[Unit]
+Description=mag: Absturzbericht 2 min nach jedem Boot (der BMC hat dann seine Boot-Einträge geschrieben)
+
+[Timer]
+OnBootSec=2min
+
+[Install]
+WantedBy=timers.target

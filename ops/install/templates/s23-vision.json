@@ -1,0 +1,10 @@
+{
+  "model.gguf": {
+    "url": "https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct-GGUF/resolve/bdc46888d3da9c4578c765ca9eb9f5a385a64e6c/Qwen3VL-4B-Instruct-Q4_K_M.gguf",
+    "sha256": "66358cb18bb6b3b1b6675aa412c7a88ef01d228f481184d13668e5201c730a0a"
+  },
+  "mmproj.gguf": {
+    "url": "https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct-GGUF/resolve/bdc46888d3da9c4578c765ca9eb9f5a385a64e6c/mmproj-Qwen3VL-4B-Instruct-F16.gguf",
+    "sha256": "256f3a43bd4205ffef48d6b92715e1e70b5b0e9aef06522584967513a9985331"
+  }
+}

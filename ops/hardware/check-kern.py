@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import sys
 import uuid
+import struct
 
 
 def check(root):
@@ -20,17 +21,39 @@ def check(root):
     if not meta.get('interrupted'):
         print('Kein automatisches Resume für diesen beendeten Job.')
         return
-    build = (root / 'opt/kern-lehrer/build-hip/BUILD').read_text().strip()
+    build = (root / 'opt/kern-lehrer-dienst/build-hip/BUILD').read_text().strip()
     if not build or meta['build'] != build or not (job / 'learner.ckpt').stat().st_size:
         raise ValueError('trainer BUILD or checkpoint mismatch')
     workers = json.loads((job / 'workers.json').read_text())['workers']
-    if not isinstance(workers, int) or workers < 1:
+    if type(workers) is not int or workers != 56:
         raise ValueError('invalid saved worker count')
+    path = job / 'learner.ckpt'
+    size = path.stat().st_size
+    with path.open('rb') as f:
+        magic, iteration = struct.unpack('<Ii', f.read(8))
+        if magic != 0x4b4c4e33 or not 0 < iteration <= 100000 or size > 512*1024*1024:
+            raise ValueError('invalid native checkpoint')
+        for index in range(5):
+            n, = struct.unpack('<Q', f.read(8))
+            if n > size-f.tell() or (index != 2 and not n):
+                raise ValueError('missing checkpoint section')
+            if index == 0:
+                if n < 8 or f.read(8) not in (b'KERNPPO2', b'KERNPPO3'):
+                    raise ValueError('invalid learner')
+                n -= 8
+            if index == 4:
+                if n > 65536 or json.loads(f.read(n))['iteration'] != iteration:
+                    raise ValueError('progress mismatch')
+            else:
+                f.seek(n, 1)
+        if f.tell() != size:
+            raise ValueError('unexpected checkpoint bytes')
+    print(f'Iteration {iteration}')
     print(f'Fortsetzung vorgesehen. Gespeicherte Worker: {workers}. Resume im neuen Log prüfen.')
 
 
 if __name__ == '__main__':
     try:
         check(Path(sys.argv[1]))
-    except (OSError, KeyError, ValueError, TypeError, AttributeError) as error:
+    except (OSError, KeyError, ValueError, TypeError, struct.error, AttributeError) as error:
         sys.exit(f'Kern: {type(error).__name__}. Checkpoint, Job, Worker und BUILD prüfen.')

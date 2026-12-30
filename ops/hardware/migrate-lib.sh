@@ -67,7 +67,7 @@ on_new_hardware() {
   [[ -e $STATE/before/hardware.json ]] || return 1
   [[ $(hw detect | jq -r '.cpu | "\(.vendor)-\(.family)-\(.model)"') != $(jq -r '.cpu | "\(.vendor)-\(.family)-\(.model)"' "$STATE/before/hardware.json") ]]
 }
-expected() { jq -r --arg k "$1" '.[$k] // ({mi50: 3, m10: 16}[$k])' "$STATE/counts.json" 2>/dev/null || { [[ $1 == mi50 ]] && echo 3 || echo 16; }; }
+expected() { jq -r --arg k "$1" '.[$k] // ({mi50: 3, m10: 4}[$k])' "$STATE/counts.json" 2>/dev/null || { [[ $1 == mi50 ]] && echo 3 || echo 4; }; }
 keep_counts() {
   local mi50 m10; mi50=$(expected mi50) m10=$(expected m10)
   while (( $# )); do case $1 in --mi50) mi50=$2; shift 2 ;; --m10) m10=$2; shift 2 ;; *) shift ;; esac; done

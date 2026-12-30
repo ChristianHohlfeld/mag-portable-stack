@@ -145,7 +145,7 @@ class Checking(Case):
             m = self.machine(**k)
             change(m)
             m.driver_state(*([m.version] if hasattr(m, "version") else []))
-            return self.hw(m, "check", fails=1)
+            return self.hw(m, "check", "--m10", "16", fails=1)
         self.assertIn("FAIL  Arbeitsspeicher", fails(lambda m: None, ram=256))
         self.assertIn("FAIL  MI50: 2 von 3", fails(lambda m: None, mi50=2))
         self.assertIn("FAIL  M10-Chips: 12 von 16", fails(lambda m: None, m10=3))
@@ -159,10 +159,13 @@ class Checking(Case):
         out = self.hw(self.machine("xeon"), "check", fails=1)
         self.assertIn("FAIL  Prozessor", out)
 
+    def test_host_inventory(self):
+        self.assertIn(" 0 FAIL", self.hw(self.machine(m10=1, nvme=1, ram=384), "check"))
+
     def test_before_the_driver_the_m10_are_counted_on_the_bus(self):
         m = self.machine(nvidia=False)
         self.assertIn("nicht gebunden", self.hw(m, "check", fails=1))
-        self.assertIn("16 von 16 am Bus", self.hw(m, "check", "--bus-only"))
+        self.assertIn("16 von 16 am Bus", self.hw(m, "check", "--bus-only", "--m10", "16"))
 
 
 class Boot(Case):

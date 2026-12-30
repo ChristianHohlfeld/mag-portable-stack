@@ -1,0 +1,10 @@
+[Unit]
+Description=mag: Hardware-Zeuge jede Minute (mag-hw-wacht)
+
+[Timer]
+OnBootSec=90s
+OnUnitInactiveSec=60s
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

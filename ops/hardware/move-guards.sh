@@ -25,15 +25,19 @@ unlock() {
 # guard only inhibits future starts. The operator decides when the job has finished.
 guard_kern() {
   local u
-  [[ -e $R/etc/systemd/system/mag-lehrer.service || -d $R/opt/kern-lehrer/build-hip || -e $R/var/lib/kern-lehrer/jobs/current.json ]] || return 0
+  [[ -e $R/etc/systemd/system/mag-lehrer.service || -d $R/opt/kern-lehrer-dienst/build-hip || -e $R/var/lib/kern-lehrer/jobs/current.json ]] || return 0
   install -d "$R/etc/mag-stack"
   touch "$R$KLOCK" "$R$ULOCK"
   condition mag-lehrer.service "$KLOCK"
-  for u in "${KUNITS[@]:1}"; do condition "$u" "$ULOCK"; done
+  for u in "${KUNITS[@]:1}"; do
+    condition "$u" "$ULOCK"
+    if ! grep -qxF "ConditionPathExists=!$KLOCK" "$R$CONTROL/$u.d/95-mag-move.conf"; then
+      printf 'ConditionPathExists=!%s\n' "$KLOCK" >> "$R$CONTROL/$u.d/95-mag-move.conf"
+    fi
+  done
   systemctl daemon-reload
   if systemctl is-active --quiet mag-lehrer-update.timer; then
-    touch "$STATE/resume-timer"
-    systemctl stop mag-lehrer-update.timer
+    stop 'Update-Timer aktiv. Im Wartungsfenster bewusst stoppen, Dienst und Training auslaufen lassen.'
   fi
   kern_idle
 }
@@ -53,7 +57,7 @@ kern_idle() {
 save_kern() {
   local dst=$1 src
   kern_idle
-  for src in /var/lib/kern-lehrer/jobs /opt/kern-lehrer/build-hip; do
+  for src in /var/lib/kern-lehrer/jobs /opt/kern-lehrer-dienst/build-hip; do
     [[ -d $R$src ]] || continue
     install -d -m 0700 "$dst/recovery$(dirname "$src")"
     cp -a --reflink=auto "$R$src" "$dst/recovery$src"

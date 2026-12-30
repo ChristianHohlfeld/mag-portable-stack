@@ -175,13 +175,13 @@ class Migration(unittest.TestCase):
         self.migrate("hold", "--yes")
         self.assertFalse(list((h.root / "fake/active").glob("mag-model*")))
         self.assertEqual(h.read("/fake/vms"), "")
-        self.assertIn('en[ops]*', h.read("/etc/netplan/90-mag-any-port.yaml"))
+        self.assertIn('en*', h.read("/etc/netplan/90-mag-any-port.yaml"))
         h.new_board(nvidia=False)
         # First start on the new board: the room and compute services stay down.
         self.assertEqual({p.name for p in (h.root / "fake/active").iterdir()}, set())
         self.migrate("configure", fails="erst migrate.sh preflight")
         self.migrate("start", fails="kein Plan")
-        self.assertIn("drivers --yes", self.migrate("preflight"))
+        self.assertIn("drivers --yes", self.migrate("preflight", "--m10", "16"))
         self.migrate("runtime", fails="erst migrate.sh preflight")
         self.migrate("drivers", fails="--yes")
         self.assertIn("nvidia-driver-595-open", h.read("/fake/packages"))
@@ -268,12 +268,23 @@ class Migration(unittest.TestCase):
         (jobs / "current.json").write_text(json.dumps({"id": jid}))
         (jobs / jid / "job.json").write_text(json.dumps({"public": {
             "id": jid, "state": "stopped", "interrupted": True, "build": "original"}}))
-        (jobs / jid / "learner.ckpt").write_bytes(b"saved")
+        import struct
+        sections = [b'KERNPPO3', b'physics', b'', b'onnx', b'{"iteration":6500}']
+        (jobs / jid / "learner.ckpt").write_bytes(struct.pack('<Ii', 0x4b4c4e33, 6500) +
+            b''.join(struct.pack('<Q', len(v)) + v for v in sections))
         (jobs / jid / "workers.json").write_text('{"workers":56}')
-        binary = self.h.root / "opt/kern-lehrer/build-hip"
-        binary.mkdir()
+        binary = self.h.root / "opt/kern-lehrer-dienst/build-hip"
+        binary.mkdir(parents=True)
         (binary / "BUILD").write_text("original")
         return jobs / jid
+
+    def test_uncorrected_ecc_blocks_prepare(self):
+        ue = self.h.root / "sys/devices/system/edac/mc/mc0/ue_count"
+        ue.parent.mkdir(parents=True, exist_ok=True)
+        ue.write_text("1")
+        self.migrate("prepare", "--yes", fails="Hardwareprüfung des bisherigen")
+        self.assertFalse(self.h.exists("/etc/mag-stack/hardware-hold"))
+        self.assertFalse(self.h.exists("/etc/mag-stack/kern-hold"))
 
     def test_one_m10_two_boots_and_separate_teacher_unlock(self):
         self.flag("space")
@@ -284,6 +295,9 @@ class Migration(unittest.TestCase):
         h = self.h
         timer = h.root / "fake/active/mag-lehrer-update.timer"
         timer.touch()
+        self.migrate("prepare", "--yes", fails="Update-Timer aktiv")
+        self.assertTrue(timer.exists())
+        timer.unlink()
         self.migrate("prepare", "--yes")
         self.assertFalse(timer.exists())
         self.assertTrue(h.exists("/fake/autostart-disabled"))
@@ -302,12 +316,25 @@ class Migration(unittest.TestCase):
         self.assertTrue(h.exists("/etc/mag-stack/kern-hold"))
         self.migrate("kern", "--yes", fails="erst accept")
         self.assertIn("Kern-Kopie", self.migrate("accept"))
+        (h.root / "proc/sys/kernel/random/boot_id").write_text("another-boot")
+        self.migrate("kern", "--yes", fails="erst accept auf dem aktuellen Boot")
+        self.migrate("accept")
         self.migrate("kern", "--yes")
         self.assertFalse(h.exists("/etc/mag-stack/kern-hold"))
         self.assertFalse(timer.exists())
         self.migrate("updates", "--yes")
-        self.assertTrue(timer.exists())
+        self.assertFalse(timer.exists())
         self.assertNotIn("systemctl stop mag-lehrer.service", self.calls())
+
+    def test_bad_checkpoint_and_worker_change_block_the_move(self):
+        job = self.teacher()
+        saved = (job / "learner.ckpt").read_bytes()
+        (job / "learner.ckpt").write_bytes(saved[:-1])
+        self.migrate("backup", "--local-only", fails="Kern-Stand prüfen")
+        (job / "learner.ckpt").write_bytes(saved)
+        (job / "workers.json").write_text('{"workers":96}')
+        self.migrate("backup", "--local-only", fails="Kern-Stand prüfen")
+        self.assertTrue(self.h.exists("/etc/mag-stack/kern-hold"))
 
     def test_busy_or_damaged_teacher_is_never_restarted(self):
         job = self.teacher()
@@ -347,7 +374,7 @@ class Migration(unittest.TestCase):
 
     def test_fewer_cards_on_purpose(self):
         self.to_the_new_board(m10=2)
-        self.migrate("preflight", fails="8 von 16")
+        self.migrate("preflight", "--m10", "16", fails="8 von 16")
         self.migrate("preflight", "--m10", "8")
         self.migrate("drivers", "--yes")
         self.h.boot(3)

@@ -32,12 +32,17 @@ class Network(unittest.TestCase):
         self.secret = secrets.token_hex(16)
 
     def test_scoped_profile(self):
-        files = bambu.render(self.p, 'wlx001122', self.secret)
+        files = bambu.render(self.p, 'wlx001122', self.secret, 'enx42')
         self.assertIn('ssid=MAG-BAMBU\n', files['ap.conf'])
         self.assertIn('driver=nl80211', files['ap.conf'])
         self.assertIn('rsn_pairwise=CCMP', files['ap.conf'])
         self.assertIn('interface=wlx001122', files['dhcp.conf'])
         self.assertIn('dhcp-range=' + ','.join(self.p['pool']), files['dhcp.conf'])
+        self.assertIn('192.168.237.50,192.168.237.99,255.255.255.0,24h', files['dhcp.conf'])
+        self.assertIn('enx42', files['filter.nft'])
+        self.assertIn('masquerade', files['filter.nft'])
+        for net in ('100.64.0.0/10','10.0.0.0/8','192.168.0.0/16'):
+            self.assertIn(net, files['filter.nft'])
         self.assertNotIn('flush ruleset', files['filter.nft'])
         for name, body in files.items():
             self.assertEqual(self.secret in body, name == 'ap.conf')
@@ -45,21 +50,32 @@ class Network(unittest.TestCase):
     def test_reject_unsafe_input(self):
         for value in ('', 'x', self.secret + '\nchannel=5'):
             with self.assertRaises(ValueError):
-                bambu.render(self.p, 'wl0', value)
+                bambu.render(self.p, 'wl0', value, 'ens4')
         with self.assertRaises(ValueError):
-            bambu.render(self.p, 'bad\ninterface', self.secret)
+            bambu.render(self.p, 'bad\ninterface', self.secret, 'enx42')
         for pool in (['192.168.237.1', '192.168.237.5'], ['192.0.2.1', '192.0.2.9']):
             with self.assertRaises(ValueError):
-                bambu.render(dict(self.p, pool=pool), 'wl0', self.secret)
+                bambu.render(dict(self.p, pool=pool), 'wl0', self.secret, 'enx42')
 
     def test_reservations(self):
         fixed = {'02:00:00:00:00:01': '192.168.237.21'}
         self.p['reservations'] = fixed
         self.assertIn('dhcp-host=02:00:00:00:00:01,192.168.237.21',
-                      bambu.render(self.p, 'wl0', self.secret)['dhcp.conf'])
+                      bambu.render(self.p, 'wl0', self.secret, 'enx42')['dhcp.conf'])
         fixed['02:00:00:00:00:02'] = '192.168.237.21'
         with self.assertRaises(ValueError):
-            bambu.render(self.p, 'wl0', self.secret)
+            bambu.render(self.p, 'wl0', self.secret, 'enx42')
+
+    def test_wan_and_usb(self):
+        for name in ('ens5','eno2','enx1a','enp4s0'):
+            self.assertEqual(name, bambu.uplink([dict(dst='default', dev=name)]))
+        for ports in ([], ['ens1','ens2'], ['tailscale0'], ['en*']):
+            with self.assertRaises(ValueError):
+                bambu.uplink([dict(dst='default',dev=p) for p in ports])
+        rules = ''.join(p.read_text() for p in (OPS/'network').glob('*.rules'))
+        self.assertNotIn('3-2', rules)
+        for code in ('5721','5723','5724','8d85'):
+            self.assertIn(code, rules)
 
     def test_device_renumbering_and_ambiguity(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -68,6 +84,8 @@ class Network(unittest.TestCase):
                 d = root/name/'device/driver'
                 d.mkdir(parents=True)
                 (d/'module').symlink_to(root/('igb' if name == 'ens5' else 'aic8800_fdrv'))
+                (root/name/'idVendor').write_text('368b')
+                (root/name/'idProduct').write_text('8d85')
                 if name == 'wlan0':
                     self.assertEqual(bambu.device(root), name)
             with self.assertRaises(ValueError):

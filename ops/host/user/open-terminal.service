@@ -1,0 +1,15 @@
+[Unit]
+Description=Open Terminal
+After=network-online.target
+
+[Service]
+UMask=0077
+Type=simple
+WorkingDirectory=/home/chris
+ExecStart=/home/chris/.local/bin/uvx open-terminal run --config /home/chris/.config/open-terminal/config.toml
+Restart=always
+RestartSec=3
+Environment=PATH=/home/chris/.local/bin:/usr/local/bin:/usr/bin:/bin
+
+[Install]
+WantedBy=default.target

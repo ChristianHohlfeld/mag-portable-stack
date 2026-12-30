@@ -22,11 +22,16 @@
 # with what to put where; the templates are in ops/install/templates and
 # docs/INSTALL.md lists them all. Builds and downloads run on CPUs 28-55.
 set -euo pipefail
+export LC_ALL=C.UTF-8
 [[ $EUID == 0 ]] || { echo 'Run with sudo: sudo ./install.sh' >&2; exit 1; }
 REPO=$(cd -- "$(dirname -- "$(readlink -f "$0")")/../.." && pwd)
 DONE=/var/lib/mag-install
 [[ ! -e /etc/mag-stack/hardware-hold && ! -e /etc/mag-stack/kern-hold && ! -e /run/mag-lehrer-exclusive.json ]] ||
   { echo 'Migration or training in progress. Installation refused.' >&2; exit 75; }
+if [[ ! -s $DONE/profile && ( -e /opt/mag-stack/current || -e /var/lib/kern-lehrer/jobs/current.json || -e /etc/systemd/system/mag-bambu-ap.service ) ]]; then
+  echo 'Existing host: use docs/EPYC.md instead of a fresh installation.' >&2
+  exit 75
+fi
 exec 7>/run/lock/mag-install.lock
 flock -n 7 || exit 75
 TPL=$REPO/ops/install/templates
@@ -65,9 +70,9 @@ stop() { printf '\ninstall: STOPPED in phase %s:\n  %s\nFix that, then run sudo 
 as_owner() { sudo -u "$OWNER" -H taskset -c "$CPUS" nice -n 10 "$@"; }
 pinned() { taskset -c "$CPUS" nice -n 10 "$@"; }
 
-PHASES=(preflight packages users kernel secrets network tailscale trust hardware build libvirt audit golden tls gitea runtime gpu media idol deploy bots funnel kern backup check)
+PHASES=(preflight packages users kernel secrets network tailscale trust hardware build libvirt audit golden tls gitea runtime gpu media idol deploy bots funnel peripherals kern backup check)
 # What a trial install leaves out (--probe): what needs a tailnet, a domain, KVM or the MI50.
-PROBE_SKIP=" network hardware gpu kern tailscale golden tls idol bots funnel backup "
+PROBE_SKIP=" peripherals network hardware gpu kern tailscale golden tls idol bots funnel backup "
 
 # ------------------------------------------------------------------ phases
 p_preflight() {
@@ -97,6 +102,10 @@ p_packages() {
   apt-get update
   # shellcheck disable=SC2086
   DEBIAN_FRONTEND=noninteractive apt-get install -y $list
+  if (( EPYC )); then
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends --no-remove \
+      amd64-microcode ipmitool iputils-arping adb npm rustup
+  fi
   # Go for the browser gateway (mag-room/webrtc), at a fixed minor release.
   snap list go >/dev/null 2>&1 || snap install go --classic --channel=1.27/stable
 }
@@ -169,10 +178,12 @@ p_secrets() {
   [[ -s /etc/mag-acme/acme-dns.json ]] || (( PROBE )) || missing+=("/etc/mag-acme/acme-dns.json (root 0600): the acme-dns account of $MAG_DOMAIN and $MAG_BOTS_ZONE, see $TPL/acme-dns.json and docs/INSTALL.md (register once: curl -X POST https://auth.acme-dns.io/register, then CNAME _acme-challenge.<name> to its fulldomain)")
   [[ -s /etc/mag-stack/hf-token || $EPYC == 1 ]] || note 'optional: /etc/mag-stack/hf-token (root 0600, a Hugging Face token with access to speridlabs/idol): without it photo to 3D stays off'
   if ! tailscale status >/dev/null 2>&1 && [[ ! -s /etc/credstore/tailscale.authkey ]]; then
-    note 'Tailscale: /etc/credstore/tailscale.authkey (root 0600) joins without asking; without it the next phase prints a login link'
+    note 'Tailscale: /etc/credstore/tailscale.authkey (root 0600) joins without asking; without it use sudo tailscale up after package installation'
   fi
   if (( EPYC )); then
-    [[ -f /etc/mag-stack/teacher-acl-reviewed ]] || missing+=("review the teacher access policy, see docs/REBUILD.md")
+    [[ -s /etc/mag-stack/printer.mac ]] || missing+=("provision /etc/mag-stack/printer.mac")
+    [[ -s /etc/kern-lehrer.env && ! -L /etc/kern-lehrer.env && $(stat -c '%u:%a' /etc/kern-lehrer.env) == 0:600 ]] ||
+      missing+=("provision /etc/kern-lehrer.env (root 0600, reviewed environment, comment if empty)")
     for file in /etc/credstore/mag-bambu.psk /etc/mag-stack/hf-token; do
       [[ -f $file && -s $file && ! -L $file && $(stat -c '%u:%a' "$file") =~ ^0:(400|600)$ ]] ||
         missing+=("$file (root 0600, nonempty)")
@@ -190,7 +201,7 @@ p_secrets() {
 
 p_tailscale() {
   bash "$REPO/ops/tailscale/install.sh"
-  tailscale status >/dev/null 2>&1 || stop 'Tailscale is not logged in yet: open the link above (or sudo tailscale up), then run again'
+  tailscale status >/dev/null 2>&1 || stop 'Tailscale is not logged in yet: use sudo tailscale up, then run again'
   local ip want
   ip=$(tailscale ip -4 | head -1)
   want=$(grep -h '^MAG_TAILNET_IP=' /etc/mag-stack/host.env | tail -1 | cut -d= -f2)
@@ -267,6 +278,10 @@ p_media() {
   as_owner bash "$REPO/ops/stt/bootstrap.sh"
   # forma is built from its pinned source with the owner's Cargo (rustup):
   # without Cargo the forma plugin stays off, nothing else depends on it.
+  if (( EPYC )); then
+    as_owner bash "$REPO/ops/forma/bootstrap.sh"
+    return
+  fi
   as_owner bash "$REPO/ops/forma/bootstrap.sh" || note 'forma not built (install rustup for the owner, then: bash ops/forma/bootstrap.sh)'
 }
 
@@ -325,8 +340,7 @@ p_check() {
 MAG is installed. https://$MAG_DOMAIN from a device of the tailnet.
  - Model ready. Status: /usr/local/lib/mag-models/mag-modeld status
  - Bot VMs: each bot's sheet shows its own VM.
- - Backups: nightly room/Gitea, nightly VM saves; the whole system on request
-   (connect a disk at /mnt/mag-backup or set MAG_SYSTEM_REPO, docs/OPERATIONS.md).
+ - Local snapshots are on this machine. Disk failure can destroy them.
 EOF
 }
 

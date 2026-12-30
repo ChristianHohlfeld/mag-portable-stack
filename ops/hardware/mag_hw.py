@@ -546,10 +546,8 @@ def boot(hw, plan):
 OPEN = [
     ("Netzteil", "Nennleistung, Zahl und Belegung der 8-polige Leitungen sind per Software nicht messbar (Rechnung siehe 'Leistung')"),
     ("Kühlung", "MI50 und M10 sind passiv: gerichteter Luftstrom durch jede Karte, unter Last zu prüfen"),
-    ("Steckplätze", "Laut Gigabyte hat das MZ32-AR0 sieben Plätze; Slot 7 braucht eine zusätzliche Verkabelung, Slot 5 hat x8, "
-                    "Slot 2 hat x0, solange Slot 1 mit x16 läuft. HiFiber in Slot 1 + 3 MI50 + 4 M10 sind acht Karten: "
-                    "ohne x8/x8-Riser passen sie nicht alle"),
-    ("BIOS", "Version mit EPYC-7002-Unterstützung, Above 4G Decoding, SVM, IOMMU, NPS1, Slot 1 auf x4x4x4x4"),
+    ("Steckplätze", "Abstand, Riser, Verkabelung und Lane-Aufteilung für 3 MI50 und eine M10 am Board prüfen"),
+    ("BIOS", "EPYC-7002-Unterstützung, Above 4G Decoding, SVM, IOMMU und NPS1 prüfen. Bifurcation nur für passende Riser"),
     ("Arbeitsspeicher", "Bestückung aller acht Kanäle und Takt am Board/BMC ablesen; Speichertest vor dem ersten Dienstbetrieb"),
 ]
 
@@ -622,7 +620,7 @@ def check(hw, expect, epyc=True, bus_only=False):
     for u in hw["unknown_accelerators"]:
         row("WARN", "Unbekannte Karte", u)
     need(len(hw["nvme"]) >= expect["nvme"], "NVMe", f"{len(hw['nvme'])} erkannt, {expect['nvme']} erwartet"
-         + ("" if len(hw["nvme"]) >= expect["nvme"] else " (Slot 1 auf x4x4x4x4 stellen, Sitz des HiFiber-Adapters)"))
+         + ("" if len(hw["nvme"]) >= expect["nvme"] else " (Sitz der NVMe und Port-Konfiguration prüfen)"))
     for n in hw["nvme"]:
         need(n["width"] >= min(4, n["max_width"] or 4) and n["state"] == "live", f"NVMe {n['name']}",
              f"{n['model']}, {n['size'] / 1e9:.0f} GB, x{n['width']} von x{n['max_width']}, {n['state']}")
@@ -657,7 +655,7 @@ def main():
     c.add_argument("--profile", choices=("epyc", "host"), default="epyc")
     c.add_argument("--json", action="store_true")
     c.add_argument("--bus-only", action="store_true", help="count the M10 on the bus, their driver comes later")
-    for name, value in (("mi50", 3), ("m10", 16), ("nvme", 1), ("cores", 48), ("ram-gib", 512)):
+    for name, value in (("mi50", 3), ("m10", 4), ("nvme", 1), ("cores", 48), ("ram-gib", 384)):
         c.add_argument("--" + name, type=int, default=value)
     c = sub.add_parser("plan")
     c.add_argument("--backend", choices=("cpu", "hip", "cuda"), default="cpu")

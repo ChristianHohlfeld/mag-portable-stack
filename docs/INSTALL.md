@@ -1,5 +1,7 @@
 # Installing MAG on a fresh server
 
+For the MZ32-AR0, see [Rebuild and acceptance](REBUILD.md). To move an existing system disk see [EPYC](EPYC.md).
+
 One entry point brings a blank Ubuntu 24.04 server to a running MAG:
 packages, users, kernel settings, Tailscale, TLS and nginx, the audit layer,
 the golden VM image, Gitea, the model runtime and the model,
@@ -26,7 +28,7 @@ sudo ./install.sh --only PHASE     # one phase again
 sudo ./install.sh --from PHASE     # that phase and all after it
 ```
 
-Builds and downloads run on CPUs 28-55. The whole install takes hours, most of
+The hardware plan assigns build CPUs. The whole install takes hours, most of
 it downloads: about 16 GB for the model (mag-modeld fetches and checks it after
 the `deploy` phase, in the background) and the Idol weights.
 
@@ -45,14 +47,12 @@ the golden image, the bot VMs, Idol, Funnel and backups, downloads no model
 ## What the server must have
 
 - Ubuntu 24.04 (noble), x86_64, KVM (`/dev/kvm`).
-- Two NUMA nodes and 56 logical CPUs: cores 14-27 run the model (Nemotron 3.5 Lightning), 0-13 stay free for it, 28-55
-  everything else (`ops/models/models.json`). Another machine gets a hardware
-  plan before `./install.sh`, and nothing is edited:
-  `sudo python3 ops/hardware/mag_hw.py plan --models $PWD/ops/models/models.json --write`
-  (the model on the CPU; cards later with `ops/hardware/migrate.sh`, [EPYC.md](EPYC.md)).
+- The hardware phase creates the CPU plan before deployment. Reference host defaults
+  use two NUMA nodes and 56 logical CPUs. The EPYC profile expects NPS1, 48
+  physical cores, 384 GiB nominal memory, 3 MI50 and one M10 (4 chips).
 - Memory for the model (about 17 GB) plus the bot VM and the 64
   GiB `magbot` keeps free (`ops/vm/config.json`).
-- About 300 GB of free disk.
+- Allow for the selected weights and builds. Preflight warns below 700 GB.
 - Optional: an AMD MI50 (PCI id 1002:66a1) for photo to 3D, pictures and
   video. Its power cap stays at 72 W (`ops/idol/power-cap.sh` only lowers it).
   From 82 °C the worker limits the card's clocks (`ops/idol/gpu-clock.sh`);
@@ -71,7 +71,6 @@ creates what can be generated; templates are in `ops/install/templates`.
 | `/var/lib/magbot/room/access.json` (magbot 0640) | the owner's Tailscale login(s) | copy `templates/access.json`, fill in `owners` |
 | `/etc/mag-acme/acme-dns.json` | the acme-dns accounts of `mag.stardenburg.de` and `bot.stardenburg.de` | `curl -X POST https://auth.acme-dns.io/register` once per name, store as in `templates/acme-dns.json`, CNAME `_acme-challenge.<name>` to its `fulldomain` |
 | `/etc/credstore/tailscale.authkey` | optional: join the tailnet without a login link | a Tailscale auth key |
-| `/etc/credstore/tailscale-api.key` | optional: give the new node the old Tailnet address by itself | a Tailscale API key (devices) |
 | `/etc/mag-stack/hf-token` | optional: Hugging Face token with access to `speridlabs/idol` | without it photo to 3D stays off |
 | `/etc/mag-backup/system.env` | optional: `MAG_SYSTEM_REPO` (and `RESTIC_PASSWORD_FILE`) for the whole-system backup off the host | see `ops/backup/system.sh` |
 
@@ -91,16 +90,13 @@ the owner; every script, unit, nginx site, `models.json` and Gitea's
 | `MAG_OWNER` | account with the models, the Idol environment, the checkout | who ran `sudo ./install.sh` |
 | `MAG_DOMAIN` | the room's name (TLS by ACME DNS-01) | `mag.stardenburg.de` |
 | `MAG_BOTS_ZONE` | zone of the bots' sites | `bot.stardenburg.de` |
-| `MAG_TAILNET_IP` | the host's Tailscale address; empty = whatever the node has | `100.123.114.16` |
+| `MAG_TAILNET_IP` | the host's Tailscale address; empty = whatever the node has | empty |
 | `MAG_TS_NAME` | MagicDNS name (Gitea over Funnel); empty = read from tailscale | empty |
 | `MAG_CONTACT` | contact for Web Push and Let's Encrypt | `mailto:mag@stardenburg.de` |
 
-The fixed address keeps the DNS of `MAG_DOMAIN` valid on a new server. With
-a Tailscale API key in `/etc/credstore/tailscale-api.key` (root 0600, devices
-read/write) the `tailscale` phase gives the new node that address by itself
-and removes the old node first if it is offline. Without the key it stops and
-offers the two ways: the key, or `MAG_TAILNET_IP=` (empty) and the DNS A
-records of `MAG_DOMAIN` and `*.MAG_BOTS_ZONE` pointed at the new address.
+A new server joins as its own node. Align the room and wildcard DNS records
+with that address. An explicit MAG_TAILNET_IP mismatch stops installation.
+There is no device deletion or automatic address transfer.
 
 ## The phases
 
@@ -111,8 +107,10 @@ records of `MAG_DOMAIN` and `*.MAG_BOTS_ZONE` pointed at the new address.
 | `users` | user `magbot`, `/var/lib/magbot/room`, `/etc/magbot/config.json`, the owner into `libvirt`/`kvm` |
 | `kernel` | `ops/boot/sysctl-mag.conf` (NUMA, map count) |
 | `secrets` | the table above |
+| `network` | EPYC only. Install the WLAN guard, driver and dedicated AP/DHCP units |
 | `tailscale` | `ops/tailscale/install.sh`, then the address check |
 | `trust` | ISRG roots, pinned restic and lego |
+| `hardware` | Generate the plan. EPYC also installs GPU drivers and compiles the pinned teacher |
 | `build` | CMake/Ninja build of everything in this repository |
 | `libvirt` | the `default` NAT network, started with the host |
 | `audit` | `ops/audit/install-audit.sh --apply` (gateway, web proxy, CA, firewall) and the Tailscale API exception |
@@ -120,11 +118,14 @@ records of `MAG_DOMAIN` and `*.MAG_BOTS_ZONE` pointed at the new address.
 | `tls` | nginx's base configuration, ACME renewal units, the room's certificate, the bots' wildcard |
 | `gitea` | `ops/gitea/install.sh` |
 | `runtime` | `ops/models/build-runtime.sh` (pinned llama.cpp, CPU only) |
+| `gpu` | EPYC only. Compile HIP/CUDA and check each device |
 | `media` | speech recognizer (`ops/stt`) |
 | `idol` | `ops/idol/env/setup.sh`: the ROCm venv from `requirements.lock`, idol-sdk at its commit with the MI50 patch, TripoSG, all weights including pictures and the paint stage (only with an MI50; H3 videos are the owner's own download) |
 | `deploy` | `ops/deploy.sh`: the release, nginx, the model supervisor (models download now), all services, timers, boot |
 | `bots` | Waits for the room to provision one dedicated golden-image VM per bot |
 | `funnel` | Gitea over Tailscale Funnel |
+| `peripherals` | EPYC only. Printer gateway, S23, vision and private user services |
+| `kern` | EPYC only. Activate the teacher and private listener |
 | `backup` | `ops/backup/install.sh`: nightly room/Gitea, the timers; VM saves and the whole-system backup on request come with `deploy` |
 | `check` | `ops/health.sh`, boot enablement, where to look next |
 
@@ -133,5 +134,5 @@ records of `MAG_DOMAIN` and `*.MAG_BOTS_ZONE` pointed at the new address.
 - The acme-dns registration and its CNAMEs (once per domain) and the owner's
   login in `access.json`. Everything else comes from `/etc/mag-stack/host.env`
   and the secrets above.
-- Chris's phone daemon (`devices/s23`) is his own and not part of the install.
-- The Brave key and the Hugging Face token, if wanted.
+- Pair the phone explicitly. The EPYC profile installs the host services. The alternative C++ control daemon stays disabled.
+- The Brave key is optional. The EPYC profile requires access to the gated Idol weights and the private inputs described in REBUILD.md.

@@ -1,0 +1,15 @@
+[Unit]
+Description=S23 Live-Szenenbeschreibung (Frame :8710 -> Qwen3-VL :8711 -> /tmp/s23-live.log)
+After=s23-vision-model.service
+Wants=s23-vision-model.service
+
+[Service]
+UMask=0077
+ExecStart=/usr/bin/python3 -u %h/s23-vision/s23watch.py
+Environment=PYTHONUNBUFFERED=1
+Nice=10
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,15 @@
+[Unit]
+Description=S23 native UDP H264 WebRTC (hardware encode / browser decode)
+After=network-online.target tailscaled.service
+Wants=network-online.target
+[Service]
+UMask=0077
+Type=simple
+User=chris
+WorkingDirectory=/home/chris/.local/libexec/s23-native-udp
+ExecStart=/home/chris/.local/libexec/s23-native-udp/s23-webrtc
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+[Install]
+WantedBy=multi-user.target

@@ -1,8 +1,19 @@
-UGREEN AIC AX900 LinuxDriver V1.1, [Hersteller](https://www.lulian.cn/download/462.html).
-AICSemi, Treibermodule laut MODULE_LICENSE GPL, Quellkopf © RivieraWaves 2012–2019.
-Das Repo enthält den lokalen Ubuntu-Kompatibilitätspatch von MAG
-(89c3c7148facc3db9c0a7566afab65d476717827, Änderungen an den GPL-Modulen
-unter deren Bedingungen), die eigene DKMS-Konfiguration und Prüfsummen.
-Die unveränderten Herstellerdateien und die Firmware werden separat direkt
-beim Anbieter bezogen. Für sie gelten die Bedingungen des Anbieters.
-Keine Firmware im Repository. mag_wext_guard kommt aus kernengine.de (GPL).
+## UGREEN AX900 V1.1
+
+[Originalarchiv des Herstellers](https://www.lulian.cn/download/462.html).
+AICSemi, Quellkopf © RivieraWaves 2012–2019. Der Hersteller liefert die
+Quellen und die Firmware separat. MODULE_LICENSE belegt keine Erlaubnis,
+das Gesamtarchiv oder die Firmware weiterzuverbreiten.
+
+Der lokale MAG-Patch aus dem DKMS-Stand 89c3c7148facc3db9c0a7566afab65d476717827
+erkennt die rückportierte cfg80211-Signatur anhand der Kernel-Header.
+Am 30.12.2026 auf die reinen Änderungen ohne umgebenden Herstellercode
+reduziert. GPL-2.0, siehe COPYING für den Lizenztext der Anpassung.
+Das separate mag_wext_guard-Modul stammt aus kernengine.de und trägt
+seinen eigenen GPL-Hinweis. Herstellerrechte an älteren Patchkontexten
+sind damit nicht geklärt.
+
+build.sh prüft das ZIP einschließlich lokaler Kopien und alternativer
+HTTPS-Quellen (MAG_UGREEN_URL) vor dem Entpacken, danach die Firmware
+einzeln. Die Quelle muss genau denselben SHA-256 liefern. Bei Abweichung
+abbrechen. Kein fremder Treiber als stiller Ersatz.

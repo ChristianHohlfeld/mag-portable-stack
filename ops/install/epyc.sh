@@ -5,6 +5,10 @@ p_hardware() {
   local hw=$REPO/ops/hardware/mag_hw.py manifest=$DONE/initial-models.json
   if (( EPYC )); then
     [[ $OWNER == chris ]] || stop 'The pinned upstream teacher uses User=chris. Supply that account for the EPYC installation.'
+    [[ -s /etc/mag-stack/memory-passed && ! -L /etc/mag-stack/memory-passed &&
+       $(stat -c '%u:%a' /etc/mag-stack/memory-passed) == 0:600 &&
+       $(cat /etc/mag-stack/memory-passed) == "$(cat /proc/sys/kernel/random/boot_id)" ]] ||
+      stop 'Confirm successful offline memory test first (docs/REBUILD.md)'
     local kernel
     kernel=$(uname -r)
     DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
@@ -68,7 +72,7 @@ p_peripherals() {
   (( EPYC )) || return 0
   local part
   for part in gateway phone video vision; do
-    [[ -f $DONE/peripheral-$part ]] && continue
+    rm -f "$DONE/peripheral-$part"
     bash "$REPO/ops/host/install.sh" "$part"
     touch "$DONE/peripheral-$part"
   done
@@ -77,6 +81,8 @@ p_peripherals() {
 p_kern() {
   (( EPYC )) || return 0
   [[ -f /etc/mag-stack/teacher-acl-reviewed ]] || stop 'Review teacher ACLs first (docs/REBUILD.md)'
+  python3 -I "$REPO/ops/hardware/mag_hw.py" boot
+  bash "$REPO/ops/install/live.sh" epyc
   bash "$REPO/ops/install/kern.sh" start
   python3 -I "$REPO/ops/install/teacher-serve.py"
 }
@@ -111,6 +117,7 @@ p_validate() {
     (( SECONDS < deadline )) || stop 'Model is still unavailable. Check download and resume.'
     sleep 10
   done
+  bash "$REPO/ops/install/live.sh" "${profile:?}"
   local port
   port=$(jq -er '.bots.lena.port' /run/mag-models/status.json)
   curl --noproxy '*' -fsS --max-time 10 "http://127.0.0.1:$port/slots" | jq -e 'length==4' >/dev/null

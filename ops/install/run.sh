@@ -38,6 +38,7 @@ TPL=$REPO/ops/install/templates
 # Who and where this host is: /etc/mag-stack/host.env, written once from the
 # template with the account that ran sudo as its owner (ops/host.env).
 install -d -m 0755 /etc/mag-stack
+python3 -I "$REPO/ops/install/inputs.py"
 if [[ ! -e /etc/mag-stack/host.env ]]; then
   sed "s/^MAG_OWNER=.*/MAG_OWNER=${MAG_OWNER:-${SUDO_USER:-chris}}/" "$TPL/host.env" > /etc/mag-stack/host.env
   chmod 0644 /etc/mag-stack/host.env
@@ -143,6 +144,10 @@ p_kernel() {
 # Every secret has its place; this phase checks they are there and creates
 # what can be generated. Nothing secret is printed.
 p_secrets() {
+  python3 -I "$REPO/ops/install/inputs.py"
+  if [[ -s /etc/mag-acme/acme-dns.json ]]; then
+    jq -e --arg d "$MAG_DOMAIN" --arg z "$MAG_BOTS_ZONE" 'all(.[$d],.[$z]; [.username,.password,.fulldomain,.subdomain]|all(.[];type=="string" and length>0 and (contains("CHANGE_ME")|not)))' /etc/mag-acme/acme-dns.json >/dev/null || stop 'ACME configuration incomplete'
+  fi
   local missing=()
   if [[ ! -e /etc/default/mag-room ]]; then
     local pem pub priv
@@ -172,8 +177,8 @@ p_secrets() {
     missing+=("/var/lib/magbot/room/access.json: copy $TPL/access.json and put the Tailscale login(s) of the owner in \"owners\" (chown magbot:magbot, 0640)")
   elif ! jq -e '.owners | type=="array" and length>0 and all(.[];type=="string" and length>0)' /var/lib/magbot/room/access.json >/dev/null; then
     missing+=("Invalid owner configuration in access.json")
-  elif jq -e '.owners | index("chris@github")' /var/lib/magbot/room/access.json >/dev/null && [[ ${MAG_OWNER_LOGIN_OK:-0} != 1 ]]; then
-    missing+=('access.json still names the template owner chris@github; set MAG_OWNER_LOGIN_OK=1 if that is really the login')
+  elif jq -e '.owners | any(.[]; .=="owner@example.invalid" or .=="chris@github")' /var/lib/magbot/room/access.json >/dev/null && [[ ${MAG_OWNER_LOGIN_OK:-0} != 1 ]]; then
+    missing+=('access.json still names a template owner; set MAG_OWNER_LOGIN_OK=1 if that is really the login')
   fi
   [[ -s /etc/mag-acme/acme-dns.json ]] || (( PROBE )) || missing+=("/etc/mag-acme/acme-dns.json (root 0600): the acme-dns account of $MAG_DOMAIN and $MAG_BOTS_ZONE, see $TPL/acme-dns.json and docs/INSTALL.md (register once: curl -X POST https://auth.acme-dns.io/register, then CNAME _acme-challenge.<name> to its fulldomain)")
   [[ -s /etc/mag-stack/hf-token || $EPYC == 1 ]] || note 'optional: /etc/mag-stack/hf-token (root 0600, a Hugging Face token with access to speridlabs/idol): without it photo to 3D stays off'
@@ -181,6 +186,7 @@ p_secrets() {
     note 'Tailscale: /etc/credstore/tailscale.authkey (root 0600) joins without asking; without it use sudo tailscale up after package installation'
   fi
   if (( EPYC )); then
+    [[ $MAG_DOMAIN != *.invalid && $MAG_CONTACT != *@example.invalid && $MAG_BOTS_ZONE != *.invalid ]] || stop 'Set the local host identity first'
     [[ -s /etc/mag-stack/printer.mac ]] || missing+=("provision /etc/mag-stack/printer.mac")
     [[ -s /etc/kern-lehrer.env && ! -L /etc/kern-lehrer.env && $(stat -c '%u:%a' /etc/kern-lehrer.env) == 0:600 ]] ||
       missing+=("provision /etc/kern-lehrer.env (root 0600, reviewed environment, comment if empty)")
@@ -359,7 +365,22 @@ case ${1:-} in
   *) echo 'Usage: sudo ./install.sh [--probe | --epyc] [--list | --only PHASE | --from PHASE]' >&2; exit 2 ;;
 esac
 [[ $mode == again ]] && mode=only
+# Invalidate the suffix before any phase can fail. The profile alone is
+# insufficient when the release or the number of M10 chips has changed.
+version=$(git -C "$REPO" rev-parse HEAD 2>/dev/null || echo source)
+binding="$profile:${M10:-4}:$version:v2"
+if [[ ! -f $DONE/binding || $(cat "$DONE/binding") != "$binding" ]]; then
+  for p in "${PHASES[@]}"; do rm -f "$DONE/$p"; done
+fi
 echo "$profile" > "$DONE/profile"
+echo "$binding" > "$DONE/binding.next"
+mv "$DONE/binding.next" "$DONE/binding"
+invalidate=0
+for p in "${PHASES[@]}"; do
+  if [[ $target == "$p" || ! -e $DONE/$p && $PROBE == 0 ]]; then invalidate=1; fi
+  if (( invalidate )); then rm -f "$DONE/$p"; fi
+done
+if [[ ! -e $DONE/peripherals ]]; then rm -f "$DONE"/peripheral-*; fi
 started=0
 for phase in "${PHASES[@]}"; do
   case $mode in

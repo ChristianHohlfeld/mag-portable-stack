@@ -6,9 +6,7 @@ install -d /etc/mag-stack /etc/udev/rules.d
 cfg=/etc/mag-stack
 if [[ ${1:-} == move ]]; then
   old=/etc/mag-bambu
-  [[ -f /etc/systemd/system/mag-bambu-ap.service ]] || exit 0
-  for f in wifi-password dnsmasq.conf mac; do [[ -s $old/$f && ! -L $old/$f ]]; done
-  [[ $(stat -c '%u:%a' "$old/wifi-password") == 0:600 ]]
+  bash "$here/inputs.sh"
   if [[ ! -s $cfg/printer.mac ]]; then
     printer=$(sed -nE 's/^dhcp-host=(([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}),192\.168\.237\.10(,.*)?$/\1/p' "$old/dnsmasq.conf")
     [[ -n $printer && $printer != *$'\n'* ]] || { echo "Check $cfg/printer.mac"; exit 1; }
@@ -16,7 +14,7 @@ if [[ ${1:-} == move ]]; then
   fi
   install -d /etc/systemd/system/{mag-bambu-ap,mag-bambu}.service.d
   printf '[Unit]\nConditionPathExists=!/etc/mag-stack/bambu.json\n' > /etc/systemd/system/mag-bambu-ap.service.d/90-portable.conf
-  printf '[Service]\nLoadCredential=\nLoadCredential=psk:/etc/mag-bambu/wifi-password\n' > /etc/systemd/system/mag-bambu.service.d/90-local.conf
+  if [[ -s $old/wifi-password ]]; then printf '[Service]\nLoadCredential=\nLoadCredential=psk:/etc/mag-bambu/wifi-password\n' > /etc/systemd/system/mag-bambu.service.d/90-local.conf; fi
 fi
 install -D -m 0755 "$here/bambu.py" /usr/local/lib/mag-network/bambu.py
 install -m 0644 "$here"/mag-bambu*.service /etc/systemd/system/

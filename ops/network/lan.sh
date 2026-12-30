@@ -1,17 +1,22 @@
 #!/usr/bin/env bash
-# Optional fixed address after DHCP. Run only on a console with the existing
-# machine disconnected. netplan try asks for interactive confirmation.
+# Console only. A matching lease is not proof of persistent configuration.
 set -euo pipefail
 [[ $EUID == 0 && -t 0 && ${1:-} == --console ]] || exit 2
-dev=$(ip -j -4 route show default | jq -er 'map(.dev)|unique|select(length==1)|.[0]|select(test("^en[a-zA-Z0-9_.-]+$"))')
+route() { ip -j -4 route show default | jq -er 'select(length==1)|.[0]|select(.dev|test("^en[a-zA-Z0-9_.-]+$"))|[.dev,.gateway]|join(" ")'; }
+original=$(route)
+dev=${original%% *}
 [[ -e /sys/class/net/$dev/device ]]
-if ip -4 -o addr show dev "$dev" | grep -F ' 192.168.0.65/24 ' >/dev/null; then exit 0; fi
-arping -D -c 3 -I "$dev" 192.168.0.65
+check() {
+  [[ $(route) == "$1" ]] && ping -c 1 -W 3 -I "$dev" "${1#* }" >/dev/null &&
+    getent ahostsv4 github.com >/dev/null &&
+    curl --noproxy '*' -fsS --max-time 10 -o /dev/null https://github.com/
+}
+check "$original"
 file=/etc/netplan/95-mag-lan.yaml
-[[ ! -e $file && ! -L $file ]]
-trap 'rm -f "$file"; netplan generate' EXIT
 umask 077
-cat > "$file" <<EOF
+next=$(mktemp /etc/netplan/.lan.XXXXXXXX)
+trap 'rm -f "$next"' EXIT
+cat > "$next" <<YAML
 network:
   version: 2
   ethernets:
@@ -21,7 +26,24 @@ network:
       routes:
         - {to: default, via: 192.168.0.1}
       nameservers: {addresses: [192.168.0.1, 1.1.1.1]}
-EOF
-netplan try --timeout 120
+YAML
+rollback() {
+  trap - EXIT
+  rm -f "$file"
+  netplan generate && netplan apply && check "$original" || { echo 'Rückweg fehlgeschlagen, Konsole verwenden' >&2; exit 3; }
+  exit 1
+}
+if [[ -e $file || -L $file ]]; then
+  [[ ! -L $file ]] && cmp "$file" "$next" || exit 1
+else
+  if ! ip -4 -o addr show dev "$dev" | grep -F ' 192.168.0.65/24 ' >/dev/null; then arping -D -c 3 -I "$dev" 192.168.0.65; fi
+  mv "$next" "$file"
+  trap rollback EXIT
+  netplan try --timeout 120
+fi
+netplan generate
+netplan get "ethernets.$dev.dhcp4" | grep -x false >/dev/null
 ip -4 -o addr show dev "$dev" | grep -F ' 192.168.0.65/24 ' >/dev/null
+check "$dev 192.168.0.1"
+rm -f "$next"
 trap - EXIT

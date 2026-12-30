@@ -76,7 +76,15 @@ sudo ops/hardware/migrate.sh prepare --yes
 3 MI50 und 4 M10-Chips. Auf dem aktuellen Host übernimmt es auch
 die lokale WLAN-Passphrase über systemd und die Drucker-MAC aus der
 DHCP-Reservierung. Wenn diese fehlt, `/etc/mag-stack/printer.mac`
-lokal bereitstellen. Die normale Sperre, die Lehrer-Sperre und die
+lokal bereitstellen. Ohne Alt-Unit sind diese Datei und
+`/etc/credstore/mag-bambu.psk` (root 0600) vor `prepare` erforderlich.
+Drucker für die Abnahme einschalten und mit dem AP verbinden.
+Bei abgebrochener Vorbereitung auf dem nachgewiesenen Altgerät mit
+`sudo ops/hardware/migrate.sh abort --yes` eigene Sperren zurücknehmen.
+Bei fehlender Kennung ausschließlich die geprüfte lokale Kopie mit
+`sudo ops/hardware/migrate.sh recover-id --yes` wiederherstellen.
+Fremde Sperren und unklare Zustände manuell untersuchen.
+Die normale Sperre, die Lehrer-Sperre und die
 Update-Sperre sind voneinander unabhängig. Ein bereits laufender Dienst
 wird durch eine Startbedingung allein nie beendet. Bei einem Fehler den Grund prüfen und nicht ausschalten.
 Bei bereits angelegtem Hold nach Behebung nur `hold --yes` wiederholen.
@@ -124,6 +132,9 @@ Rechner von Hand neu starten, dann:
 ```bash
 sudo ops/hardware/migrate.sh preflight --mi50 3 --m10 4 --nvme 1 --cores 48 --ram-gib 384
 sudo ops/hardware/migrate.sh toolchain --yes   # fehlende Compiler und ROCm ergänzen
+# Ausschließlich nach einem vollständigen fehlerfreien Offline-Speichertest
+# ohne SATA-SSD mit der endgültigen RAM-Bestückung bestätigen.
+sudo ops/hardware/migrate.sh memory --passed --yes
 sudo ops/hardware/migrate.sh runtime            # baut llama.cpp für EPYC, MI50, M10; testet den Speicher jeder Karte
 sudo ops/hardware/migrate.sh configure          # plant und schreibt; startet noch nichts
 sudo ops/hardware/migrate.sh start              # in der richtigen Reihenfolge, wartet auf das Modell
@@ -144,7 +155,12 @@ mit `--m10 0` und den übrigen Zahlen wiederholen. Die NVMe wird auch ohne
 Dateisystem erkannt. Vor einer späteren manuellen Formatierung anhand Modell,
 Seriennummer und Mounts die SATA-Systemplatte eindeutig ausschließen.
 
-Erst nach Funktionstest und erneutem Boot wieder `accept` aufrufen. PCI-Adressen
+Nach jedem Boot die Prüfkette ab `preflight` einschließlich Speicherbestätigung,
+`runtime`, `configure`, `start` und `accept` wiederholen, solange der Umbau
+nicht abgenommen ist. Jede erneute Prüfung verwirft nachgelagerte Freigaben.
+Die Bestätigung protokolliert die Aussage des Betreibers. Sie kann ein
+externes Speichertestprogramm ohne angeschlossene SSD nicht auslesen.
+Bei Fehlern und nach einem DIMM-Wechsel erneut offline testen. PCI-Adressen
 der zwei Lehrer-Karten mit den aktuellen ROCm-Nummern 0 und 1 vergleichen.
 Für diese Ente muss SMT aktiv sein, mit CPU 0 bis 55 verfügbar.
 Der Dienst-Checkout ist `/opt/kern-lehrer-dienst`. Der andere Checkout ist
@@ -163,11 +179,17 @@ Arbeitsbereich und wird nicht verändert.
 3. Bei Fehlern den Lehrer gesperrt bzw. aus lassen. Keine leeren Dateien
    und keinen neuen Job über den Stand schreiben. Das Original und die
    lokale Kopie müssen für die Diagnose erhalten bleiben. Die Prüfungen
-   ersetzen keinen echten nativen Ladevorgang. Bei weniger als 56 verfügbaren
+   umfassen den nativen Ladeversuch auf einer Wegwerfkopie mit der
+   gespeicherten Konfiguration und einem Ende an der gespeicherten Runde.
+   `goOnFrom` ist für neue Aufträge gesperrt. Der gepinnte Trainer kann
+   Fehler bei `--weiter-von` mit Status 0 quittieren. Dieser Modus bleibt
+   bis zu einem verbindlichen Fehler vor dem ersten Schreiben aus.
+   Bei weniger als 56 verfügbaren
    Workern bricht die Wiederaufnahme vor dem Start des Trainers ab.
 4. Erst nach beendeter Abnahme `sudo ops/hardware/migrate.sh updates --yes`.
-   Dieser Befehl startet nichts. Wenn der Timer zuvor aktiv war und Änderungen
-   an Kern freigegeben sind, `sudo systemctl start mag-lehrer-update.timer`.
+   Bei unterbrochenem Training muss derselbe Job danach weitergekommen und
+   wieder regulär beendet sein. Der Befehl startet nichts. Optional den
+   ausschließlich prüfenden Timer starten mit `sudo systemctl start mag-lehrer-update.timer`.
    Eine andere Supervisor-Version braucht eine erneute Prüfung des Adapters.
    Vorhandene Updatefreigaben nicht automatisch übernehmen.
 
@@ -222,15 +244,14 @@ Kern nimmt fest die MI50 Nummer 0 und 1, der Plan hält sie frei. Nimmt das Mode
 | Der neue startet nicht mehr | SSD in den alten Rechner, dort `sudo ops/hardware/rollback.sh old --yes` |
 | SSD defekt | [Neuaufbau](REBUILD.md). Ohne unabhängige Kopie sind die alten Inhalte verloren. |
 
-`rollback.sh old` vergisst den Plan und legt Modell-Einstellung, Laufzeit und die alte NUMA-Datei zurück. NVIDIA-Pakete werden nach Namen bestmöglich wiederhergestellt. Chats, VMs, Modelle, Aufträge und
-Kern-Daten ändert kein Rückweg. Der portable AP und der boardabhängige
-Hardware-Zeuge bleiben auf der SSD. Die alten Regeln liegen zusätzlich unter
-`before/files`. Eine nachträglich fest gesetzte LAN-Adresse vor dem Rückbau
-an der Konsole aus der aktiven Netplan-Konfiguration herausnehmen. Lehrer
-und Timer bleiben bis zur gesonderten Freigabe aus. Hat ein Training inzwischen
-Fortschritt gemacht, die neueren Jobs erhalten. Die alte Kopie niemals darüber
-schreiben. In diesem Fall verhindert der Prüfsummenvergleich die automatische
-Freigabe. Das Software-Release selbst geht wie immer mit `ops/rollback.sh RELEASE` zurück.
+`rollback.sh old` vergisst den Plan und legt Modell-Einstellung, Laufzeit und die alte NUMA-Datei zurück. Abweichende NVIDIA-Paketnamen, VM-Autostarts oder fehlgeschlagene Pins
+brechen den Rückweg ab. Auf dem Altgerät werden AP-Dateien und Monitoring
+aus dem lokalen Inventar wiederhergestellt. Eine nachträglich fest gesetzte
+LAN-Adresse vor dem Rückbau an der Konsole prüfen. Lehrer und Timer bleiben
+gesperrt. Vor dem Rückbau den Lehrer kontrolliert beenden und den Update-Timer
+anhalten. Der neueste ruhende Stand wird unter `return.*` gesichert.
+`latest` verweist auf diese Generation. Die ursprüngliche bleibt erhalten.
+Niemals ältere Jobs über neuere schreiben. Das Software-Release selbst geht wie immer mit `ops/rollback.sh RELEASE` zurück.
 
 ## Abnahme am Gerät
 
@@ -253,6 +274,6 @@ Nichts davon ist geprüft. Bitte einzeln abhaken:
 - [ ] Bilddienst des Telefons (`s23-vision-model`): hängt fest an Kartennummer 2; nach dem Umbau kann das eine andere Karte sein
 - [ ] Eigene Skripte außerhalb des Repositorys (`mag-hw-wacht`, BMC-Abfragen): sind für das alte Board geschrieben
 - [ ] Jeder Bot: eine echte Frage, Stop mitten in der Antwort, Browser der VM, Diktat
-- [ ] Ein Neustart ohne Zutun: danach `migrate.sh accept` ohne FAIL
+- [ ] Ein Neustart ohne Zutun: danach neue vollständige Prüfkette ohne FAIL
 
 Nach einem Kernel-Update braucht die M10 `linux-modules-nvidia-580-<Kernelversion>`, sonst startet ein Modell auf ihr nicht. Es sagt dann warum und weicht nicht auf die CPU aus.

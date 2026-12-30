@@ -7,6 +7,8 @@ from hashlib import sha256
 import json
 from pathlib import Path
 import sys
+import tempfile
+import os
 
 
 def render(data, spec):
@@ -94,8 +96,12 @@ def install(src, home, manifest):
     for path, data in outputs.items():
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         if not path.exists():
-            with path.open('xb') as f:
+            with tempfile.NamedTemporaryFile(dir=path.parent) as f:
                 f.write(data)
+                f.flush()
+                os.fchmod(f.fileno(),0o700)
+                os.fsync(f.fileno())
+                os.link(f.name,path)
         path.chmod(0o700)
 
 

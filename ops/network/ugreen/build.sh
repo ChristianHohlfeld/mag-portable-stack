@@ -7,6 +7,8 @@ trap 'rm -rf "$tmp"' EXIT
 cd "$tmp"
 url=https://download.lulian.cn/2026-drive/UGREEN_AIC-AX900_LinuxDriver_V1.1.zip
 if [[ -f /var/cache/mag/ugreen.zip ]]; then cp /var/cache/mag/ugreen.zip driver.zip
+elif [[ -n ${MAG_UGREEN_URL:-} ]]; then
+  curl --proto '=https' --proto-redir '=https' -fLsS --retry 3 "$MAG_UGREEN_URL" -o driver.zip
 else curl --proto '=https' --proto-redir '=https' -fLsS --retry 3 "$url" -o driver.zip; fi
 echo '85d3e0d62d82f874ad3aa3fe12061658aeca570adfeccff526c055a5e6218bd6  driver.zip' | sha256sum -c -
 mkdir unpack
@@ -35,7 +37,12 @@ diff -qr drivers "$target/drivers"
 cmp "$here/dkms.conf" "$target/dkms.conf"
 while read -r sum name; do
   f=/lib/firmware/aic8800D80/$name
-  if [[ -e $f ]]; then cmp "fw/aic8800D80/$name" "$f"
-  else install -D -m 0644 "fw/aic8800D80/$name" "$f"; fi
+  [[ ! -L $f ]]
+  if [[ -e $f ]] && ! cmp -s "fw/aic8800D80/$name" "$f"; then
+    [[ ${MAG_REPAIR_FIRMWARE:-} == yes ]] || { echo 'Firmware differs. Review and set MAG_REPAIR_FIRMWARE=yes'; exit 1; }
+    cp -p --no-clobber "$f" "$f.before-mag"
+  fi
+  install -D -m 0644 "fw/aic8800D80/$name" "$f.next"
+  mv -T "$f.next" "$f"
 done < "$here/firmware.sha256"
-dkms install -m mag-bambu-aic8800 -v 1.0.0 -k "$(uname -r)"
+dkms install --force -m mag-bambu-aic8800 -v 1.0.0 -k "${MAG_DKMS_KERNEL:-$(uname -r)}"

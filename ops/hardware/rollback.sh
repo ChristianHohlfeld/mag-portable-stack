@@ -22,12 +22,20 @@ lock
 last() {
   local from; from=$(ls -1d "$STATE"/configs/* 2>/dev/null | tail -1 || :)
   [[ -n $from ]] || stop 'es gibt keinen früheren Stand.'
+  identify
   if on_new_hardware && [[ ! -e $from/hardware.json ]]; then stop 'davor gab es keinen Plan für diese Hardware: migrate.sh configure --backend cpu, oder rollback.sh old.'; fi
   ! training || stop 'ein Kern-Training läuft.'
+  invalidate start
+  if on_new_hardware; then runtime_proof; fi
   put_config "$from"
-  rm -rf "$from"
-  undone accept
+  if on_new_hardware; then
+    check_live
+    fingerprint | atomic "$STATE/plan.sha256"
+  fi
   start_all
+  if on_new_hardware; then required_services; fi
+  done_ start
+  mv "$from" "$STATE/restored.$(date +%s%N)"
   echo "Zurück auf den Stand $(basename "$from")."
 }
 
@@ -37,14 +45,25 @@ old() {
   ! training || stop 'ein Kern-Training läuft.'
   ! idol_busy || stop 'Idol rechnet oder hat Wartende.'
   [[ ${1:-} == --yes ]] || stop 'das vergisst den Hardware-Plan. Mit --yes bestätigen.'
+  identify
   guard_kern
+  if teacher_present; then
+    local next
+    next=$(mktemp -d "$STATE/return.XXXXXXXX")
+    save_kern "$next"
+    basename "$next" | atomic "$STATE/latest"
+    rm -f "$STATE/kern-permit"
+  fi
   local away=0 u
   if on_new_hardware; then
     away=1
     install -d "$R/etc/mag-stack"
-    date -u +%FT%TZ > "$R$HOLD"
+    hold_marker
     for u in "${HELD[@]}"; do
       install -d "$R$CONTROL/$u.d"
+      if [[ -e $R$CONTROL/$u.d/$HOLD_DROPIN ]]; then
+        grep -Eq '^# ops/hardware/(migrate.sh hold|rollback.sh)$' "$R$CONTROL/$u.d/$HOLD_DROPIN" || stop 'Fremde Sperre'
+      fi
       printf '# ops/hardware/rollback.sh\n[Unit]\nConditionPathExists=!%s\n' "$HOLD" > "$R$CONTROL/$u.d/$HOLD_DROPIN"
     done
     systemctl daemon-reload
@@ -70,8 +89,8 @@ old() {
     echo 'Der alte Stand liegt bereit. Modell und Idol bleiben aus, bis die SSD wieder im alten Rechner steckt:'
     echo 'herunterfahren, zurückbauen, dann migrate.sh release.'
   else
+    restore_host
     drop_hold
-    remove_netplan
     start_all
     echo 'Der Rechner läuft wieder wie vor dem Umbau.'
   fi
@@ -84,8 +103,11 @@ packages() {
   while read -r p; do [[ -z $p ]] || grep -qxF "$p" <<<"$now" || want+=("$p"); done < "$1/nvidia-packages.txt"
   for p in $now; do grep -qxF "$p" "$1/nvidia-packages.txt" || remove+=("$p-"); done
   (( ${#want[@]} + ${#remove[@]} )) || return 0
-  DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${want[@]}" "${remove[@]}" ||
-    echo 'WARN: die NVIDIA-Pakete von vorher ließen sich nicht einspielen; MAG selbst braucht sie nicht (kein Dienst nutzt sie im alten Rechner)' >&2
+  DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${want[@]}" "${remove[@]}" || stop 'NVIDIA-Pakete nicht wiederhergestellt'
+  local all
+  all=$(dpkg-query -W -f '${db:Status-Abbrev} ${Package}\n')
+  awk '$1=="ii" {print $2}' <<<"$all" | awk -v re="$NV_PACKAGES" '$0~re' | sort | cmp - <(sort "$1/nvidia-packages.txt") || stop 'NVIDIA-Bestand'
+
 }
 
 case ${1:-} in

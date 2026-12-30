@@ -8,26 +8,44 @@ NUMA_FILE=/etc/systemd/system/mag-model@lena.service.d/20-cpu-numa.conf
 condition() {
   local dir=$R$CONTROL/$1.d file=$R$CONTROL/$1.d/95-mag-move.conf
   install -d "$dir"
-  if [[ -e $file ]]; then grep -qxF "ConditionPathExists=!$2" "$file" || stop "$file existiert bereits"; return; fi
-  printf '# MAG move\n[Unit]\nConditionPathExists=!%s\n' "$2" > "$file"
+  if [[ -e $file || -L $file ]]; then
+    [[ -f $file && ! -L $file ]] && grep -qxF '# MAG move' "$file" || stop 'Fremde Sperre'
+    grep -qxF "ConditionPathExists=!$2" "$file" || stop "$file existiert bereits"; return; fi
+  printf '# MAG move\n[Unit]\nConditionPathExists=!%s\n' "$2" | atomic "$file"
 }
 unlock() {
   local marker=$1 u file
+  owned "$marker"
   shift
   for u in "$@"; do
     file="$R$CONTROL/$u.d/95-mag-move.conf"
-    if [[ -f $file ]] && grep -qxF "ConditionPathExists=!$marker" "$file"; then rm -f "$file"; fi
+    if [[ -e $file || -L $file ]]; then
+      [[ ! -L $file ]] && grep -qxF '# MAG move' "$file" && grep -qxF "ConditionPathExists=!$marker" "$file" || stop 'Fremde Sperre'
+      rm -f "$file"
+    fi
   done
   rm -f "$R$marker"
   systemctl daemon-reload
 }
 
 # guard only inhibits future starts. The operator decides when the job has finished.
+teacher_present() {
+  [[ -e $R/etc/systemd/system/mag-lehrer.service || -d $R/opt/kern-lehrer-dienst/build-hip || -e $R/var/lib/kern-lehrer/jobs/current.json || -e $STATE/before/teacher ]]
+}
 guard_kern() {
   local u
-  [[ -e $R/etc/systemd/system/mag-lehrer.service || -d $R/opt/kern-lehrer-dienst/build-hip || -e $R/var/lib/kern-lehrer/jobs/current.json ]] || return 0
+  teacher_present || return 0
+  if systemctl is-active --quiet mag-lehrer-update.timer; then stop 'Update-Timer aktiv. Bewusst anhalten.'; fi
+  kern_idle
   install -d "$R/etc/mag-stack"
-  touch "$R$KLOCK" "$R$ULOCK"
+  if [[ ! -e $STATE/guard.owner ]]; then
+    for u in "$KLOCK" "$ULOCK" "$HOLD"; do [[ ! -e $R$u && ! -L $R$u ]] || stop 'Fremde Sperre'; done
+    for u in "${KUNITS[@]}"; do [[ ! -e $R$CONTROL/$u.d/95-mag-move.conf ]] || stop 'Fremde Sperre'; done
+    hw detect | atomic "$STATE/guard.owner"
+  fi
+  for u in "$KLOCK" "$ULOCK"; do
+    if [[ -e $R$u || -L $R$u ]]; then owned "$u"; else sha256sum < "$STATE/guard.owner" | atomic "$R$u"; fi
+  done
   condition mag-lehrer.service "$KLOCK"
   for u in "${KUNITS[@]:1}"; do
     condition "$u" "$ULOCK"
@@ -36,48 +54,58 @@ guard_kern() {
     fi
   done
   systemctl daemon-reload
-  if systemctl is-active --quiet mag-lehrer-update.timer; then
-    stop 'Update-Timer aktiv. Im Wartungsfenster bewusst stoppen, Dienst und Training auslaufen lassen.'
-  fi
+  if systemctl is-active --quiet mag-lehrer-update.timer; then stop 'Update-Timer aktiv'; fi
   kern_idle
 }
-
+owned() {
+  [[ -f $STATE/guard.owner && ! -L $R$1 ]] && sha256sum < "$STATE/guard.owner" | cmp -s - "$R$1" || stop 'Fremde Sperre'
+}
 kern_idle() {
   ! training || stop 'ein Kern-Training läuft.'
-  [[ -e $R$KLOCK ]] || return 0
+  teacher_present || return 0
+  local unit
   for unit in mag-lehrer-update.service mag-lehrer.service; do
     case "$(systemctl show "$unit" -p ActiveState --value)" in
       inactive|failed) ;;
-      *) stop "$unit ist aktiv oder unbekannt. Lauf abwarten, Lehrer kontrolliert beenden. Keine automatische Unterbrechung." ;;
+      *) stop "$unit ist aktiv oder unbekannt. Lauf abwarten, Lehrer kontrolliert beenden." ;;
     esac
   done
 }
-
-# A local safety copy against a bad resume, never a backup against disk failure.
+inventory() {
+  local teacher=no
+  if teacher_present; then teacher=yes; fi
+  python3 -I "$HERE/inventory.py" "$1" "$teacher"
+}
 save_kern() {
   local dst=$1 src
   kern_idle
+  if teacher_present; then touch "$dst/teacher"; fi
+  inventory "${R:-/}" > "$dst/recovery.sha256" || stop 'Kern-Stand prüfen'
   for src in /var/lib/kern-lehrer/jobs /opt/kern-lehrer-dienst/build-hip; do
     [[ -d $R$src ]] || continue
     install -d -m 0700 "$dst/recovery$(dirname "$src")"
     cp -a --reflink=auto "$R$src" "$dst/recovery$src"
   done
-  if [[ -d $dst/recovery ]]; then
-    (cd "$dst/recovery" && find . -type f -print0 | sort -z | xargs -0r sha256sum) > "$dst/recovery.sha256"
-    verify_kern "$dst"
-  fi
+  verify_kern "$dst"
 }
 verify_kern() {
-  local dst=$1
-  [[ -d $dst/recovery ]] || return 0
-  [[ -f $dst/recovery.sha256 ]] || stop 'Prüfsummen fehlen'
-  if [[ -s $dst/recovery.sha256 ]]; then
-    (cd "$dst/recovery" && sha256sum --quiet -c ../recovery.sha256) || stop 'Kern-Kopie beschädigt'
-    (cd "${R:-/}" && sha256sum --quiet -c "$dst/recovery.sha256") || stop 'Kern-Stand weicht von der Kopie ab'
-  fi
-  python3 -I "$HERE/check-kern.py" "${R:-/}" || stop 'Kern-Stand prüfen'
+  local dst=$1 side
+  if ! teacher_present && [[ ! -d $dst/recovery && ! -s $dst/recovery.sha256 ]]; then return 0; fi
+  [[ -d $dst/recovery && ! -L $dst/recovery && -s $dst/recovery.sha256 && ! -L $dst/recovery.sha256 ]] || stop 'Kern-Kopie fehlt'
+  for side in "$dst/recovery" "${R:-/}"; do
+    inventory "$side" | cmp -s - "$dst/recovery.sha256" || stop 'Kern-Stand weicht von der Kopie ab'
+    python3 -I "$HERE/check-kern.py" "$side" || stop 'Kern-Stand prüfen'
+  done
 }
-
+generation() {
+  GEN=$STATE/before
+  if [[ -e $STATE/latest ]]; then
+    local name
+    name=$(cat "$STATE/latest")
+    [[ $name =~ ^return\.[[:alnum:]]+$ ]] || stop 'Ungültige Generation'
+    GEN=$STATE/$name
+  fi
+}
 vms() {
   local list
   list=$(virsh -q list "$@" --name) || return 1
@@ -86,6 +114,7 @@ vms() {
 quiet_vms() {
   local d left
   if [[ ! -e $STATE/vm-autostart ]]; then
+    vms > "$STATE/vm-running"
     vms --all --autostart > "$STATE/vm-autostart.next"
     mv "$STATE/vm-autostart.next" "$STATE/vm-autostart"
   fi
@@ -101,6 +130,12 @@ restore_vm_boot() {
   local d
   [[ -e $STATE/vm-autostart ]] || return 0
   while read -r d; do [[ -z $d ]] || virsh autostart "$d"; done < "$STATE/vm-autostart"
+  vms --all --autostart | sort | cmp - <(sort "$STATE/vm-autostart") || stop 'VM-Autostarts abweichend'
+  while read -r d; do
+    [[ -n $d ]] || continue
+    if ! vms | grep -Fxq "$d"; then virsh start "$d"; fi
+    vms | grep -Fxq "$d" || stop 'VM nicht gestartet'
+  done < "$STATE/vm-running"
   rm -f "$STATE/vm-autostart"
 }
 

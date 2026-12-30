@@ -32,6 +32,10 @@ fi
 if [[ -z ${MAG_DEPLOY_DEADLINE_ARMED:-} ]]; then
   MAG_DEPLOY_DEADLINE_ARMED=1 exec timeout --kill-after=180s "${MAG_DEPLOY_DEADLINE_S:-1500}s" bash "$0" "$@"
 fi
+if [[ -d /var/lib/kern-lehrer/jobs ]]; then
+  exec 9</var/lib/kern-lehrer/jobs
+  flock -n 9 || { echo 'Kern job pending' >&2; exit 75; }
+fi
 exec 8>/run/lock/mag-private-deploy.lock
 flock -n 8 || { echo 'Another MAG deploy/ingress install is running' >&2; exit 1; }
 

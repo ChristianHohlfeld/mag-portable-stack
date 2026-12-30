@@ -39,6 +39,15 @@ explizit. Für eine absichtlich ausgebaute M10 bei jedem Lauf
 die Abnahme mit der M10. Nach einem Treiberwechsel oder einer Schlüsselregistrierung
 kann ein Neustart und derselbe Aufruf nötig sein. Kein Neustart erfolgt automatisch.
 
+Vor `hardware` den vollständigen fehlerfreien Offline-Speichertest auf der
+endgültigen Bestückung bestätigen. Nur nach bestandenem Test als root mit
+`install -m 0600 /proc/sys/kernel/random/boot_id /etc/mag-stack/memory-passed`.
+Bei einem neuen Boot erneut prüfen. Die Bestätigung ersetzt keine Messung.
+Die Beispielwerte in host.env einschließlich Kontakt und Domains ersetzen.
+Phasenmarken gelten pro Release und Kartenprofil. Eine Wiederholung ab
+einer Phase verwirft alle nachfolgenden Marken vor dem ersten Schreibzugriff
+der Phase. Lokale Skriptänderungen müssen vor Ort abgeglichen werden.
+
 ## Externe Eingaben
 
 Vorlagen liegen unter `ops/install/templates`. Nur Namen und nicht geheime
@@ -108,6 +117,9 @@ Der alte isolierte Hotspot bleibt inaktiv.
   chris mit 0600. Vorlagen `bambu-gateway.env` und `printers.json` nutzen.
   Seriennummer und Drucker-Zugangscode nur vor Ort eintragen. Das Gateway
   lauscht wie auf dem Altgerät auf allen IPv4-Adressen an TCP 4844.
+  Der installierte nftables-Filter sperrt fremde Eingänge auf TCP 4844
+  und UDP 2021. Zugriff auf die Steuerports per Loopback haben nur root und
+  der lokale Betreiber. Netzwerkweite Druckersuche bleibt damit aus.
   Zusätzlich UDP 2021 prüfen. Vor der Freigabe mit der Host- und Router-Firewall
   auf die vorgesehenen Clients begrenzen, keinen öffentlichen Zugang einrichten.
   Die lokale Datei `/etc/mag-stack/gateway-firewall-reviewed` nach dieser Prüfung
@@ -204,7 +216,9 @@ begrenzt sudoers auf die drei GPU-Operationen. Der Timer für automatische
 Updates und seine Aufträge bleiben durch eine systemd-Bedingung gesperrt.
 Erst nach Prüfung von Studio, Quellstand und Auftragsdateien kann der Betreiber
 `/etc/mag-stack/allow-kern-updates` anlegen und den Timer starten. Änderungen
-an Root-Dateien brauchen eine eigene Prüfung. Keine fremden Aufträge auf
+am Quellstand und an Root-Dateien brauchen eine eigene Prüfung.
+Der Timer prüft ausschließlich die freigegebene Version und beendet keinen
+Dienst. Die Jobsperre gilt auch für Deploy und die Annahme neuer Aufträge. Keine fremden Aufträge auf
 dem Testrechner ausführen.
 
 Der Inferenzserver startet zunächst auf der CPU. Die GPU-Tests müssen die

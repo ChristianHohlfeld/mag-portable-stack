@@ -18,6 +18,7 @@ MAG_HW_ROOT=<dir> reads a made-up machine (tests); its output says "fixture"
 and is no statement about hardware.
 """
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -250,7 +251,7 @@ def detect():
     return {"source": "fixture" if ROOT else "hardware", "board": read(at("/sys/class/dmi/id/board_name")),
             "bios": read(at("/sys/class/dmi/id/bios_version")), "kernel": read(at("/proc/sys/kernel/osrelease")),
             "cpu": read_cpu(), "mem": int(total.group(1)) * 1024 if total else 0,
-            "ecc": {"controllers": len(mcs), "corrected": sum(number(m / "ce_count", 0) for m in mcs),
+            "ecc": {"controllers": len(mcs), "readable": all(read(m / k).isdecimal() for m in mcs for k in ("ue_count","ce_count")), "corrected": sum(number(m / "ce_count", 0) for m in mcs),
                     "uncorrected": sum(number(m / "ue_count", 0) for m in mcs)},
             "kvm": at("/dev/kvm").exists(), "nvidia_driver": version[0] if version else "",
             "gpus": gpus, "unknown_accelerators": unknown, "nvme": read_nvme()}
@@ -536,6 +537,26 @@ def boot(hw, plan):
         seen = sum(g["kind"] == kind for g in hw["gpus"])
         if seen != plan["expect"][kind]:
             problems.append(f"{kind.upper()}: {seen} statt {plan['expect'][kind]}")
+    if plan["host"]["board"].startswith("MZ32-AR0"):
+        expected = dict(plan["expect"], cores=48, ram_gib=384)
+        expected["nvme"] = max(1, expected["nvme"])
+        for row in check(hw, expected):
+            if row["state"] == "FAIL":
+                problems.append(row["name"] + ": " + row["text"])
+        if hw["board"] != plan["host"]["board"] or "7K62" not in hw["cpu"]["name"]:
+            problems.append("Board oder CPU abweichend")
+        ecc = hw["ecc"]
+        if not ecc["controllers"] or not ecc["readable"] or ecc["corrected"] or ecc["uncorrected"]:
+            problems.append("ECC nicht fehlerfrei nachgewiesen")
+        if any(not (0 < (g.get("power_cap_w") or 0) <= 72) for g in hw["gpus"] if g["kind"] == "mi50"):
+            problems.append("MI50-Leistungsgrenze")
+        if {g["pci"]:g["uuid"] for g in hw["gpus"]} != plan["uuid"] or not all(g["ready"] and g["uuid"] for g in hw["gpus"]):
+            problems.append("Kartenbestand abweichend")
+        cards = {g["pci"] for g in hw["gpus"] if g["kind"] == "mi50"}
+        teacher = {p for p in cards if by_pci[p]["ordinal"] in kern_ordinals()}
+        if (teacher != set(plan["kern"]) or len(teacher) != 2 or
+                cards - set(plan["model"]["devices"]) != set(plan["idol"])):
+            problems.append("Kartenrollen abweichend")
     h3 = ",".join(str(i) for i in range(min(len(idol), H3_MAX_CARDS)))
     env = {"ROCR_VISIBLE_DEVICES": ",".join(plan["uuid"][p] for p in idol) or "GPU-none",
            "HIP_VISIBLE_DEVICES": h3, "GGML_CUDA_MGPU": h3, "MAG_H3_CARDS": h3}
@@ -702,7 +723,9 @@ def main():
         if not at(PLAN).exists():
             print("kein Hardware-Plan: Referenzrechner, nichts zu tun")
             return 0
-        plan = json.loads(at(PLAN).read_text())
+        at(RUN + "/status.json").unlink(missing_ok=True)
+        plan_bytes = at(PLAN).read_bytes()
+        plan = json.loads(plan_bytes)
         if not ROOT and plan["model"]["backend"] == "cuda" or plan["expect"]["m10"]:
             # Services run without the right to load modules or make device
             # nodes (NoNewPrivileges): root does it here, once.
@@ -719,6 +742,10 @@ def main():
                 break
             if not ROOT and again < 12:
                 time.sleep(5)
+        status.update(boot=read(at("/proc/sys/kernel/random/boot_id")),
+                      plan=hashlib.sha256(plan_bytes).hexdigest())
+        if at(PLAN).read_bytes() != plan_bytes:
+            raise ValueError("Plan während Prüfung geändert")
         write(RUN + "/idol.env", "".join(f"{k}={v}\n" for k, v in env.items()))
         write(RUN + "/status.json", json.dumps(status, ensure_ascii=False) + "\n")
         print("Hardware wie geplant" if status["ok"] else "ABWEICHUNG vom Hardware-Plan: " + "; ".join(status["problems"]))

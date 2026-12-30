@@ -289,7 +289,7 @@ curl() { exit 42; }
         with tempfile.TemporaryDirectory() as tmp:
             def trial(fail=''):
                 return subprocess.run(['bash', '-c', script + loop, 'test', '--epyc'],
-                                      env=dict(os.environ, DONE=tmp, FAIL=fail), text=True, capture_output=True)
+                                      env=dict(os.environ, DONE=tmp, REPO=str(OPS.parent), FAIL=fail), text=True, capture_output=True)
             first = trial('network')
             self.assertNotEqual(first.returncode, 0)
             self.assertFalse((Path(tmp)/'network').exists())

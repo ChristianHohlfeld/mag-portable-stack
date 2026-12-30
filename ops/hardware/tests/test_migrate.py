@@ -19,7 +19,7 @@ sys.path.insert(0, str(HERE))
 from machine import REPO, Machine  # noqa: E402
 
 TOOLS = ("df", "systemctl", "virsh", "apt-get", "apt-cache", "dpkg-query", "restic", "mountpoint", "modinfo", "curl", "ops-backup-system",
-         "ops-models-build-runtime", "ops-hardware-build-gpu-runtime", "ops-models-install", "ops-health")
+         "ops-models-build-runtime", "ops-hardware-build-gpu-runtime", "ops-models-install", "ops-health", "ops-install-live")
 OLD = ["bash", "openssh-server", "nvidia-driver-595-open", "nvidia-utils-595", "linux-modules-nvidia-595-open-generic", "nvidia-cuda-toolkit", "libnvidia-compute-595"]
 
 
@@ -44,10 +44,25 @@ class Host:
         (self.root / "usr/local/bin/magbot").unlink()
         (self.root / "usr/local/bin/magbot").write_text('#!/bin/sh\n# pin-all\necho "magbot $*" >> "$MAG_MIGRATE_ROOT/calls"\n')
         (self.root / "usr/local/bin/magbot").chmod(0o755)
-        m.put("/etc/fstab", "UUID=1 / ext4 defaults 0 1")
+        m.put("/etc/fstab", "UUID=1 / ext4 defaults 0 1\nUUID=2 /boot/efi vfat defaults 0 1")
         m.put("/etc/netplan/50-cloud-init.yaml", "network: {}")
         m.put("/etc/initramfs-tools/initramfs.conf", "MODULES=most")
-        m.put("/boot/efi/EFI/BOOT/BOOTX64.EFI", "")
+        import struct
+        for rel in ["BOOT/BOOTX64.EFI","ubuntu/grubx64.efi"]:
+            path = "/boot/efi/EFI/" + rel
+            m.put(path, "")
+            data = bytearray(4096)
+            data[:2] = b'MZ'
+            struct.pack_into('<I',data,60,128)
+            data[128:134] = b'PE\x00\x00d\x86'
+            data[220] = 10
+            m.path(path).write_bytes(data)
+        m.put("/boot/grub/grub.cfg","linux /vmlinuz-6.8\ninitrd /initrd.img-6.8")
+        m.put("/boot/vmlinuz-6.8","fixture")
+        m.put("/boot/initrd.img-6.8","lib/modules/6.8/drivers/ahci.ko\nkernel/x86/microcode/AuthenticAMD.bin")
+        m.put("/etc/mag-stack/printer.mac","02:00:00:00:00:01")
+        m.put("/etc/credstore/mag-bambu.psk",os.urandom(16).hex())
+        m.path("/etc/credstore/mag-bambu.psk").chmod(0o600)
         m.put("/var/lib/kern-lehrer/jobs/ente/policy.onnx", "gelernt")
         m.put("/var/lib/kern-lehrer/jobs/ente/stand.ckpt", "stand")
         m.put("/opt/kern-lehrer/duck.toml", "zero = 1")
@@ -164,6 +179,7 @@ class Migration(unittest.TestCase):
         self.h.boot(3)
         self.h.driver()
         self.migrate("preflight")
+        self.migrate("memory","--passed","--yes")
         self.migrate("runtime")
 
     def test_the_whole_way_and_back(self):
@@ -192,6 +208,7 @@ class Migration(unittest.TestCase):
         h.boot(3)
         h.driver()
         self.migrate("preflight")
+        self.migrate("memory","--passed","--yes")
         self.migrate("runtime")
         self.assertEqual(len(h.read("/var/lib/mag-hardware/probe-cuda.jsonl").splitlines()), 16)
         self.migrate("configure")
@@ -266,7 +283,7 @@ class Migration(unittest.TestCase):
         jid = "11111111-2222-3333-4444-555555555555"
         (jobs / jid).mkdir()
         (jobs / "current.json").write_text(json.dumps({"id": jid}))
-        (jobs / jid / "job.json").write_text(json.dumps({"public": {
+        (jobs / jid / "job.json").write_text(json.dumps({"config":{"task":"stand","iterations":10000,"seed":1,"envs":1},"public": {
             "id": jid, "state": "stopped", "interrupted": True, "build": "original"}}))
         import struct
         sections = [b'KERNPPO3', b'physics', b'', b'onnx', b'{"iteration":6500}']
@@ -275,6 +292,8 @@ class Migration(unittest.TestCase):
         (jobs / jid / "workers.json").write_text('{"workers":56}')
         binary = self.h.root / "opt/kern-lehrer-dienst/build-hip"
         binary.mkdir(parents=True)
+        (binary / "kern_lehrer").write_text("fixture")
+        (binary / "kern_lehrer").chmod(0o755)
         (binary / "BUILD").write_text("original")
         return jobs / jid
 
@@ -309,6 +328,7 @@ class Migration(unittest.TestCase):
         h.boot(3)
         h.driver()
         self.assertIn("4 von 4", self.migrate("preflight"))
+        self.migrate("memory","--passed","--yes")
         self.migrate("runtime")
         self.migrate("configure")
         self.migrate("start")
@@ -318,6 +338,8 @@ class Migration(unittest.TestCase):
         self.assertIn("Kern-Kopie", self.migrate("accept"))
         (h.root / "proc/sys/kernel/random/boot_id").write_text("another-boot")
         self.migrate("kern", "--yes", fails="erst accept auf dem aktuellen Boot")
+        self.migrate("accept",fails="neu gestartet")
+        (h.root/"proc/sys/kernel/random/boot_id").write_text("boot-3")
         self.migrate("accept")
         sums = h.root / "var/lib/mag-hardware/before/recovery.sha256"
         saved = sums.read_bytes()
@@ -325,9 +347,17 @@ class Migration(unittest.TestCase):
         self.migrate("kern", "--yes", fails="Kern-Kopie fehlt")
         self.assertTrue(h.exists("/etc/mag-stack/kern-hold"))
         sums.write_bytes(saved)
+        self.migrate("accept")
         self.migrate("kern", "--yes")
         self.assertFalse(h.exists("/etc/mag-stack/kern-hold"))
         self.assertFalse(timer.exists())
+        self.migrate("updates", "--yes", fails="Fortsetzung")
+        job = next((h.root/"var/lib/kern-lehrer/jobs").glob("*/job.json"))
+        meta = json.loads(job.read_text())
+        meta["public"].update(state="done",interrupted=False)
+        job.write_text(json.dumps(meta))
+        ckpt = job.with_name("learner.ckpt")
+        ckpt.write_bytes(ckpt.read_bytes().replace((6500).to_bytes(4,"little"),(6501).to_bytes(4,"little")).replace(b"6500",b"6501"))
         self.migrate("updates", "--yes")
         self.assertFalse(timer.exists())
         self.assertNotIn("systemctl stop mag-lehrer.service", self.calls())
@@ -387,9 +417,11 @@ class Migration(unittest.TestCase):
         self.h.driver()
         self.migrate("runtime", fails="preflight")
         self.migrate("preflight", "--m10", "8")
+        self.migrate("memory","--passed","--yes")
         self.flag("card-cuda")
         self.migrate("runtime", fails="Speichertest nicht bestanden")
         self.flag("card-cuda", False)
+        self.migrate("memory","--passed","--yes")
         self.migrate("runtime")
         self.migrate("configure", "--backend", "cuda", "--count", "8", "--context", "128k")
         self.migrate("start")
@@ -456,6 +488,7 @@ class Migration(unittest.TestCase):
         h.boot(3)
         h.driver()
         self.migrate("preflight")
+        self.migrate("memory","--passed","--yes")
         self.migrate("runtime")
         self.migrate("configure")
         self.migrate("start")

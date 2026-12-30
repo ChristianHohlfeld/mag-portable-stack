@@ -6,7 +6,8 @@ Before=s23-api.service s23-reconnect.service s23-native-udp.service s23-public.s
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/usr/sbin/nft -f /etc/mag-stack/s23-local.nft
+ExecStart=/usr/local/lib/mag-stack/firewall.sh apply
+ExecReload=/usr/local/lib/mag-stack/firewall.sh apply
 
 [Install]
 WantedBy=multi-user.target

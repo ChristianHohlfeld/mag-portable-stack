@@ -125,6 +125,14 @@ def run(*args):
     return subprocess.check_output(args, text=True, timeout=15)
 
 
+def lease_ok(rows, printer, now):
+    for line in rows.splitlines():
+        fields = line.split()
+        if len(fields) >= 3 and fields[1].lower() == printer.lower() and fields[2] == '192.168.237.10':
+            return fields[0] == '0' or int(fields[0]) > now
+    return False
+
+
 def main():
     if sys.argv[1:] == ['serve']:
         child = subprocess.Popen(['/usr/sbin/hostapd', str(RUN/'ap.conf')])
@@ -146,7 +154,20 @@ def main():
     addr = ip.IPv4Interface(profile['address'])
     routes = json.loads(run('ip', '-j', '-4', 'route', 'show'))
     wan = uplink(routes)
-    if sys.argv[1:] == ['check']:
+    printer = Path('/etc/mag-stack/printer.mac').read_text().strip()
+    profile['reservations'][printer] = '192.168.237.10'
+    if sys.argv[1:] in (['check'], ['accept']):
+        # DHCP and firewall rendering is independent of the PSK.
+        expected = render(profile,interface,os.urandom(32).hex(),wan)
+        if (RUN/'dhcp.conf').read_text() != expected['dhcp.conf']:
+            sys.exit('DHCP configuration changed')
+        if sys.argv[1:] == ['accept']:
+            leases = Path('/var/lib/mag-bambu/leases')
+            pid = int(run('systemctl','show','mag-bambu-dhcp.service','-p','MainPID','--value'))
+            if (pid <= 1 or (RUN/'dhcp.conf').stat().st_mtime > Path(f'/proc/{pid}').stat().st_ctime + 1
+                    or not lease_ok(leases.read_text(),printer,time.time())
+                    or 'Station '+printer.lower() not in run('iw','dev',interface,'station','get',printer)):
+                sys.exit('Printer lease or association missing')
         info = run('iw', 'dev', interface, 'info')
         if 'type AP' not in info or 'ssid ' + profile['ssid'] not in info or str(addr) not in run('ip', '-4', '-o', 'addr', 'show', 'dev', interface).split():
             sys.exit('AP check failed')

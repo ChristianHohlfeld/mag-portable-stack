@@ -41,6 +41,56 @@ def adapt(data):
     start = source.index('if code != 0 and refused and "--resume" in cmd')
     end = source.index('self.snapshot()', start)
     source = source[:start] + source[end:]
+    # Upstream accepts an unreadable --weiter-von and trains from zero even
+    # with exit status 0. No safe native contract for this mode exists.
+    source = once(source, 'origin = data.get("goOnFrom")',
+                  'if "goOnFrom" in data: raise ValueError("MAG: goOnFrom disabled, use exact resume")\n    origin = None')
+    source = source[:source.index('    best = None',source.index('def carry_from('))] + """
+    if candidates: raise ValueError("MAG: unsafe carry")
+    return None
+
+import fcntl
+
+class Lease:
+    def __init__(self, path):
+        fd = os.open(path, os.O_DIRECTORY|os.O_NOFOLLOW)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except OSError:
+            os.close(fd)
+            raise ValueError("MAG: maintenance in progress")
+        self.fd = fd
+
+    def close(self):
+        if getattr(self,"fd",None) is not None:
+            os.close(self.fd)
+            self.fd = None
+
+    __del__ = close
+
+""" + source[source.index('class Job:'):]
+    source = once(source, 'self.dir.mkdir(mode=0o700,exist_ok=False)',
+                  """if "goOnFrom" in config: raise ValueError("MAG: carry disabled")
+            self.mag_lease = Lease(server.root)
+            self.dir.mkdir(mode=0o700,exist_ok=False)""")
+    source = once(source, 'atomic_bytes(self.dir/"resume.ckpt", ckpt.read_bytes())',
+                  """if getattr(self,"mag_lease",None) is None:
+                self.mag_lease = Lease(self.server.root)
+            atomic_bytes(self.dir/"resume.ckpt", ckpt.read_bytes())""")
+    source = once(source, '    def run(self):', """    def run(self):
+        try:
+            self.mag_run()
+        finally:
+            self.mag_lease.close()
+            self.mag_lease = None
+
+    def mag_run(self):""")
+    source = once(source, 'job.resume_digest=digest',
+                  'job.mag_required_workers=server.workers\n                        job.resume_digest=digest')
+    start = source.index('elif isinstance(cfg.get("goOnFrom"),str):')
+    end = source.index('if cfg.get("startFrom"):',start)
+    source = source[:start] + """elif "goOnFrom" in cfg: raise ValueError("MAG: unsafe carry")
+                            """ + source[end:]
     return compile(source, 'lehrer_remote.py', 'exec')
 
 

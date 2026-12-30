@@ -15,6 +15,7 @@ as_owner() { sudo -Hu "$MAG_OWNER" env HIPCC="$rocm/bin/hipcc" HIP_PATH="$rocm" 
   PATH="$rocm/bin:$PATH" LD_LIBRARY_PATH="$rocm/lib" KERN_JOBS=8 KERN_LEHRER_HIP=1 KERN_HIP_ARCH=gfx906 "$@"; }
 
 check() {
+  bash "$here/verify-teacher.sh"
   local data
   data=$(curl --noproxy '*' -fsS --max-time 10 --retry 5 --retry-connrefused \
     -H 'X-Kern-Lehrer: 1' http://127.0.0.1:8799/v1/info)
@@ -71,6 +72,14 @@ for lock in /var/lib/mag-idol/gpu.lock{,.idol}; do
 done
 [[ -f /etc/kern-lehrer.env ]] || fail 'Provision /etc/kern-lehrer.env first'
 if systemctl is-active --quiet mag-lehrer.service; then check; exit; fi
+install_hold=/etc/mag-stack/teacher-install-hold
+install -d /etc/mag-stack
+touch "$install_hold"
+for u in mag-lehrer.service mag-lehrer-update.timer mag-lehrer-update.service; do
+  install -d "/etc/systemd/system/$u.d"
+  printf '[Unit]\nConditionPathExists=!%s\n' "$install_hold" > "/etc/systemd/system/$u.d/70-install.conf"
+done
+systemctl daemon-reload
 # No automatic fetches or standing orders on first boot. Explicit enablement
 # after verifying the Studio release and its trainer id (see REBUILD.md).
 for unit in mag-lehrer-update.timer mag-lehrer-update.service; do
@@ -90,5 +99,8 @@ printf '%s ALL=(root) NOPASSWD: %s take, %s enter, %s leave\n' "$MAG_OWNER" "$ho
 visudo -cf "$tmp/hooks" >/dev/null
 install -m 0440 "$tmp/hooks" /etc/sudoers.d/kern-lehrer
 bash "$here/resume-guard.sh"
+systemctl disable mag-lehrer-update.timer
+[[ ! -e /etc/mag-stack/allow-kern-updates ]]
+rm -f "$install_hold"
 systemctl start mag-lehrer.service
 check

@@ -4,6 +4,17 @@ set -euo pipefail
 [[ $EUID == 0 ]] || exit 1
 here=$(cd -- "$(dirname -- "$0")" && pwd)
 check() { python3 -I /usr/local/lib/mag-network/bambu.py check; }
+firmware() { (cd /lib/firmware/aic8800D80 && sha256sum --strict -c "$here/ugreen/firmware.sha256"); }
+modules() {
+  modinfo aic_load_fw >/dev/null && [[ $(modinfo -F version aic8800_fdrv) == 6.4.3.0 ]] && firmware
+}
+if [[ ${1:-} == accept ]]; then
+  modules
+  systemctl is-active --quiet mag-bambu-dhcp.service
+  cmp "$here/bambu.json" /etc/mag-stack/bambu.json
+  python3 -I "$here/bambu.py" accept
+  exit
+fi
 if [[ ${1:-} == check ]]; then check; exit; fi
 [[ ! -e /run/mag-lehrer-exclusive.json && ! -e /etc/mag-stack/hardware-hold ]] || exit 75
 if systemctl is-active --quiet hostapd; then echo 'Existing hostapd. Refusing to replace it.' >&2; exit 1; fi
@@ -22,7 +33,7 @@ if ! dkms status -m "$guard" -v "$ver" -k "$kernel" | grep -F installed >/dev/nu
   dkms install -m "$guard" -v "$ver" -k "$kernel"
 fi
 modprobe mag_wext_guard
-if ! modinfo aic8800_fdrv >/dev/null 2>&1; then
+if ! modules >/dev/null 2>&1; then
   bash "$here/ugreen/build.sh"
 fi
 [[ $(modinfo -F version aic8800_fdrv) == 6.4.3.0 ]] || { echo 'Check UGREEN version'; exit 1; }
@@ -35,7 +46,7 @@ done
 modprobe aic_load_fw
 modprobe aic8800_fdrv
 udevadm settle
-systemctl start mag-bambu.service || :
+systemctl restart mag-bambu.service
 for _ in $(seq 1 30); do
   if check && systemctl is-active --quiet mag-bambu-dhcp.service; then exit 0; fi
   sleep 2

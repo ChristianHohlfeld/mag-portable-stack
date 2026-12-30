@@ -59,7 +59,7 @@ def model(verb):
               "ctx": now.get("ctx_per_slot") or now["ctx"] // now["slots"], "restart_pending": now != spec}
     out = ROOT / "run/mag-models/status.json"
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps({"bots": {"lena": status}}))
+    out.write_text(json.dumps({"updated":__import__("time").time()-0.01,"bots": {"lena": status}}))
 
 
 def packages(new=None):
@@ -103,6 +103,8 @@ def virsh():
     elif "--autostart" in args:
         if not (FAKE / "autostart-disabled").exists():
             print("magbot-agent1")
+    elif "start" in args:
+        vms.write_text("magbot-agent1\n")
     elif "shutdown" in args:
         if not (FAKE / "break/vm-stays").exists():
             vms.write_text("")

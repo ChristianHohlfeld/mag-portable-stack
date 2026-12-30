@@ -1,6 +1,7 @@
 """Contract test with the real pinned supervisor. No imports from a checkout
 until its content hash is verified. No service, socket, trainer or GPU needed."""
 import io
+import threading
 import json
 from unittest.mock import patch
 from pathlib import Path
@@ -21,7 +22,7 @@ class Supervisor(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        server = SimpleNamespace(workers=56, root=Path(tmp.name), build="original",
+        server = SimpleNamespace(job_lock=threading.RLock(),job=None,workers=56, root=Path(tmp.name), build="original",
                                  binary="/nonexistent/mag-test", hook=[], gate=[], fit=True, gpu_lock=None)
         self.job = ns['Job'](server, 'fixture', dict(envs=2, seed=3, task="fixture", iterations=10000))
         self.ckpt = self.job.dir/'learner.ckpt'
@@ -29,6 +30,40 @@ class Supervisor(unittest.TestCase):
         self.ckpt.write_bytes(struct.pack('<Ii', 0x4b4c4e33, 6500) +
             b''.join(struct.pack('<Q', len(x)) + x for x in
                      [b'KERNPPO3', b'physics', b'', b'onnx', b'{"iteration":6500}']))
+
+    def test_07_requested_carry_is_never_optional(self):
+        with self.assertRaises(ValueError):
+            ns['carry_from'](self.job.server, ['11111111-2222-3333-4444-555555555555'], self.job.config)
+        self.assertIsNone(ns['carry_from'](self.job.server, [], self.job.config))
+
+    def test_06_lease(self):
+        # The same directory inode used by the deploy and update commands.
+        with self.assertRaises(ValueError):
+            ns['Lease'](self.job.server.root)
+        self.job.mag_lease.close()
+        maintenance = ns['Lease'](self.job.server.root)
+        with self.assertRaises(ValueError):
+            ns['Job'](self.job.server,'another',self.job.config)
+        self.assertFalse((self.job.server.root/'another').exists())
+        maintenance.close()
+
+    def test_07_no_follow_up_directory(self):
+        saved = self.ckpt.read_bytes()
+        self.job.mag_lease.close()
+        for source in (None, '', ['missing'], 'damaged'):
+            cfg = dict(self.job.config,goOnFrom=source)
+            with self.assertRaises(ValueError):
+                ns['Job'](self.job.server,'follow',cfg)
+            self.assertFalse((self.job.server.root/'follow').exists())
+            self.assertEqual(saved,self.ckpt.read_bytes())
+
+    def test_07_original_http_validation(self):
+        import uuid
+        for source in (None, '', [], str(uuid.uuid4())):
+            request = dict(id=str(uuid.uuid4()),build='original',task='stand',iterations=10000,
+                           seed=3,envs=1,goOnFrom=source)
+            with self.assertRaisesRegex(ValueError,'goOnFrom disabled'):
+                ns['validate'](request,'original',56)
 
     def test_strict_resume(self):
         self.job.restart()

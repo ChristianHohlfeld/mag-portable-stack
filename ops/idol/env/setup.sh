@@ -32,24 +32,29 @@ while read -r url sum; do
   fi
   wheels+=("$file")
 done < "$here/torch.lock"
-if [[ ! -x $BASE/venv/bin/python ]]; then
-  as python3 -m venv "$BASE/venv"
-  as "$BASE/venv/bin/pip" install -q --no-deps "${wheels[@]}"
-  as "$BASE/venv/bin/pip" install -q --no-deps --require-hashes -r "$here/requirements.lock"
+# pip is idempotent. A python binary is not a completion receipt.
+as python3 -m venv "$BASE/venv"
+as "$BASE/venv/bin/pip" install -q --no-deps "${wheels[@]}"
+as "$BASE/venv/bin/pip" install -q --no-deps --require-hashes -r "$here/requirements.lock"
+checkout() {
+  local where=$1 repo=$2 pin=$3
+  if [[ ! -d $where/.git ]]; then as git clone -q "https://github.com/$repo.git" "$where"; fi
+  if [[ $(as git -C "$where" rev-parse HEAD) != "$(as git -C "$where" rev-parse "$pin^{commit}")" ]]; then
+    as git -C "$where" diff --quiet HEAD --
+    as git -C "$where" checkout -q --detach "$pin"
+  fi
+}
+sdk=$BASE/idol-sdk
+checkout "$sdk" speridlabs/idol-sdk "$IDOL_SDK_COMMIT"
+if ! as git -C "$sdk" apply -R --check "$here/idol-sdk-mi50.patch" 2>/dev/null; then
+  as git -C "$sdk" diff --quiet HEAD --
+  as git -C "$sdk" apply "$here/idol-sdk-mi50.patch"
 fi
-# 2. idol-sdk with the MI50 patch, editable.
-if [[ ! -d $BASE/idol-sdk/.git ]]; then
-  as git clone -q https://github.com/speridlabs/idol-sdk.git "$BASE/idol-sdk"
-  as git -C "$BASE/idol-sdk" checkout -q "$IDOL_SDK_COMMIT"
-  as git -C "$BASE/idol-sdk" apply "$here/idol-sdk-mi50.patch"
-  as "$BASE/venv/bin/pip" install -q --no-deps -e "$BASE/idol-sdk"
-fi
-# 3. TripoSG's code (its environment is made by ops/idol/install.sh).
-if [[ ! -d $BASE/triposg/src/.git ]]; then
-  install -d -o "$user" -g "$user" "$BASE/triposg"
-  as git clone -q https://github.com/VAST-AI-Research/TripoSG.git "$BASE/triposg/src"
-  as git -C "$BASE/triposg/src" checkout -q "$TRIPOSG_COMMIT"
-fi
+as git -C "$sdk" apply -R --check "$here/idol-sdk-mi50.patch"
+as "$BASE/venv/bin/pip" install -q --no-deps -e "$sdk"
+install -d -o "$user" -g "$user" "$BASE/triposg"
+checkout "$BASE/triposg/src" VAST-AI-Research/TripoSG "$TRIPOSG_COMMIT"
+as git -C "$BASE/triposg/src" diff --quiet HEAD --
 # 4. Weights, each set fetched once and resumable (curl -C -).
 get() { # url file [token]
   [[ -s $2 && ! -e $2.part ]] && return 0

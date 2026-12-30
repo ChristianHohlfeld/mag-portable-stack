@@ -26,7 +26,7 @@ install -d -m 0755 "$STATE" "$STATE/done"
 source "$HERE/move-guards.sh"
 
 lock() { exec 8>"$STATE/.lock"; flock -n 8 || stop 'eine andere Phase läuft gerade.'; }
-done_() { date -u +%FT%TZ > "$STATE/done/$1"; }
+done_() { date -u +%FT%TZ | atomic "$STATE/done/$1"; }
 undone() { rm -f "$STATE/done/$1"; }
 is_done() { [[ -e $STATE/done/$1 ]]; }
 hw() { python3 -I "$HERE/mag_hw.py" "$@"; }
@@ -62,11 +62,7 @@ kern_in_snapshot() {
     awk '/^\/var\/lib\// || /\.(onnx|ckpt|pt|toml)$/' | wc -l
 }
 
-# The processor this disk ran on before the conversion, against the one here.
-on_new_hardware() {
-  [[ -e $STATE/before/hardware.json ]] || return 1
-  [[ $(hw detect | jq -r '.cpu | "\(.vendor)-\(.family)-\(.model)"') != $(jq -r '.cpu | "\(.vendor)-\(.family)-\(.model)"' "$STATE/before/hardware.json") ]]
-}
+source "$HERE/proof.sh"
 expected() { jq -r --arg k "$1" '.[$k] // ({mi50: 3, m10: 4}[$k])' "$STATE/counts.json" 2>/dev/null || { [[ $1 == mi50 ]] && echo 3 || echo 4; }; }
 keep_counts() {
   local mi50 m10; mi50=$(expected mi50) m10=$(expected m10)
@@ -106,11 +102,17 @@ put_config() {
     rm -rf "$R/run/mag-hw"
   fi
   systemctl daemon-reload
-  "$R/usr/local/bin/magbot" pin-all || echo 'WARN: VMs nicht neu zugeordnet (magbot pin-all wiederholen)' >&2
+  "$R/usr/local/bin/magbot" pin-all || stop 'VM-Pinning fehlgeschlagen'
 }
 
 drop_hold() {
   local u
+  if [[ -e $R$HOLD ]]; then hold_marker; fi
+  for u in "${HELD[@]}"; do
+    if [[ -e $R$CONTROL/$u.d/$HOLD_DROPIN ]]; then
+      grep -Eq '^# ops/hardware/(migrate.sh hold|rollback.sh)$' "$R$CONTROL/$u.d/$HOLD_DROPIN" || stop 'Fremde Sperre'
+    fi
+  done
   vision_guard release
   rm -f "$R$HOLD"
   for u in "${HELD[@]}"; do
@@ -123,22 +125,22 @@ drop_hold() {
 # model, its voice and its cards. A model that was switched off stays off.
 start_all() {
   local u d state=
-  systemctl restart mag-cpu-tune.service || echo 'WARN: mag-cpu-tune (Takt der CPU) lief nicht' >&2
+  systemctl restart mag-cpu-tune.service || stop mag-cpu-tune
   # Everything that got other CPUs and runs takes them up now.
   for d in "$R$CONTROL"/*.service.d; do
     [[ -e $d/80-mag-hardware.conf ]] || continue
     u=$(basename "$d" .d)
     case $u in mag-120.service|mag-modeld.service|mag-model@*|mag-idol.service|mag-h3d.service|mag-cpu-tune.service|*@.service) continue ;; esac
-    systemctl try-restart "$u" || echo "WARN: $u" >&2
+    systemctl try-restart "$u" || stop "$u"
   done
   restore_vm_boot
   systemctl restart mag-modeld.service
   for u in mag-h3d.service mag-idol.service mag-120.service; do
-    if ! systemctl is-enabled --quiet "$u"; then continue; fi
+    if [[ $u == mag-h3d.service ]] && ! systemctl is-enabled --quiet "$u" && ! grep -Fxq "$u" "$STATE/before/active"; then continue; fi
     if [[ $u != mag-120.service ]] && idol_busy && systemctl is-active --quiet "$u"; then
-      echo "WARN: $u nicht neu gestartet, ein Auftrag läuft; danach migrate.sh start wiederholen" >&2; continue
+      stop "$u beschäftigt, später wiederholen"
     fi
-    systemctl restart "$u" || echo "WARN: $u startet nicht" >&2
+    systemctl restart "$u" || stop "$u startet nicht"
   done
   echo 'Warte auf das Modell (Laden dauert einige Minuten) ...'
   local tries=${MAG_MIGRATE_TRIES:-450} asked=0

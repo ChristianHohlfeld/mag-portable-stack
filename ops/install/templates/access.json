@@ -1,6 +1,6 @@
 {
-  "owners": ["chris@github"],
-  "owner_name": "Chris",
+  "owners": ["owner@example.invalid"],
+  "owner_name": "Owner",
   "permissions": {
     "offline": ["owner"],
     "stop": ["owner"],

@@ -53,10 +53,8 @@ p_check() {
   if [[ -n $(backup_target) ]]; then ok "Sicherungsziel $(backup_target)"
   elif (( local_only )); then warn "$NO_BACKUP"
   else fail 'kein Sicherungsziel auf einem anderen Datenträger: unter /mnt/mag-backup einhängen oder MAG_SYSTEM_REPO in /etc/mag-backup/system.env setzen'; fi
-  if grep -qE '^[[:space:]]*/dev/(sd|nvme|vd)' "$R/etc/fstab"; then fail '/etc/fstab nennt Gerätenamen; auf dem neuen Board heißen sie anders (UUID benutzen)'; else ok 'fstab hängt nicht an Gerätenamen'; fi
-  if [[ -e $R/boot/efi/EFI/BOOT/BOOTX64.EFI ]]; then ok 'Startdatei EFI/BOOT/BOOTX64.EFI: das neue Board findet die SSD ohne Eintrag'
-  else fail 'EFI/BOOT/BOOTX64.EFI fehlt (sudo grub-install --removable)'; fi
-  if grep -qx 'MODULES=most' "$R/etc/initramfs-tools/initramfs.conf"; then ok 'initramfs mit allen Treibern'; else fail 'initramfs nur mit Treibern dieses Rechners: MODULES=most setzen, update-initramfs -u'; fi
+  if bash "$HERE/boot-check.sh"; then ok 'Startkette'; else fail 'Startkette prüfen'; fi
+  if bash "$REPO/ops/network/inputs.sh"; then ok 'MAG-BAMBU'; else fail 'MAG-BAMBU Eingaben fehlen'; fi
   local missing=()
   for m in ahci nvme tg3 igb ixgbe i40e bnxt_en amdgpu kvm_amd amd64_edac k10temp ipmi_si; do modinfo -n "$m" >/dev/null 2>&1 || missing+=("$m"); done
   if (( ${#missing[@]} )); then fail "Treiber fehlen im Kernel: ${missing[*]}"; else ok 'Treiber für das neue Board im Kernel'; fi
@@ -73,13 +71,20 @@ p_check() {
 p_backup() {
   ! training || stop 'ein Kern-Training läuft; seine Daten ändern sich gerade.'
   (( local_only )) || [[ -n $(backup_target) ]] || stop 'kein Ziel auf einem anderen Datenträger (migrate.sh check sagt, wie).'
+  identify initial
   if on_new_hardware; then stop 'das ist schon die neue Hardware; der Stand davor wird nicht überschrieben.'; fi
   # The state before, as files of its own: what rollback.sh puts back.
   [[ ! -e $R$HOLD ]] || stop 'bereits angehalten, vorherigen Stand behalten'
   guard_kern
   local new="$STATE/before.next"
-  rm -rf "$new"; install -d -m 0700 "$new"
+  if [[ -e $new ]]; then mv "$new" "$STATE/partial.$(date +%s%N)"; fi
+  install -d -m 0700 "$new"
   hw detect > "$new/hardware.json"
+  [[ $(identity "$new/hardware.json") == intel ]] || stop 'Identität'
+  : > "$new/active"
+  for unit in mag-idol mag-h3d mag-120 mag-audit-gateway mag-audit-webproxy mag-browser-webrtc gitea nginx tailscaled s23-api s23-public s23-native-udp; do
+    if systemctl is-active --quiet "$unit.service"; then echo "$unit.service" >> "$new/active"; fi
+  done
   local f
   for f in "$LIB/models.json" /etc/mag-stack /etc/netplan /etc/default/grub /etc/fstab /etc/systemd/system.control \
     /etc/udev/rules.d/99-mag-bambu-{ap,modeswitch}.rules /etc/modules-load.d/hw-sensors.conf \
@@ -96,6 +101,7 @@ p_backup() {
   local bin; bin=$(runtime_bin)
   save_numa "$new"
   [[ ! -x $bin/llama-server ]] || cp -a "$bin" "$new/runtime-bin"
+  save_host "$new"
   save_kern "$new"
   if (( local_only )); then
     date -u +%FT%TZ > "$new/local-only"
@@ -125,29 +131,37 @@ keep_before() {
   local old p
   if [[ -e $STATE/before ]]; then old="$STATE/before.$(date +%Y%m%d-%H%M%S)"; mv "$STATE/before" "$old"; echo "älterer Stand: $old"; fi
   mv "$1" "$STATE/before"
+  atomic "$STATE/origin.json" < "$STATE/before/hardware.json"
+  (cd "$STATE" && sha256sum origin.json | atomic origin.sha256)
+  rm -f "$STATE/latest" "$STATE/memtest.json" "$STATE/kern-permit"
   for p in hold preflight drivers runtime configure start accept; do undone "$p"; done
   rm -f "$STATE/counts.json"
 }
 
 p_hold() {
   is_done backup || stop 'erst migrate.sh backup (ohne Platte dafür: migrate.sh backup --local-only).'
-  if on_new_hardware; then stop 'das ist schon die neue Hardware.'; fi
   ! training || stop 'ein Kern-Training läuft.'
   ! idol_busy || stop 'Idol rechnet oder hat Wartende; ein Auftrag geht vor.'
   confirm 'Damit enden Raum, Bots, Modell und Idol, bis der Rechner umgebaut ist.'
+  identify
+  on_new_hardware && stop 'das ist schon die neue Hardware.'
+  bash "$REPO/ops/network/inputs.sh" || stop 'MAG-BAMBU fehlt'
   guard_kern
   verify_kern "$STATE/before"
   # Off at the next start, whatever hardware is there then: the plan is not made yet.
   install -d "$R/etc/mag-stack"
-  date -u +%FT%TZ > "$R$HOLD"
+  hold_marker
   local u
   for u in "${HELD[@]}"; do
     install -d "$R$CONTROL/$u.d"
-    printf '# ops/hardware/migrate.sh hold\n[Unit]\nConditionPathExists=!%s\n' "$HOLD" > "$R$CONTROL/$u.d/$HOLD_DROPIN"
+    local file="$R$CONTROL/$u.d/$HOLD_DROPIN"
+    [[ ! -e $file ]] || grep -qxF '# ops/hardware/migrate.sh hold' "$file" || stop 'Fremde Sperre'
+    printf '# ops/hardware/migrate.sh hold\n[Unit]\nConditionPathExists=!%s\n' "$HOLD" | atomic "$file"
   done
   vision_guard hold
   # A new board has other interface names: any cabled port gets an address. It
   # is read at the next start; the network of now is not touched.
+  [[ -d $R/etc/netplan ]] || stop "Netplan fehlt"
   if [[ -d $R/etc/netplan ]]; then
     [[ ! -e $R$NETPLAN ]] || grep -q '^# ops/hardware/migrate.sh hold:' "$R$NETPLAN" || stop "$NETPLAN ist fremd"
     printf '%s\n' '# ops/hardware/migrate.sh hold: the ports of another board. rollback.sh removes it.' \
@@ -162,6 +176,8 @@ p_hold() {
   if [[ -z $R ]]; then
     bash "$REPO/ops/network/stage.sh" move
     bash "$REPO/ops/host/base.sh" move
+    bash "$REPO/ops/host/firewall.sh" stage
+    install -D -m 0644 "$REPO/ops/boot/needrestart-mag.conf" /etc/needrestart/conf.d/mag-stack.conf
   fi
   done_ hold
   echo 'Angehalten. Jetzt den Rechner herunterfahren und umbauen.'
@@ -173,9 +189,12 @@ p_prepare() {
   local_only=1
   p_check
   if [[ -z $R ]]; then
-    for cmd in ipmitool usb_modeswitch dnsmasq hostapd iw nft; do
+    for cmd in lsinitramfs unshare ipmitool usb_modeswitch dnsmasq hostapd iw nft; do
       command -v "$cmd" >/dev/null || stop "$cmd fehlt"
     done
+    modinfo aic_load_fw >/dev/null
+    [[ $(modinfo -F version aic8800_fdrv) == 6.4.3.0 ]]
+    (cd /lib/firmware/aic8800D80 && sha256sum --strict -c "$REPO/ops/network/ugreen/firmware.sha256")
     dpkg-query -W -f='${Status}' amd64-microcode | grep -Fx 'install ok installed' >/dev/null ||
       stop 'amd64-microcode vor dem Umbau installieren, danach update-initramfs -u'
   fi
@@ -187,41 +206,70 @@ p_prepare() {
 p_kern() {
   confirm 'Erlaubt den separaten Lehrerstart ohne Update.'
   [[ -e $R$KLOCK && ! -e $R$HOLD ]] || stop 'Lehrer nicht gesperrt oder MAG noch angehalten'
+  generation
+  verify_kern "$GEN"
   if on_new_hardware; then
     is_done accept && [[ -s $STATE/accept.boot && $(cat "$STATE/accept.boot") == "$(boot_id)" ]] || stop 'erst accept auf dem aktuellen Boot'
-    jq -e '.ok' "$R/run/mag-hw/status.json" >/dev/null || stop 'Hardware prüfen'
+    p_accept
     jq -e '.kern | length == 2' "$R/etc/mag-stack/hardware.json" >/dev/null || stop 'Kern braucht zwei MI50'
   fi
   kern_idle
-  [[ -s $STATE/before/recovery.sha256 && -d $STATE/before/recovery ]] || stop 'Kern-Kopie fehlt'
-  verify_kern "$STATE/before"
+  owned "$KLOCK"
   if [[ -z $R ]]; then
+    source "$REPO/ops/host.sh"
     local work=/opt/kern-lehrer-dienst trainer build mode=fresh
+    local rocm=$MAG_IDOL_BASE/rocm-6.3.4/current
     trainer=$work/build-hip/kern_lehrer
     [[ -x $trainer && -s $work/build-hip/BUILD ]] || stop 'Trainer fehlt'
-    build=$(sudo -Hu chris env LD_LIBRARY_PATH=/home/chris/idol-mi50/rocm-6.3.4/current/lib:/home/chris/idol-mi50/rocm-6.3.4/current/lib64 \
+    build=$(sudo -Hu "$MAG_OWNER" env LD_LIBRARY_PATH="$rocm/lib:$rocm/lib64" \
       "$work/kern/tools/trainer_id.sh" "$trainer")
     [[ $build =~ ^[0-9a-f]{40}$ && $build == "$(cat "$work/build-hip/BUILD")" ]] || stop 'Trainer-ID abweichend'
     local result
     result=$(python3 -I "$HERE/check-kern.py" /)
     if [[ $result == Iteration* ]]; then mode=resume; fi
+    bash "$REPO/ops/host/firewall.sh" install
+    install -D -m 0644 "$REPO/ops/boot/needrestart-mag.conf" /etc/needrestart/conf.d/mag-stack.conf
     bash "$REPO/ops/install/resume-guard.sh" "$mode"
+    if [[ -e $GEN/teacher ]]; then
+      sudo -Hu "$MAG_OWNER" env LD_LIBRARY_PATH="$rocm/lib:$rocm/lib64" ROCR_VISIBLE_DEVICES=0,1 \
+        taskset -c 0-55 python3 -I "$HERE/load-test.py" / "$trainer"
+    fi
   fi
+  verify_kern "$GEN"
+  if on_new_hardware; then p_accept; fi
+  kern_idle
+  boot_id | atomic "$STATE/kern-permit"
   unlock "$KLOCK" mag-lehrer.service
   echo 'Lehrer freigegeben. Erst jetzt manuell starten, Iteration im Log prüfen, danach updates --yes.'
 }
 
 p_updates() {
-  confirm 'Erlaubt automatische Lehrerupdates.'
+  confirm 'Erlaubt den gepinnten Prüf-Timer im Leerlauf.'
   [[ ! -e $R$KLOCK && ! -e $R$HOLD && -e $R$ULOCK ]] || stop 'erst Lehrer prüfen'
+  ! training || stop 'Training aktiv'
+  exec 9< "$R/var/lib/kern-lehrer/jobs"
+  flock -n 9 || stop 'Training aktiv'
+  [[ -s $STATE/kern-permit && $(cat "$STATE/kern-permit") == "$(boot_id)" ]] || stop 'Lehrerfreigabe fehlt'
+  if on_new_hardware; then
+    is_done accept || stop 'erst accept'
+    p_accept
+  fi
+  generation
+  python3 -I "$HERE/progress.py" "$GEN/recovery" "${R:-/}" || stop 'Fortsetzung fehlt'
+  if [[ -z $R ]]; then
+    bash "$REPO/ops/install/verify-teacher.sh"
+    systemctl is-active --quiet mag-lehrer.service
+    curl --noproxy '*' -fsS --max-time 10 -H 'X-Kern-Lehrer: 1' http://127.0.0.1:8799/v1/current |
+      jq -e '(.job // .) | .state=="done" or .state=="stopped"' >/dev/null || stop 'Lehrer nicht im Leerlauf'
+  fi
   unlock "$ULOCK" mag-lehrer-update.service mag-lehrer-update.timer
   echo 'Updates entsperrt. Timer nur bei Bedarf bewusst starten.'
 }
 
 p_release() {
   ! on_new_hardware || stop 'andere Hardware als vor dem Umbau: migrate.sh configure, dann start.'
+  restore_host
   drop_hold
-  remove_netplan
   start_all
 }
 
@@ -232,7 +280,7 @@ p_preflight() {
   [[ " $* " == *" --mi50 "* ]] || set -- "$@" --mi50 "$mi50"
   local -a opts=("$@")
   for i in "${!opts[@]}"; do if [[ ${opts[i]} == --m10 ]]; then m10=${opts[i+1]:-}; fi; done
-  undone preflight
+  invalidate preflight runtime configure start
   if [[ ! -e $R/proc/driver/nvidia/version && $m10 != 0 ]]; then
     echo '(Der NVIDIA-Treiber ist noch nicht geladen: die M10 werden am Bus gezählt. Nach „drivers“ noch einmal prüfen.)'
     set -- "$@" --bus-only
@@ -250,6 +298,7 @@ p_preflight() {
 }
 
 p_drivers() {
+  invalidate runtime configure start
   if [[ $(expected m10) == 0 ]]; then echo 'Keine M10 vorgesehen: kein NVIDIA-Treiber nötig.'; done_ drivers; return; fi
   local kernel; kernel=$(uname -r)
   local want=("$NV_HEADLESS" nvidia-utils-580 "linux-modules-nvidia-580-$kernel")
@@ -288,7 +337,9 @@ p_toolchain() {
 }
 
 p_runtime() {
+  invalidate runtime configure start
   need_preflight
+  memory_proof
   ! training || stop 'ein Kern-Training läuft.'
   # shellcheck source=../host.sh
   source "$REPO/ops/host.sh"
@@ -317,15 +368,17 @@ p_runtime() {
     resolved=$(hw resolve --backend "$backend" --devices "$devices") || stop 'GPU-Zuordnung fehlgeschlagen'
     mapfile -t env_ <<< "$resolved"
     out="$STATE/probe-$backend.jsonl"
-    owner env "${env_[@]}" "$(runtime_bin "$backend")/gpu-probe" "${MAG_PROBE_MIB:-0}" | tee "$out" || stop "eine Karte hat den Speichertest nicht bestanden ($out)"
-    [[ $(jq -s 'map(select(.ok)) | length' "$out") == $(tr ',' '\n' <<<"$devices" | wc -l) ]] || stop "nicht jede Karte wurde geprüft ($out)"
+    owner env "${env_[@]}" "$(runtime_bin "$backend")/gpu-probe" 0 | tee "$out" || stop "eine Karte hat den Speichertest nicht bestanden ($out)"
+    jq -se --argjson count "$(tr ',' '\n' <<<"$devices" | wc -l)" 'length==$count and all(.[];.ok==true)' "$out" >/dev/null || stop "nicht jede Karte wurde geprüft ($out)"
   done
+  (cd "$STATE" && sha256sum counts.json preflight.boot probe-*.jsonl | atomic probes.sha256)
   done_ runtime
   echo 'Weiter mit: migrate.sh configure (ohne Angaben: das Modell auf der CPU mit dem bisherigen Kontext).'
 }
 
 p_configure() {
-  need_preflight
+  invalidate configure start
+  runtime_proof
   ! training || stop 'ein Kern-Training läuft.'
   is_done runtime || stop 'erst migrate.sh runtime.'
   keep="$STATE/configs/$(date +%Y%m%d-%H%M%S-%N)"
@@ -344,6 +397,7 @@ p_configure() {
   "$R/usr/local/bin/magbot" pin-all
   trap - EXIT
   rm -f "$STATE/plan.next"
+  fingerprint | atomic "$STATE/plan.sha256"
   done_ configure; undone start; undone accept
   jq -r '"Modell: \(.model.backend) \(.model.devices | join(" ")), Kerne \(.model.cpus), \(.model.slots) Plätze, je Bot \(.model.usable_per_bot) Token nutzbar",
          "Übrige Dienste: CPUs \(.cpu.service)", "Kern: \(.kern | join(" "))", "Idol: \(.idol | join(" "))", (.notes[] | "Hinweis: " + .)' "$R/etc/mag-stack/hardware.json"
@@ -353,26 +407,35 @@ p_configure() {
 p_start() {
   if on_new_hardware && [[ ! -e $R/etc/mag-stack/hardware.json ]]; then stop 'andere Hardware und kein Plan: erst migrate.sh configure.'; fi
   ! training || stop 'ein Kern-Training läuft.'
-  if [[ -e $R/etc/mag-stack/hardware.json ]]; then
-    systemctl restart mag-hw.service || :
-    jq -e '.ok' "$R/run/mag-hw/status.json" >/dev/null 2>&1 ||
-      stop "die Hardware ist nicht wie geplant, nichts gestartet: $(jq -r '.problems | join("; ")' "$R/run/mag-hw/status.json" 2>/dev/null || echo 'mag-hw.service lief nicht')"
+  invalidate start
+  if on_new_hardware; then
+    runtime_proof
+    is_done configure && [[ $(fingerprint) == "$(cat "$STATE/plan.sha256")" ]] || stop 'erst configure'
   fi
+  if [[ -e $R/etc/mag-stack/hardware.json ]]; then check_live; fi
+  if [[ -z $R && $MACHINE == epyc ]]; then bash "$REPO/ops/host/firewall.sh" install; fi
   drop_hold
   start_all
+  if on_new_hardware; then required_services; fi
   done_ start
   echo 'Weiter mit: migrate.sh accept'
 }
 
 p_accept() {
   local bad=0 out="$STATE/accept.txt"
-  undone accept
+  invalidate
+  ! training || stop 'Training aktiv'
+  on_new_hardware || stop 'EPYC erforderlich'
+  runtime_proof
+  is_done start && is_done configure && [[ $(fingerprint) == "$(cat "$STATE/plan.sha256")" ]] || stop 'erst start, noch mit der vorigen Konfiguration'
+  check_live validate
+  required_services
   row() { printf '%-5s %s\n' "$1" "$2"; [[ $1 != FAIL ]] || bad=1; }
   accept_rows() {
     local m plan="$R/etc/mag-stack/hardware.json"
     if tool ops/health.sh >/dev/null 2>&1; then row ok 'Raum, nginx, Tailscale, Modellwächter'; else row FAIL 'ops/health.sh meldet einen Fehler'; fi
     if jq -e .ok "$R/run/mag-hw/status.json" >/dev/null 2>&1; then row ok 'Hardware wie geplant'; else row FAIL 'Hardware weicht vom Plan ab (journalctl -u mag-hw)'; fi
-    if [[ -z $R && -f /etc/mag-stack/bambu.json ]]; then
+    if [[ -z $R ]]; then
       if bash "$REPO/ops/network/install.sh" check && systemctl is-active --quiet mag-bambu-dhcp.service; then
         row ok 'MAG-BAMBU, Firewall und DHCP'
       else row FAIL 'MAG-BAMBU, Firewall oder DHCP'; fi
@@ -386,7 +449,7 @@ p_accept() {
     if jq -e '.restart_pending == false' <<<"$m" >/dev/null 2>&1; then row ok 'läuft mit der installierten Konfiguration'; else row FAIL 'das Modell läuft noch mit der vorigen Konfiguration'; fi
     local slots; slots=$(curl --noproxy '*' -fsS --max-time 10 "http://127.0.0.1:$(jq -r .port <<<"$m")/slots" 2>/dev/null | jq length 2>/dev/null || echo 0)
     if [[ $slots == "$(jq -r .slots <<<"$m")" ]]; then row ok "$slots Bot-Plätze antworten"; else row FAIL "$slots Bot-Plätze antworten"; fi
-    if [[ -d $STATE/before/recovery && -e $R$KLOCK ]]; then
+    if teacher_present && [[ ! -e $STATE/kern-permit || -e $R$KLOCK ]]; then
       if (verify_kern "$STATE/before"); then row ok 'Kern-Kopie und Trainer geprüft'; else row FAIL 'Kern-Stand abweichend'; fi
     elif [[ ! -s $STATE/before/kern.sha256 ]]; then row OPEN 'Kern-Daten: keine Prüfsummen von vorher'
     elif sha256sum --quiet -c "$STATE/before/kern.sha256" >/dev/null 2>&1; then row ok "Kern-Daten unverändert ($(wc -l < "$STATE/before/kern.sha256") Dateien)"
@@ -399,7 +462,8 @@ p_accept() {
   accept_rows > "$out"; cat "$out"
   bad=$(grep -c '^FAIL' "$out" || :)
   (( bad == 0 )) || { undone accept; return 1; }
-  boot_id > "$STATE/accept.boot"
+  boot_id | atomic "$STATE/accept.boot"
+  jq -e --arg b "$(boot_id)" --arg p "$(fingerprint)" 'select(.boot==$b and .plan==$p and .ok) | {boot,plan,at}' "$R/run/mag-hw/status.json" | atomic "$STATE/accept.json"
   done_ accept
 }
 
@@ -443,8 +507,11 @@ p_status() {
 }
 
 case $verb in
-  prepare|kern|updates|check|backup|hold|preflight|drivers|toolchain|runtime|configure|start|accept|bench|release|status)
+  prepare|memory|abort|recover-id|kern|updates|check|backup|hold|preflight|drivers|toolchain|runtime|configure|start|accept|bench|release|status)
     [[ $verb == status || $verb == check || $verb == bench ]] || lock
+    case $verb in
+      start|release|accept|kern|updates|memory) identify ;;
+    esac
     case $verb in
       drivers|toolchain|runtime|configure|start|release|bench) kern_idle ;;
     esac

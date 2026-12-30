@@ -15,12 +15,14 @@ def check(root):
     if str(uuid.UUID(jid)) != jid:
         raise ValueError('invalid current job')
     job = jobs / jid
-    meta = json.loads((job / 'job.json').read_text())['public']
+    record = json.loads((job / 'job.json').read_text())
+    meta, cfg = record['public'],record['config']
+    if (not isinstance(cfg['task'],str) or not cfg['task'] or
+            any(type(cfg[k]) is not int for k in ('iterations','envs','seed')) or
+            cfg['iterations'] <= 0 or cfg['envs'] <= 0 or meta.get('config',cfg) != cfg):
+        raise ValueError('incomplete job configuration')
     if meta['id'] != jid or meta['state'] not in ('done', 'error', 'stopped'):
         raise ValueError('job is not safely stopped')
-    if not meta.get('interrupted'):
-        print('Kein automatisches Resume für diesen beendeten Job.')
-        return
     build = (root / 'opt/kern-lehrer-dienst/build-hip/BUILD').read_text().strip()
     if not build or meta['build'] != build or not (job / 'learner.ckpt').stat().st_size:
         raise ValueError('trainer BUILD or checkpoint mismatch')
@@ -31,7 +33,7 @@ def check(root):
     size = path.stat().st_size
     with path.open('rb') as f:
         magic, iteration = struct.unpack('<Ii', f.read(8))
-        if magic != 0x4b4c4e33 or not 0 < iteration <= 100000 or size > 512*1024*1024:
+        if magic != 0x4b4c4e33 or not 0 < iteration <= min(100000,cfg["iterations"]) or size > 512*1024*1024:
             raise ValueError('invalid native checkpoint')
         for index in range(5):
             n, = struct.unpack('<Q', f.read(8))
@@ -48,6 +50,9 @@ def check(root):
                 f.seek(n, 1)
         if f.tell() != size:
             raise ValueError('unexpected checkpoint bytes')
+    if not meta.get('interrupted'):
+        print('Kein automatisches Resume für diesen beendeten Job.')
+        return
     print(f'Iteration {iteration}')
     print(f'Fortsetzung vorgesehen. Gespeicherte Worker: {workers}. Resume im neuen Log prüfen.')
 

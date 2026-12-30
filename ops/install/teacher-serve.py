@@ -29,6 +29,7 @@ def read(*args):
 def main():
     if not Path('/etc/mag-stack/teacher-acl-reviewed').is_file():
         sys.exit('Review the tailnet ACL for port 8448 before enabling the teacher (REBUILD.md).')
+    subprocess.run(['/usr/local/lib/mag-stack/firewall.sh','check'], check=True)
     dns = read('status', '--json')['Self']['DNSName'].rstrip('.')
     if not present(read('serve', 'status', '--json'), dns):
         if '--check' in sys.argv:

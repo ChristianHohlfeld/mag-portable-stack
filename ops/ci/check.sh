@@ -11,12 +11,16 @@ scripts=(ops/deploy.sh ops/rollback.sh ops/health.sh ops/build-targets.sh ops/pr
 for f in "${scripts[@]}"; do bash -n "$f"; done
 python3 -m py_compile ops/host/*.py ops/host/monitor/*.py ops/host/phone/*/*.py ops/network/*.py ops/install/*.py
 python3 ops/install/tests/test_rebuild.py
+python3 ops/install/tests/test_review.py
+python3 ops/install/tests/outputs.py
 # The normal deployment gate stays offline. A hosted PR runner also tests
 # the exact external supervisor. The adapter verifies its digest before exec.
 if [[ -n ${MAG_TEST_SUPERVISOR:-} ]]; then
   python3 ops/install/tests/test_teacher.py "$MAG_TEST_SUPERVISOR"
 elif [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted ]]; then
   bash ops/install/tests/phone-firewall.sh
+  bash ops/install/tests/driver.sh
+  python3 ops/hardware/tests/test_review.py
   (
     rev=$(sed -n 's/^rev=//p' ops/install/kern.sh)
     [[ $rev =~ ^[0-9a-f]{40}$ ]]

@@ -23,6 +23,7 @@ checkout() {
 }
 case $1 in
   gateway)
+    bash "$here/firewall.sh" install
     dir=$home/bambu-gateway
     user mkdir -p "$dir/data"
     [[ -e $dir/env ]] || user install -m 0600 "$here/../install/templates/bambu-gateway.env" "$dir/env"
@@ -62,7 +63,7 @@ case $1 in
     user "$home/s23venv/bin/pip" install 'uiautomator2>=3,<4' fastapi==0.115.6 uvicorn==0.34.0 av==19.0.1 Pillow==12.3.0
     for f in "$here"/phone/*/*.{py,sh}; do
       [[ -f $f ]] || continue
-      user install -D -m 0700 "$f" "$home/${f#"$here/phone/"}"
+      user python3 -I "$here/copy-local.py" "$f" "$home/${f#"$here/phone/"}"
     done
     src=$home/.local/src/s23-agent-control
     checkout "$src" ChristianHohlfeld/s23-agent-control 82d1506f41b968ff3840c68054fadbe19ebfb6f1
@@ -84,8 +85,8 @@ case $1 in
     user install -m 0644 "$here"/user/{s23*,open-terminal}.service "$home/.config/systemd/user/"
     systemctl daemon-reload
     manager daemon-reload
-    systemctl enable --now mag-s23-local.service
-    nft list table inet mag_s23 >/dev/null
+    bash "$here/firewall.sh" install
+    bash "$here/firewall.sh" check
     systemctl enable --now s23-reconnect.service s23-adb-watch.timer s23-api.service s23-public.service
     manager enable --now s23-frames.service
     ;;
@@ -110,7 +111,7 @@ case $1 in
     ;;
   check)
     python3 -I "$here/check-phone.py"
-    nft list table inet mag_s23 >/dev/null
+    bash "$here/firewall.sh" check
     for u in mag-hw-wacht.timer mag-absturz-bericht.timer mag-s23-local.service s23-api.service s23-reconnect.service s23-public.service s23-adb-watch.timer s23-native-udp.service; do
       systemctl is-active --quiet "$u" || { echo "$u inactive"; exit 1; }
     done
@@ -124,6 +125,7 @@ case $1 in
     [[ $(user adb -s "$target" shell getprop ro.serialno) == "$(sed -n 's/^S23_PHONE_SERIAL=//p' /etc/mag-stack/s23.env)" ]]
     ss -H -4ltn 'sport = :4844' | grep -F '0.0.0.0:4844' >/dev/null
     ss -H -4lun 'sport = :2021' | grep -F '0.0.0.0:2021' >/dev/null
+    bash "$here/../install/live.sh" epyc
     for url in 4844/api/health 18767/health 8711/health; do
       curl --noproxy '*' -fsS --max-time 12 -o /dev/null "http://127.0.0.1:$url"
     done

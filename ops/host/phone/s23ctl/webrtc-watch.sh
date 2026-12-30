@@ -7,7 +7,7 @@
 exec 9>"$HOME/s23ctl/webrtc-watch.lock"; flock -n 9 || exit 0
 BIN=/home/chris/.local/libexec/s23-native-udp/s23-webrtc
 LOG=$HOME/s23ctl/webrtc-watch.log
-cd "$HOME"
+cd "$HOME" || exit 1
 udp_env() {  # gibt "HOST PHONE" aus oder leer (= Standard Tailnet)
   local s; s=$(cut -d: -f1 "$HOME/s23ctl/serial" 2>/dev/null)
   case "$s" in
@@ -16,20 +16,20 @@ udp_env() {  # gibt "HOST PHONE" aus oder leer (= Standard Tailnet)
       [ -n "$h" ] && echo "$h $s";;
   esac
 }
-cur=""
+# Never fall through to addresses compiled into the private bridge.
+export S23_HTTP_LISTEN=127.0.0.1:18767
+export S23_ADB=/usr/bin/adb
+fallback="$(tailscale ip -4) ${S23_ADB_ADDRESS%:*}"
+[[ $fallback =~ ^[0-9.]+\ [0-9.]+$ ]] || exit 1
 while true; do
   want=$(udp_env)
-  if ! pgrep -x s23-webrtc >/dev/null; then
+  want=${want:-$fallback}
+  if ! pgrep -u "$UID" -x s23-webrtc >/dev/null; then
     echo "$(date '+%F %T') s23-webrtc not running -> start (udp: ${want:-tailnet-default})" >>"$LOG"
-    if [ -n "$want" ]; then
-      S23_UDP_HOST=${want% *} S23_UDP_PHONE_IP=${want#* } setsid nohup "$BIN" >>"$HOME/s23ctl/webrtc.log" 2>&1 9>&- &
-    else
-      setsid nohup "$BIN" >>"$HOME/s23ctl/webrtc.log" 2>&1 9>&- &
-    fi
-    cur="$want"
+    S23_UDP_HOST=${want% *} S23_UDP_PHONE_IP=${want#* } setsid nohup "$BIN" >>"$HOME/s23ctl/webrtc.log" 2>&1 9>&- &
   else
     # laufende Instanz: Umgebung pruefen (auch nach Neustart dieses Watchers)
-    pid=$(pgrep -xo s23-webrtc)
+    pid=$(pgrep -u "$UID" -xo s23-webrtc)
     have=$(tr '\0' '\n' </proc/$pid/environ 2>/dev/null | awk -F= '/^S23_UDP_HOST=/{h=$2}/^S23_UDP_PHONE_IP=/{p=$2}END{if(h!="")print h" "p}')
     if [ "$have" != "$want" ] && curl -s -m2 127.0.0.1:18767/api/status | grep -q '"active":false'; then
       echo "$(date '+%F %T') udp-ziel '${have:-tailnet-default}' -> '${want:-tailnet-default}', bridge frei -> neustart" >>"$LOG"

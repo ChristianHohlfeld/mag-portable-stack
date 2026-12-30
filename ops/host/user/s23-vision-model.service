@@ -7,7 +7,7 @@ UMask=0077
 Environment=ROCR_VISIBLE_DEVICES=2
 Environment=HIP_VISIBLE_DEVICES=0
 Environment=LD_LIBRARY_PATH=%h/idol-mi50/rocm-6.3.4/current/lib:%h/idol-mi50/rocm-6.3.4/current/lib64
-ExecStart=%h/.local/mag-coding-rt/3f8af15a76ac8675812e856da45454bafc90f12c/hip/bin/llama-server \
+ExecStart=%h/.local/mag-coding-rt/3f8af15a76ac8675812e856da45454bafc90f12c/hip-gfx906/bin/llama-server \
   -m %h/models/s23-vision/model.gguf \
   --mmproj %h/models/s23-vision/mmproj.gguf \
   --host 127.0.0.1 --port 8711 \

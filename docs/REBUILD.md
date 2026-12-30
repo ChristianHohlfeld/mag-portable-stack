@@ -107,30 +107,80 @@ Der alte isolierte Hotspot bleibt inaktiv.
   Git. `~/bambu-gateway/env` und `~/bambu-gateway/data/printers.json` gehören
   chris mit 0600. Vorlagen `bambu-gateway.env` und `printers.json` nutzen.
   Seriennummer und Drucker-Zugangscode nur vor Ort eintragen. Das Gateway
-  bleibt auf 127.0.0.1:4844. Der Installer prüft /api/health. Die Prüfung mit einem echten Druckauftrag steht aus.
-- `/etc/mag-stack/s23.env` aus der Vorlage anlegen (root 0600), Telefon per
-  ADB als chris koppeln und Tailscale-Origin für 8443 prüfen. Die Bridge wird
-  aus `ChristianHohlfeld/mag-s23-remote@4ebcbd8` mit dem privaten Git-Lesezugang
-  von chris gebaut. Der originale Binärstand war nicht im Paket.
-  Nur die Bridge bauen, kein fremdes Deploy-Skript ausführen. Der Gegenpart
-  auf dem Telefon und die Autorisierung bleiben extern.
-- Reconnect, ADB-Watch, API, UDP-Bridge, lokaler S23-Publisher, Frame-Dienst
-  und Vision laufen über systemd. Der Publisher erzeugt seinen Bearer-Token
-  unter `~/s23pub/token`. Kein automatischer öffentlicher Zugriff.
-  Die alten Cron-Doppelstarts werden durch systemd ersetzt. Das Skript zur
-  adaptiven LAN-Umschaltung bleibt als Alternative deaktiviert.
-  Die unvollständig belegten Altwege ws-scrcpy, Open Terminal und der zweite
-  API-Start s23d bleiben aus. Sie werden nicht für das neue Profil benötigt.
-- Der lokale Adapter `frames_api.py` ersetzt das fehlende s23fast auf 8710.
-  Gesten, Bildausschnitt und Latenz am Telefon vergleichen. Für die neue
-  Installation ist Qwen3-VL-4B-Instruct Q4_K_M mit F16-Projektor bei
-  `bdc4688` und SHA-256 in `ops/install/templates/s23-vision.json` festgelegt.
-  Die Identität mit den bisherigen Dateien ist unbekannt. Die dritte MI50
-  muss vor Aktivierung der Benutzer-Unit frei sein. Keine alten Modelle ersetzen.
+  lauscht wie auf dem Altgerät auf allen IPv4-Adressen an TCP 4844.
+  Zusätzlich UDP 2021 prüfen. Vor der Freigabe mit der Host- und Router-Firewall
+  auf die vorgesehenen Clients begrenzen, keinen öffentlichen Zugang einrichten.
+  Die lokale Datei `/etc/mag-stack/gateway-firewall-reviewed` nach dieser Prüfung
+  als root anlegen. Der Installer prüft die beiden Listener und /api/health.
+  Die Prüfung mit einem echten Druckauftrag steht aus. Tailscale 8447 führt
+  getrennt davon zu 127.0.0.1:18790 für die Modell-API.
 - Nur die für Dienste benötigten Konten, keine Kennworthashes, kein globales
   NOPASSWD und keine Kopie des kompletten Paketzustands. Zusätzliche Benutzer,
   SSH-Zugriff und Rechte anhand der eigenen Freigabe neu einrichten.
   Das Inventar liefert keine vollständigen root-only Konfigurationen.
+
+### S23 auf dem leeren Rechner
+
+Der Benutzer `chris` braucht privaten HTTPS-Lesezugang über einen Git-Credential-Helper
+für die beiden Repos von ChristianHohlfeld. Zugangsdaten nie in die URL schreiben.
+Die ZIPs, privaten Checkouts, Firmware und Binärdateien gehören nicht in dieses Repo.
+
+1. Das Telefon per ADB als chris autorisieren. Die Adresse des Telefons im
+   Tailnet mit Port und die Seriennummer nur in `/etc/mag-stack/s23.env`
+   aus der Vorlage eintragen (root 0600). Für S23_WEB_ORIGIN die vollständige
+   HTTPS-Origin des neuen MagicDNS-Namens mit Port 8443 ohne abschließenden
+   Schrägstrich verwenden. Tailnet-Grants einschränken und von einem unbefugten
+   Client testen. 8443 darf nur im Tailnet auf 127.0.0.1:18767 führen.
+   Erst nach dieser Prüfung `/etc/mag-stack/s23-acl-reviewed` als root anlegen.
+2. `s23-agent-control@82d1506f41b968ff3840c68054fadbe19ebfb6f1` liefert
+   die Vergleichsbasis für die Dateien in `ops/host/s23-files.json`.
+   `restore-phone.py` prüft Ein- und Ausgabe per SHA-256. s23fast.py entspricht
+   bytegenau der Hostdatei. s23hid.py verwendet wie dort S23_SERIAL oder die
+   Datei ~/s23ctl/serial. Ohne Ziel bricht es ab. Die frühere feste Adresse
+   entfällt. s23d und s23pub erhalten lokale Anpassungen für ADB, validierte
+   Eingaben und Authentifizierung nur per Bearer-Header. Der Token wird in
+   ~/s23pub/token erzeugt. Die Veröffentlichung per Tunnel bleibt aus.
+3. Der native Pfad verwendet `mag-s23-remote@4ebcbd8d149b6de86ebbf8642ab06dbaff264d11`,
+   Go 1.23.12, scrcpy 4.1 und einen neuen ARM64-Build von s23udp aus diesem
+   Quellstand. Für diesen Neubau wurde Android NDK r25c gewählt. Download
+   und Lizenz vorab berücksichtigen. Keine Ausführung von deploy-mag.sh.
+   Auf mag startet Cron webrtc-watch.sh. Beim Neuaufbau führt systemd den
+   Wächter einmal aus. Er wählt die LAN-Route oder die aktuellen Tailnet-Adressen
+   und wechselt erst bei freier Bridge. Keine parallelen Cronstarts. Auf dem
+   Handy Bild, Steuerung, LAN-Wechsel und erneute Kopplung prüfen.
+4. Der manuelle Bilddienst auf 127.0.0.1:8710 braucht den **anderen**
+   scrcpy-Server 5.0.1, PyAV 19.0.1 und Pillow 12.3.0. Die Prüfsummen beider
+   Server stammen aus dem jeweiligen install_release.sh von Genymobile/scrcpy.
+   Wie auf dem Host laufen s23-frames und s23-watch automatisch. Ohne manuellen
+   Start können sie keine aktuellen Frames beziehen. Nur auf einem Rechner mit
+   vertrauenswürdigen lokalen Nutzern `~/s23hid/s23ctl.sh start` als chris
+   ausführen. Die lokale API kann das Telefon einschließlich ADB-Shell steuern.
+   Nie auf einen anderen Listener weiterleiten. Über `~/s23hid/s23ctl.sh status`
+   den Fortschritt der Frames, das Bild und die Vision-Ausgabe prüfen.
+   `~/s23hid/s23ctl.sh stop` beendet auch beide Leser.
+5. Die beiden GGUF-Dateien stimmen laut Hostinventar in Größe und SHA-256 mit
+   Qwen/Qwen3-VL-4B-Instruct-GGUF bei `1cd86afb9a95c410a6038ab3b40d8b578c892266`
+   überein. Das Manifest enthält Q4_K_M und den F16-Projektor. Der Installer prüft
+   beides vor der Veröffentlichung. Die Unit benutzt Port 8711, die dritte MI50
+   und den Pfad hip-gfx906 als Verweis auf den HIP-Build derselben llama.cpp-Revision.
+   Die Verfügbarkeit dieser Karte und Bilderkennung unter Last am Gerät prüfen.
+
+**Offen und historische Stände**
+
+- Ob die private Vergleichsbasis je komplett installiert war, ist unbekannt.
+  Die laufende Go-Datei meldete `vcs.modified=true`. Ursache und Änderungen
+  sowie die Revision des bisherigen Android-Helfers sind unbekannt. Die
+  folgenden SHA-256-Werte dienen nur zum Vergleich mit dem Altgerät.
+  Für die neue Bridge und den Helfer ist keine Binärgleichheit belegt.
+  - s23-webrtc `35aef336487bc2d13f79e3dc553d2acaeccbf99b8be8d551d0e3fbf5572de455`
+  - s23udp `17007019fc4941bc4b1ec6ff874e4a8af045dd4253e899dea91648e11e198d7f`
+- Die ursprünglich heruntergeladene Hugging-Face-Revision ist unbekannt.
+- ws-scrcpy ist entfernt und inaktiv. Keine Installation oder Aktivierung.
+  Gesicherte Basis NetrisTV/ws-scrcpy `cd6cea6ebde17af6685c2b325183fc24bef9d52b`,
+  letzter gesicherter Umbau in mag-s23-remote `8f706fd931b1bebbab6c766f51ef129dafffbf1b`.
+  Ursprüngliche Remote-URL, Absicht hinter fünf fehlenden Dateien und mögliche
+  spätere Änderungen sind unbekannt. Historische Patches nicht kombinieren.
+  Open Terminal und ein zweiter API-Start bleiben ebenfalls aus.
 
 ## Lehrer und Modelle
 

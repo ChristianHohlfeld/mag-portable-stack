@@ -37,7 +37,8 @@ case $1 in
     for f in "$dir/env" "$dir/data/printers.json"; do
       [[ -s $f && ! -L $f && $(stat -c '%u:%a' "$f") == "$uid:600" ]] || { echo "Provision $f (chris 0600)"; exit 1; }
     done
-    grep -qx 'SERVER_HOST=127.0.0.1' "$dir/env"
+    [[ -f /etc/mag-stack/gateway-firewall-reviewed ]] || { echo 'Review TCP 4844 and UDP 2021 access first (docs/REBUILD.md)'; exit 1; }
+    grep -qx 'SERVER_HOST=0.0.0.0' "$dir/env"
     grep -qx 'SERVER_PORT=4844' "$dir/env"
     user jq -e 'length>0 and all(.[];(.access_code|length)>0 and (.serial|length)>0 and .ip=="192.168.237.10")' "$dir/data/printers.json" >/dev/null
     manager enable --now bambu-gateway.service
@@ -48,12 +49,20 @@ case $1 in
     [[ -s $cfg && ! -L $cfg && $(stat -c '%u:%a' "$cfg") == 0:600 ]] || { echo "Provision $cfg"; exit 1; }
     grep -Eq '^S23_PHONE_SERIAL=[[:alnum:]-]+$' "$cfg"
     grep -Eq '^S23_ADB_ADDRESS=[0-9.]+:[0-9]+$' "$cfg"
+    [[ $(grep '^S23_WEB_ORIGIN=' "$cfg") == "S23_WEB_ORIGIN=https://$(tailscale status --json | jq -er '.Self.DNSName | rtrimstr(".")'):8443" ]] || { echo 'Check S23_WEB_ORIGIN against the tailnet HTTPS name on 8443'; exit 1; }
+    [[ -f /etc/mag-stack/s23-acl-reviewed ]] || { echo 'Review tailnet ACLs for 8443 (docs/REBUILD.md)'; exit 1; }
+    user mkdir -p "$home/platform-tools"
+    if ! user test -e "$home/platform-tools/adb"; then user ln -s /usr/bin/adb "$home/platform-tools/adb"; fi
     user python3 -m venv "$home/s23venv"
-    user "$home/s23venv/bin/pip" install 'uiautomator2>=3,<4' fastapi==0.115.6 uvicorn==0.34.0 'Pillow>=11'
+    user "$home/s23venv/bin/pip" install 'uiautomator2>=3,<4' fastapi==0.115.6 uvicorn==0.34.0 av==19.0.1 Pillow==12.3.0
     for f in "$here"/phone/*/*.{py,sh}; do
       [[ -f $f ]] || continue
       user install -D -m 0700 "$f" "$home/${f#"$here/phone/"}"
     done
+    src=$home/.local/src/s23-agent-control
+    checkout "$src" ChristianHohlfeld/s23-agent-control 82d1506f41b968ff3840c68054fadbe19ebfb6f1
+    user python3 -I "$here/restore-phone.py" "$src/scripts/mag"
+    user bash "$here/s23-build.sh" hid
     user bash -ec 'umask 077; set -C; [[ -e ~/s23pub/token ]] || openssl rand -hex 32 > ~/s23pub/token'
     install -m 0644 "$here"/../../devices/s23/systemd/s23-*.service "$here"/system/*.{service,timer} /etc/systemd/system/
     for u in s23-api s23-reconnect s23-native-udp; do
@@ -63,31 +72,42 @@ case $1 in
     user install -m 0644 "$here"/user/{s23*,open-terminal}.service "$home/.config/systemd/user/"
     systemctl daemon-reload
     manager daemon-reload
-    systemctl enable --now s23-reconnect.service s23-adb-watch.timer s23-api.service s23-frame-api.service s23-public.service
+    systemctl enable --now s23-reconnect.service s23-adb-watch.timer s23-api.service s23-public.service
     manager enable --now s23-frames.service
     ;;
   video)
     dir=$home/.local/libexec/s23-native-udp
     user mkdir -p "$dir"
     checkout "$dir/src" ChristianHohlfeld/mag-s23-remote 4ebcbd8d149b6de86ebbf8642ab06dbaff264d11
-    user bash -ec 'cd "$1/src/webrtc-bridge"; go build -mod=mod -trimpath -o "$1/s23-webrtc" .' _ "$dir"
+    user bash "$here/s23-build.sh" video
     systemctl enable --now s23-native-udp.service
     ;;
   vision)
     # SHA-256 lock for model.gguf and mmproj.gguf. No unknown weight or GPU.
     [[ -e /etc/mag-stack/s23-vision.json ]] || install -m 0644 "$here/../install/templates/s23-vision.json" /etc/mag-stack/
+    cmp "$here/../install/templates/s23-vision.json" /etc/mag-stack/s23-vision.json
     user python3 -I "$here/vision.py"
+    rt=$home/.local/mag-coding-rt/3f8af15a76ac8675812e856da45454bafc90f12c
+    if ! user test -e "$rt/hip-gfx906"; then user ln -s hip "$rt/hip-gfx906"; fi
+    user test -x "$rt/hip-gfx906/bin/llama-server"
     jq -e '.model.backend=="cpu" and (.kern|length)==2' /etc/mag-stack/hardware.json >/dev/null
     manager enable --now s23-vision-model.service s23-watch.service
     ;;
   check)
-    for u in mag-hw-wacht.timer mag-absturz-bericht.timer s23-api.service s23-reconnect.service s23-frame-api.service s23-public.service s23-adb-watch.timer s23-native-udp.service; do
+    for u in mag-hw-wacht.timer mag-absturz-bericht.timer s23-api.service s23-reconnect.service s23-public.service s23-adb-watch.timer s23-native-udp.service; do
       systemctl is-active --quiet "$u" || { echo "$u inactive"; exit 1; }
     done
     for u in bambu-gateway s23-frames s23-vision-model s23-watch; do
       manager is-active --quiet "$u.service" || { echo "$u inactive"; exit 1; }
     done
-    for url in 4844/api/health 18767/health 8711/health 8710/status; do
+    user test -x "$home/.local/libexec/s23-native-udp/s23udp"
+    user test -s "$home/s23ctl/serial" || { echo 'Verify S23 pairing as chris'; exit 1; }
+    target=$(user cat "$home/s23ctl/serial")
+    [[ $(user adb -s "$target" get-state) == device ]]
+    [[ $(user adb -s "$target" shell getprop ro.serialno) == "$(sed -n 's/^S23_PHONE_SERIAL=//p' /etc/mag-stack/s23.env)" ]]
+    ss -H -4ltn 'sport = :4844' | grep -F '0.0.0.0:4844' >/dev/null
+    ss -H -4lun 'sport = :2021' | grep -F '0.0.0.0:2021' >/dev/null
+    for url in 4844/api/health 18767/health 8711/health; do
       curl --noproxy '*' -fsS --max-time 12 -o /dev/null "http://127.0.0.1:$url"
     done
     ;;

@@ -1,0 +1,206 @@
+{
+  "s23hid/s23fast.py": {
+    "source": "3576c1083fb693e0d7e346119444eab619249d6a8b2baebf250e3a8f69d06d6e",
+    "result": "9c092905a5461daf72d620acb2e90c389b5ba9590854b7c48c0ac117d49717c0",
+    "edits": [
+      [
+        6,
+        10,
+        [
+          "  /tap?x=&y=[&wait=0.4]        pointer glides there (visual) + exact touch tap\n"
+        ]
+      ],
+      [
+        11,
+        11,
+        [
+          "  /point?x=&y=                 move visible mouse pointer only (approx)\n"
+        ]
+      ],
+      [
+        21,
+        22,
+        []
+      ],
+      [
+        44,
+        46,
+        [
+          "            \"video=true\", \"audio=false\", \"control=true\", \"tunnel_forward=true\", \"max_size=800\",\n",
+          "            \"video_bit_rate=800000\", \"max_fps=15\", \"clipboard_autosync=false\", \"cleanup=false\",\n",
+          "            ],\n"
+        ]
+      ],
+      [
+        82,
+        88,
+        [
+          "            print(\"video ended\", repr(e), flush=True)\n",
+          "            return\n",
+          "    def jpeg(self, q=70):\n"
+        ]
+      ],
+      [
+        103,
+        183,
+        []
+      ],
+      [
+        203,
+        204,
+        [
+          "                img = q.get(\"img\", \"1\") == \"1\"; wait = fx(\"wait\", 0.4)\n"
+        ]
+      ],
+      [
+        205,
+        212,
+        [
+          "                elif cmd == \"tap\":\n",
+          "                    if q.get(\"pointer\", \"1\") == \"1\": c.point(fx(\"x\"), fx(\"y\"))\n",
+          "                    c.tap(fx(\"x\"), fx(\"y\"))\n"
+        ]
+      ],
+      [
+        213,
+        223,
+        [
+          "                elif cmd == \"point\": c.point(fx(\"x\"), fx(\"y\"))\n",
+          "                elif cmd == \"mclick\": c.click(q.get(\"btn\",\"left\"))\n",
+          "                elif cmd == \"mmove\": c.move(fx(\"dx\",0), fx(\"dy\",0), step=fx(\"step\",12), delay=fx(\"delay\",0.012))\n",
+          "                elif cmd == \"mgoto\":\n",
+          "                    c.goto(0, 0); c.move(fx(\"x\"), fx(\"y\"), step=fx(\"step\",12), delay=fx(\"delay\",0.012))\n",
+          "                elif cmd == \"mscroll\": c.scroll(int(fx(\"n\",0)))\n"
+        ]
+      ],
+      [
+        227,
+        227,
+        [
+          "                elif cmd == \"mjpeg\":\n",
+          "                    self.send_response(200)\n",
+          "                    self.send_header(\"Content-Type\", \"multipart/x-mixed-replace; boundary=frame\")\n",
+          "                    self.send_header(\"Cache-Control\", \"no-cache\")\n",
+          "                    self.end_headers()\n",
+          "                    try:\n",
+          "                        while True:\n",
+          "                            jpg = c.jpeg(q=55)\n",
+          "                            if jpg:\n",
+          "                                self.wfile.write(b\"--frame\\r\\nContent-Type: image/jpeg\\r\\nContent-Length: %d\\r\\n\\r\\n\" % len(jpg))\n",
+          "                                self.wfile.write(jpg); self.wfile.write(b\"\\r\\n\"); self.wfile.flush()\n",
+          "                            time.sleep(0.08)\n",
+          "                    except Exception:\n",
+          "                        return\n"
+        ]
+      ],
+      [
+        234,
+        239,
+        [
+          "                if not img: return self._send(200, json.dumps({\"ok\": cmd, \"ms\": int((time.time()-t0)*1000)}).encode(), \"application/json\")\n",
+          "                time.sleep(wait)\n",
+          "                self._send(200, c.jpeg(), \"image/jpeg\", {\"X-Action-ms\": str(int((time.time()-t0)*1000))})\n"
+        ]
+      ],
+      [
+        249,
+        250,
+        [
+          "            try: c.mouse(1, 0); time.sleep(0.03); c.mouse(-1, 0)\n"
+        ]
+      ]
+    ]
+  },
+  "s23hid/s23hid.py": {
+    "source": "e5b4d1ccf59832c1a81fa5422b9783ff8ea4fda685cf0ff61d90d3dc9e9df456",
+    "result": "f23f09ec60eabcdaebe86dd2dcd6ed3f2d3d8fd43d4e7dd7183e6f18cd9d1817",
+    "edits": [
+      [
+        12,
+        13,
+        [
+          "SERIAL = os.environ.get(\"S23_SERIAL\") or open(os.path.expanduser(\"~/s23ctl/serial\")).read().strip()\n",
+          "if not SERIAL: raise SystemExit(\"Pair S23 first\")\n"
+        ]
+      ]
+    ]
+  },
+  "s23ctl/s23d.py": {
+    "source": "38dc26529a1a7983885406f249459937020257100bebd35a92aebf599f310d13",
+    "result": "fcc4cf152900b005702b104be9e7fea8550922f79a47a61c7ba863006a119a6c",
+    "edits": [
+      [
+        3,
+        4,
+        [
+          "ADB=os.path.expanduser(\"/usr/bin/adb\"); SER=os.environ[\"S23_ADB_ADDRESS\"]\n"
+        ]
+      ],
+      [
+        55,
+        56,
+        [
+          "def kc(k):\n",
+          "    key = str(KEYS.get(str(k).lower(), k))\n",
+          "    if not key.isascii() or not key.isdigit():\n",
+          "        raise ValueError(\"Invalid key\")\n",
+          "    return key\n"
+        ]
+      ]
+    ]
+  },
+  "s23pub/s23pub.py": {
+    "source": "4a27d0394a5aaf9defc13b372811e5b685e6a72556b0a3b3c41133b44ffb36dd",
+    "result": "2bcb56e6ee481e669969408aebbcf8b0ca769cd2afc67cc5728fe2534e48a523",
+    "edits": [
+      [
+        2,
+        3,
+        [
+          "Listens 127.0.0.1:8720 (local only). Auth: 'Authorization: Bearer <token>'.\n"
+        ]
+      ],
+      [
+        12,
+        12,
+        [
+          "if len(TOKEN) < 32: raise RuntimeError(\"Invalid token\")\n"
+        ]
+      ],
+      [
+        92,
+        93,
+        [
+          "HELP = b\"\"\"s23pub endpoints (coords = real px 1080x2340; auth Bearer):\n"
+        ]
+      ],
+      [
+        116,
+        117,
+        [
+          "        tok = None; safe = u.path\n"
+        ]
+      ]
+    ]
+  },
+  "s23hid/h.sh": {
+    "source": "3e53be7e91b09c62b95239ef8bfcab03a7506e3a90aba7e65e56901ed9f9df0d",
+    "result": "3e53be7e91b09c62b95239ef8bfcab03a7506e3a90aba7e65e56901ed9f9df0d",
+    "edits": []
+  },
+  "s23hid/c.sh": {
+    "source": "091cc0c90417a9b90c63e67057d23249ab903d62ddfab96e403e738504a28fa7",
+    "result": "091cc0c90417a9b90c63e67057d23249ab903d62ddfab96e403e738504a28fa7",
+    "edits": []
+  },
+  "s23hid/s23go.py": {
+    "source": "822c5cf28fd1993920a34416ef70823f69dbb7f1b3ede8300041ae1e3179d743",
+    "result": "822c5cf28fd1993920a34416ef70823f69dbb7f1b3ede8300041ae1e3179d743",
+    "edits": []
+  },
+  "s23hid/s23ctl.sh": {
+    "source": "2317ce1b85f45190f77ef42611d9f87caf6949f2b5b7a106b864c949e45f1d14",
+    "result": "2317ce1b85f45190f77ef42611d9f87caf6949f2b5b7a106b864c949e45f1d14",
+    "edits": []
+  }
+}

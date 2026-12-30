@@ -26,6 +26,89 @@ teacher = module(INSTALL/'teacher-serve.py')
 inventory = module(INSTALL/'inventory.py')
 
 
+class Phone(unittest.TestCase):
+    def test_exact_model_pair(self):
+        manifest = json.loads((INSTALL/'templates/s23-vision.json').read_text())
+        self.assertEqual({name: (v['bytes'],v['sha256']) for name,v in manifest.items()}, {
+            'model.gguf': (2497281664, '66358cb18bb6b3b1b6675aa412c7a88ef01d228f481184d13668e5201c730a0a'),
+            'mmproj.gguf': (836180256, '256f3a43bd4205ffef48d6b92715e1e70b5b0e9aef06522584967513a9985331')})
+        for item in manifest.values():
+            self.assertIn('/resolve/1cd86afb9a95c410a6038ab3b40d8b578c892266/', item['url'])
+        unit = (OPS/'host/user/s23-vision-model.service').read_text()
+        self.assertIn(json.loads((OPS/'models/models.json').read_text())['runtime']['rev']+'/hip-gfx906/bin/llama-server', unit)
+        self.assertIn('ROCR_VISIBLE_DEVICES=2', unit)
+        self.assertIn('HIP_VISIBLE_DEVICES=0', unit)
+
+    def test_download_both_or_neither(self):
+        from hashlib import sha256
+        from unittest.mock import patch
+        vision = module(OPS/'host/vision.py')
+        data = json.loads((INSTALL/'templates/s23-vision.json').read_text())
+        for info in data.values():
+            info.update(bytes=2, sha256=sha256(b'ok').hexdigest())
+        with tempfile.TemporaryDirectory() as root:
+            folder = Path(root)
+            for bad in (b'no', b'short', b'ok'):
+                def download(args, check):
+                    p = Path(args[-2])
+                    p.write_bytes(bad if p.name=='mmproj.gguf' else b'ok')
+                with patch.object(vision.subprocess, 'run', side_effect=download):
+                    if bad == b'ok':
+                        vision.install(data, folder)
+                    else:
+                        with self.assertRaises(SystemExit):
+                            vision.install(data, folder)
+                        self.assertFalse(list(folder.iterdir()))
+            with patch.object(vision.subprocess, 'run', side_effect=AssertionError):
+                vision.install(data, folder)
+                (folder/'model.gguf').write_bytes(b'NO')
+                with self.assertRaises(SystemExit):
+                    vision.install(data, folder)
+                self.assertEqual((folder/'model.gguf').read_bytes(), b'NO')
+
+    def test_private_source_and_result_checked(self):
+        from hashlib import sha256
+        adapter = module(OPS/'host/restore-phone.py')
+        spec = {'source':sha256(b'a\nb\n').hexdigest(), 'result':sha256(b'a\nc\n').hexdigest(),
+                'edits':[[1,2,['c\n']]]}
+        with tempfile.TemporaryDirectory() as root:
+            src = Path(root)/'original'
+            src.mkdir()
+            (src/'tool.py').write_bytes(b'a\nb\n')
+            dest = Path(root)/'home'
+            for _ in range(2):
+                adapter.install(src, dest, {'scripts/tool.py':spec})
+            path = dest/'scripts/tool.py'
+            self.assertEqual(path.read_bytes(), b'a\nc\n')
+            self.assertEqual(path.stat().st_mode & 0o777, 0o700)
+            path.write_bytes(b'custom')
+            with self.assertRaises(SystemExit):
+                adapter.install(src, dest, {'scripts/tool.py':spec})
+            with self.assertRaises(ValueError):
+                adapter.render(b'changed', spec)
+            with self.assertRaises(ValueError):
+                adapter.render(b'a\nb\n', dict(spec, edits=[]))
+            self.assertEqual(path.read_bytes(), b'custom')
+
+    def test_original_manual_controller_and_native_watch(self):
+        host = OPS/'host'
+        install = (host/'install.sh').read_text()
+        assets = json.loads((host/'s23-files.json').read_text())
+        self.assertEqual(assets['s23hid/s23fast.py']['result'], '9c092905a5461daf72d620acb2e90c389b5ba9590854b7c48c0ac117d49717c0')
+        self.assertIn('82d1506f41b968ff3840c68054fadbe19ebfb6f1', install)
+        self.assertIn('4ebcbd8d149b6de86ebbf8642ab06dbaff264d11', install)
+        self.assertNotRegex(install, r's23-frame-api|8710/status|s23ctl\.sh start|s23-ws\.service')
+        self.assertIn('av==19.0.1 Pillow==12.3.0', install)
+        self.assertIn('gateway-firewall-reviewed', install)
+        self.assertIn('webrtc-watch.sh', (host/'system/s23-native-udp.service').read_text())
+        build = (host/'s23-build.sh').read_text()
+        self.assertIn('server 4.1 ', build)
+        self.assertIn('server 5.0.1 ', build)
+        self.assertIn('native/s23udp.c', build)
+        self.assertIn('aarch64-linux-android28-clang', build)
+        self.assertIn('native/integration_test.py', build)
+
+
 class Network(unittest.TestCase):
     def setUp(self):
         self.p = json.loads((OPS/'network/bambu.json').read_text())
@@ -108,7 +191,7 @@ class Network(unittest.TestCase):
 class Install(unittest.TestCase):
     def test_gateway_matches_health_probe_and_printer(self):
         config = (INSTALL/'templates/bambu-gateway.env').read_text().splitlines()
-        self.assertEqual(config, ['SERVER_HOST=127.0.0.1', 'SERVER_PORT=4844'])
+        self.assertEqual(config, ['SERVER_HOST=0.0.0.0', 'SERVER_PORT=4844'])
         printer, = json.loads((INSTALL/'templates/printers.json').read_text())
         self.assertEqual(printer['ip'], '192.168.237.10')
         self.assertFalse(printer['access_code'] or printer['serial'])

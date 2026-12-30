@@ -6,9 +6,9 @@ Wants=network-online.target
 UMask=0077
 Type=simple
 User=chris
-WorkingDirectory=/home/chris/.local/libexec/s23-native-udp
-ExecStart=/home/chris/.local/libexec/s23-native-udp/s23-webrtc
-Restart=on-failure
+WorkingDirectory=/home/chris/s23ctl
+ExecStart=/bin/bash /home/chris/s23ctl/webrtc-watch.sh
+Restart=always
 RestartSec=3
 NoNewPrivileges=true
 [Install]

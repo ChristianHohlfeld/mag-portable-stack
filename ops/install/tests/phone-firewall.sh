@@ -12,7 +12,7 @@ owner=$(id -u)
 rules=$(mktemp)
 trap 'rm -f "$rules"' EXIT
 sed "s/@OWNER_UID@/$owner/g" ops/host/s23-local.nft.in > "$rules"
-sudo unshare --net -- bash -eu - "$rules" "$owner" <<'NET'
+sudo unshare --net -- bash -seu -- "$rules" "$owner" <<'NET'
 ip link set lo up
 nft -c -f "$1"
 nft -f "$1"

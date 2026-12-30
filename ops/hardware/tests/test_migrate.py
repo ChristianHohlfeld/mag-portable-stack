@@ -18,7 +18,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from machine import REPO, Machine  # noqa: E402
 
-TOOLS = ("systemctl", "virsh", "apt-get", "apt-cache", "dpkg-query", "restic", "mountpoint", "modinfo", "curl", "ops-backup-system",
+TOOLS = ("df", "systemctl", "virsh", "apt-get", "apt-cache", "dpkg-query", "restic", "mountpoint", "modinfo", "curl", "ops-backup-system",
          "ops-models-build-runtime", "ops-hardware-build-gpu-runtime", "ops-models-install", "ops-health")
 OLD = ["bash", "openssh-server", "nvidia-driver-595-open", "nvidia-utils-595", "linux-modules-nvidia-595-open-generic", "nvidia-cuda-toolkit", "libnvidia-compute-595"]
 
@@ -175,10 +175,10 @@ class Migration(unittest.TestCase):
         self.migrate("hold", "--yes")
         self.assertFalse(list((h.root / "fake/active").glob("mag-model*")))
         self.assertEqual(h.read("/fake/vms"), "")
-        self.assertIn('en[op]*', h.read("/etc/netplan/90-mag-any-port.yaml"))
+        self.assertIn('en[ops]*', h.read("/etc/netplan/90-mag-any-port.yaml"))
         h.new_board(nvidia=False)
-        # First start on the new board: the room, but nothing that computes.
-        self.assertEqual({p.name for p in (h.root / "fake/active").iterdir()}, {"mag-120.service"})
+        # First start on the new board: the room and compute services stay down.
+        self.assertEqual({p.name for p in (h.root / "fake/active").iterdir()}, set())
         self.migrate("configure", fails="erst migrate.sh preflight")
         self.migrate("start", fails="kein Plan")
         self.assertIn("drivers --yes", self.migrate("preflight"))
@@ -260,6 +260,81 @@ class Migration(unittest.TestCase):
         self.flag("install", False)
         self.migrate("configure", "--backend", "hip", "--count", "3", fails="nichts geändert")
         self.assertEqual(plan, self.h.read("/etc/mag-stack/hardware.json"))
+
+    def teacher(self):
+        jobs = self.h.root / "var/lib/kern-lehrer/jobs"
+        jid = "11111111-2222-3333-4444-555555555555"
+        (jobs / jid).mkdir()
+        (jobs / "current.json").write_text(json.dumps({"id": jid}))
+        (jobs / jid / "job.json").write_text(json.dumps({"public": {
+            "id": jid, "state": "stopped", "interrupted": True, "build": "original"}}))
+        (jobs / jid / "learner.ckpt").write_bytes(b"saved")
+        (jobs / jid / "workers.json").write_text('{"workers":56}')
+        binary = self.h.root / "opt/kern-lehrer/build-hip"
+        binary.mkdir()
+        (binary / "BUILD").write_text("original")
+        return jobs / jid
+
+    def test_one_m10_two_boots_and_separate_teacher_unlock(self):
+        self.flag("space")
+        self.migrate("check", "--local-only", fails="nur 5 GB frei")
+        self.flag("space", False)
+        self.teacher()
+        self.flag("target")
+        h = self.h
+        timer = h.root / "fake/active/mag-lehrer-update.timer"
+        timer.touch()
+        self.migrate("prepare", "--yes")
+        self.assertFalse(timer.exists())
+        self.assertTrue(h.exists("/fake/autostart-disabled"))
+        self.assertTrue(h.exists("/etc/systemd/system.control/mag-lehrer-update.service.d/95-mag-move.conf"))
+        self.migrate("kern", "--yes", fails="angehalten")
+        h.new_board(nvidia=False, m10=1, nvme=1)
+        self.assertIn("4 von 4", self.migrate("preflight"))
+        self.migrate("drivers", "--yes")
+        h.boot(3)
+        h.driver()
+        self.assertIn("4 von 4", self.migrate("preflight"))
+        self.migrate("runtime")
+        self.migrate("configure")
+        self.migrate("start")
+        self.assertFalse(h.exists("/fake/autostart-disabled"))
+        self.assertTrue(h.exists("/etc/mag-stack/kern-hold"))
+        self.migrate("kern", "--yes", fails="erst accept")
+        self.assertIn("Kern-Kopie", self.migrate("accept"))
+        self.migrate("kern", "--yes")
+        self.assertFalse(h.exists("/etc/mag-stack/kern-hold"))
+        self.assertFalse(timer.exists())
+        self.migrate("updates", "--yes")
+        self.assertTrue(timer.exists())
+        self.assertNotIn("systemctl stop mag-lehrer.service", self.calls())
+
+    def test_busy_or_damaged_teacher_is_never_restarted(self):
+        job = self.teacher()
+        active = self.h.root / "fake/active/mag-lehrer.service"
+        active.touch()
+        self.migrate("backup", "--local-only", fails="aktiv oder unbekannt")
+        self.assertTrue(active.exists())
+        active.unlink()
+        self.migrate("backup", "--local-only")
+        (job / "learner.ckpt").write_bytes(b"bad")
+        self.migrate("hold", "--yes", fails="weicht")
+        self.assertTrue(self.h.exists("/etc/mag-stack/kern-hold"))
+        self.assertNotIn("systemctl stop mag-lehrer.service", self.calls())
+
+    def test_vm_failure_and_model_cpuset_restore(self):
+        conf = self.h.root / "etc/systemd/system/mag-model@lena.service.d/20-cpu-numa.conf"
+        conf.parent.mkdir(parents=True)
+        conf.write_text("original")
+        self.flag("virsh")
+        self.migrate("backup", "--local-only", fails="failure: virsh")
+        self.flag("virsh", False)
+        self.migrate("backup", "--local-only")
+        self.migrate("hold", "--yes")
+        conf.write_text("changed")
+        self.run_("rollback.sh", "old", "--yes")
+        self.assertEqual(conf.read_text(), "original")
+        self.assertFalse(self.h.exists("/fake/autostart-disabled"))
 
     def test_bad_hardware_stops_before_anything_is_activated(self):
         self.to_the_new_board(mi50=2, ram=256, nvme=0)

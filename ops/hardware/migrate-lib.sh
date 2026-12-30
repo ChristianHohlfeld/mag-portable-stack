@@ -8,7 +8,7 @@ HOLD_DROPIN=10-mag-hold.conf
 NETPLAN=/etc/netplan/90-mag-any-port.yaml
 # What computes on cards or on the model's cores. Everything else (room, nginx,
 # Gitea, Tailscale) comes up on any hardware.
-HELD=(mag-modeld.service mag-model@lena.service mag-idol.service mag-h3d.service)
+HELD=(mag-120.service mag-cpu-tune.service mag-modeld.service mag-model@lena.service mag-idol.service mag-h3d.service)
 NV_HEADLESS=nvidia-headless-no-dkms-580
 NV_PACKAGES='^(lib)?nvidia-.*-[0-9]{3}(-|$)|^libnvidia-.*-[0-9]{3}$|^linux-(modules|objects|signatures)-nvidia-|^xserver-xorg-video-nvidia-'
 STATE=$R/var/lib/mag-hardware
@@ -23,6 +23,8 @@ else
   [[ $EUID == 0 ]] || stop 'nur als root (sudo).'
 fi
 install -d -m 0755 "$STATE" "$STATE/done"
+
+source "$HERE/move-guards.sh"
 
 lock() { exec 8>"$STATE/.lock"; flock -n 8 || stop 'eine andere Phase läuft gerade.'; }
 done_() { date -u +%FT%TZ > "$STATE/done/$1"; }
@@ -84,6 +86,7 @@ tool() {
 }
 save_config() {
   install -d -m 0755 "$1"
+  save_numa "$1"
   local f
   for f in /etc/mag-stack/hardware.json /etc/mag-stack/hardware.env "$LIB/models.json"; do
     if [[ -e $R$f ]]; then cp -a "$R$f" "$1/$(basename "$f")"; fi
@@ -92,6 +95,7 @@ save_config() {
 # A saved configuration back in its place: with its plan, or without one.
 put_config() {
   local from=$1 f
+  restore_numa "$from"
   for f in hardware.json hardware.env; do
     if [[ -e $from/$f ]]; then cp -a "$from/$f" "$R/etc/mag-stack/$f"; else rm -f "$R/etc/mag-stack/$f"; fi
   done
@@ -108,6 +112,7 @@ put_config() {
 
 drop_hold() {
   local u
+  vision_guard release
   rm -f "$R$HOLD"
   for u in "${HELD[@]}"; do
     rm -f "$R$CONTROL/$u.d/$HOLD_DROPIN"
@@ -127,6 +132,7 @@ start_all() {
     case $u in mag-120.service|mag-modeld.service|mag-model@*|mag-idol.service|mag-h3d.service|mag-cpu-tune.service|*@.service) continue ;; esac
     systemctl try-restart "$u" || echo "WARN: $u" >&2
   done
+  restore_vm_boot
   systemctl restart mag-modeld.service
   for u in mag-h3d.service mag-idol.service mag-120.service; do
     if ! systemctl is-enabled --quiet "$u"; then continue; fi

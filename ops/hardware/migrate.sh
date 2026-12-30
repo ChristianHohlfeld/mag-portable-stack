@@ -3,6 +3,7 @@
 # moves with it; no service is edited by hand. Root, on the host itself.
 #
 #   before the conversion, on the old hardware
+#     migrate.sh prepare --yes         local check, recovery copy and hold (no other disk)
 #     migrate.sh check                 what is missing for the move (reads only)
 #     migrate.sh backup                the whole host with models and Kern's data to another disk
 #     migrate.sh check|backup --local-only
@@ -74,6 +75,8 @@ p_backup() {
   (( local_only )) || [[ -n $(backup_target) ]] || stop 'kein Ziel auf einem anderen Datenträger (migrate.sh check sagt, wie).'
   if on_new_hardware; then stop 'das ist schon die neue Hardware; der Stand davor wird nicht überschrieben.'; fi
   # The state before, as files of its own: what rollback.sh puts back.
+  [[ ! -e $R$HOLD ]] || stop 'bereits angehalten, vorherigen Stand behalten'
+  guard_kern
   local new="$STATE/before.next"
   rm -rf "$new"; install -d -m 0700 "$new"
   hw detect > "$new/hardware.json"
@@ -85,11 +88,13 @@ p_backup() {
   dpkg-query -W -f '${db:Status-Abbrev} ${Package}\n' | awk '$1 == "ii" {print $2}' > "$new/packages.txt"
   grep -E "$NV_PACKAGES" "$new/packages.txt" > "$new/nvidia-packages.txt" || :
   local d
-  for d in $(virsh -q list --all --name | grep '^magbot-' || :); do virsh dumpxml --inactive "$d" > "$new/$d.xml"; done
+  local domains; domains=$(vms --all)
+  for d in $domains; do virsh dumpxml --inactive "$d" > "$new/$d.xml"; done
   local bin; bin=$(runtime_bin)
+  save_numa "$new"
   [[ ! -x $bin/llama-server ]] || cp -a "$bin" "$new/runtime-bin"
+  save_kern "$new"
   if (( local_only )); then
-    # Only what rollback.sh needs, on this disk; no checksums of Kern's data (gigabytes).
     date -u +%FT%TZ > "$new/local-only"
     keep_before "$new"
     done_ backup
@@ -117,6 +122,8 @@ keep_before() {
   local old
   if [[ -e $STATE/before ]]; then old="$STATE/before.$(date +%Y%m%d-%H%M%S)"; mv "$STATE/before" "$old"; echo "älterer Stand: $old"; fi
   mv "$1" "$STATE/before"
+  for p in hold preflight drivers runtime configure start accept; do undone "$p"; done
+  rm -f "$STATE/counts.json"
 }
 
 p_hold() {
@@ -125,6 +132,8 @@ p_hold() {
   ! training || stop 'ein Kern-Training läuft.'
   ! idol_busy || stop 'Idol rechnet oder hat Wartende; ein Auftrag geht vor.'
   confirm 'Damit enden Raum, Bots, Modell und Idol, bis der Rechner umgebaut ist.'
+  guard_kern
+  verify_kern "$STATE/before"
   # Off at the next start, whatever hardware is there then: the plan is not made yet.
   install -d "$R/etc/mag-stack"
   date -u +%FT%TZ > "$R$HOLD"
@@ -133,37 +142,74 @@ p_hold() {
     install -d "$R$CONTROL/$u.d"
     printf '# ops/hardware/migrate.sh hold\n[Unit]\nConditionPathExists=!%s\n' "$HOLD" > "$R$CONTROL/$u.d/$HOLD_DROPIN"
   done
+  vision_guard hold
   # A new board has other interface names: any cabled port gets an address. It
   # is read at the next start; the network of now is not touched.
   if [[ -d $R/etc/netplan ]]; then
+    [[ ! -e $R$NETPLAN ]] || grep -q '^# ops/hardware/migrate.sh hold:' "$R$NETPLAN" || stop "$NETPLAN ist fremd"
     printf '%s\n' '# ops/hardware/migrate.sh hold: the ports of another board. rollback.sh removes it.' \
-      'network:' '  version: 2' '  ethernets:' '    zz-mag-any-port:' '      match: {name: "en[op]*"}' '      dhcp4: true' '      optional: true' > "$R$NETPLAN"
+      'network:' '  version: 2' '  ethernets:' '    zz-mag-any-port:' '      match: {name: "en[ops]*"}' '      dhcp4: true' '      optional: true' > "$R$NETPLAN"
     chmod 600 "$R$NETPLAN"
+    if [[ -z $R ]]; then netplan generate; fi
   fi
   systemctl daemon-reload
   # As at a power-off: the switches Chris set on the page stay as they are.
-  systemctl stop mag-120.service
   for u in "${HELD[@]}"; do systemctl stop "$u"; done
-  local d left
-  for d in $(virsh -q list --name | grep '^magbot-' || :); do virsh shutdown "$d" >/dev/null; done
-  for _ in $(seq 1 60); do left=$(virsh -q list --name | grep '^magbot-' || :); [[ -n $left ]] || break; sleep "${MAG_MIGRATE_WAIT:-2}"; done
-  [[ -z $left ]] || stop "VMs laufen noch: $left (die Dienste sind angehalten; virsh shutdown wiederholen)"
-  left=$(virsh -q list --all --with-managed-save --name | grep '^magbot-' || :)
-  [[ -z $left ]] || stop "eingefrorene VM-Zustände passen nicht zu einem anderen Prozessor: $left (einmal starten und herunterfahren)"
+  quiet_vms
   done_ hold
   echo 'Angehalten. Jetzt den Rechner herunterfahren und umbauen.'
   echo 'Danach: migrate.sh preflight. Doch nicht umbauen: migrate.sh release.'
 }
 
+p_prepare() {
+  confirm 'Sperrt den Wiederanlauf und hält MAG an.'
+  local_only=1
+  p_check
+  p_backup
+  keep_counts --mi50 3 --m10 4
+  p_hold
+}
+
+p_kern() {
+  confirm 'Erlaubt den separaten Lehrerstart ohne Update.'
+  [[ -e $R$KLOCK && ! -e $R$HOLD ]] || stop 'Lehrer nicht gesperrt oder MAG noch angehalten'
+  if on_new_hardware; then
+    is_done accept || stop 'erst accept'
+    jq -e '.ok' "$R/run/mag-hw/status.json" >/dev/null || stop 'Hardware prüfen'
+    jq -e '.kern | length == 2' "$R/etc/mag-stack/hardware.json" >/dev/null || stop 'Kern braucht zwei MI50'
+  fi
+  kern_idle
+  verify_kern "$STATE/before"
+  unlock "$KLOCK" mag-lehrer.service
+  echo 'Lehrer freigegeben. Erst jetzt manuell starten, Iteration im Log prüfen, danach updates --yes.'
+}
+
+p_updates() {
+  confirm 'Erlaubt automatische Lehrerupdates.'
+  [[ ! -e $R$KLOCK && ! -e $R$HOLD && -e $R$ULOCK ]] || stop 'erst Lehrer prüfen'
+  unlock "$ULOCK" mag-lehrer-update.service mag-lehrer-update.timer
+  if [[ -e $STATE/resume-timer ]]; then
+    systemctl start mag-lehrer-update.timer
+    rm -f "$STATE/resume-timer"
+  fi
+}
+
 p_release() {
   ! on_new_hardware || stop 'andere Hardware als vor dem Umbau: migrate.sh configure, dann start.'
   drop_hold
-  rm -f "$R$NETPLAN"
+  remove_netplan
   start_all
 }
 
 p_preflight() {
-  if [[ ! -e $R/proc/driver/nvidia/version ]] && [[ $(expected m10) != 0 ]]; then
+  local m10 mi50 i
+  m10=$(expected m10); mi50=$(expected mi50)
+  [[ " $* " == *" --m10 "* ]] || set -- "$@" --m10 "$m10"
+  [[ " $* " == *" --mi50 "* ]] || set -- "$@" --mi50 "$mi50"
+  local -a opts=("$@")
+  for i in "${!opts[@]}"; do if [[ ${opts[i]} == --m10 ]]; then m10=${opts[i+1]:-}; fi; done
+  undone preflight
+  if [[ ! -e $R/proc/driver/nvidia/version && $m10 != 0 ]]; then
     echo '(Der NVIDIA-Treiber ist noch nicht geladen: die M10 werden am Bus gezählt. Nach „drivers“ noch einmal prüfen.)'
     set -- "$@" --bus-only
   fi
@@ -225,7 +271,9 @@ p_runtime() {
     [[ $backend != hip || ! -x $R/usr/local/lib/mag-idol/power-cap.sh ]] || "$R/usr/local/lib/mag-idol/power-cap.sh"
     devices=$(hw detect | jq -r --arg k "$kind" '[.gpus[] | select(.kind == $k and .ready) | .pci] | join(",")')
     [[ -n $devices ]] || stop "keine bereite Karte für $backend"
-    mapfile -t env_ < <(hw resolve --backend "$backend" --devices "$devices")
+    local resolved
+    resolved=$(hw resolve --backend "$backend" --devices "$devices") || stop 'GPU-Zuordnung fehlgeschlagen'
+    mapfile -t env_ <<< "$resolved"
     out="$STATE/probe-$backend.jsonl"
     owner env "${env_[@]}" "$(runtime_bin "$backend")/gpu-probe" "${MAG_PROBE_MIB:-0}" | tee "$out" || stop "eine Karte hat den Speichertest nicht bestanden ($out)"
     [[ $(jq -s 'map(select(.ok)) | length' "$out") == $(tr ',' '\n' <<<"$devices" | wc -l) ]] || stop "nicht jede Karte wurde geprüft ($out)"
@@ -250,7 +298,7 @@ p_configure() {
   python3 -I "$HERE/units.py" apply --root "${R:-/}"
   systemctl daemon-reload
   systemctl enable mag-hw.service
-  MAG_REPLACE_MODEL_CONFIG=lena tool ops/models/install.sh
+  MAG_REPLACE_MODEL_CONFIG=placement tool ops/models/install.sh
   "$R/usr/local/bin/magbot" pin-all
   trap - EXIT
   rm -f "$STATE/plan.next"
@@ -276,6 +324,7 @@ p_start() {
 
 p_accept() {
   local bad=0 out="$STATE/accept.txt"
+  undone accept
   row() { printf '%-5s %s\n' "$1" "$2"; [[ $1 != FAIL ]] || bad=1; }
   accept_rows() {
     local m plan="$R/etc/mag-stack/hardware.json"
@@ -290,7 +339,9 @@ p_accept() {
     if jq -e '.restart_pending == false' <<<"$m" >/dev/null 2>&1; then row ok 'läuft mit der installierten Konfiguration'; else row FAIL 'das Modell läuft noch mit der vorigen Konfiguration'; fi
     local slots; slots=$(curl --noproxy '*' -fsS --max-time 10 "http://127.0.0.1:$(jq -r .port <<<"$m")/slots" 2>/dev/null | jq length 2>/dev/null || echo 0)
     if [[ $slots == "$(jq -r .slots <<<"$m")" ]]; then row ok "$slots Bot-Plätze antworten"; else row FAIL "$slots Bot-Plätze antworten"; fi
-    if [[ ! -s $STATE/before/kern.sha256 ]]; then row OPEN 'Kern-Daten: keine Prüfsummen von vorher'
+    if [[ -d $STATE/before/recovery && -e $R$KLOCK ]]; then
+      if (verify_kern "$STATE/before"); then row ok 'Kern-Kopie und Trainer geprüft'; else row FAIL 'Kern-Stand abweichend'; fi
+    elif [[ ! -s $STATE/before/kern.sha256 ]]; then row OPEN 'Kern-Daten: keine Prüfsummen von vorher'
     elif sha256sum --quiet -c "$STATE/before/kern.sha256" >/dev/null 2>&1; then row ok "Kern-Daten unverändert ($(wc -l < "$STATE/before/kern.sha256") Dateien)"
     else row WARN 'Kern-Daten sind nicht mehr die von vorher (nach einem neuen Training ist das so; sonst aus der Sicherung prüfen)'; fi
     [[ ! -e $STATE/before/local-only ]] || row OPEN "$NO_BACKUP"
@@ -329,6 +380,8 @@ p_bench() {
 
 p_status() {
   local p
+  [[ ! -e $R$KLOCK ]] || echo "Kern-Lehrer gesperrt"
+  [[ ! -e $R$ULOCK ]] || echo "Lehrer-Updates gesperrt"
   for p in backup hold preflight drivers runtime configure start accept; do
     if is_done "$p"; then
       echo "erledigt  $p ($(cat "$STATE/done/$p"))$([[ $p != backup || ! -e $STATE/before/local-only ]] || echo ', nur lokal: keine Sicherung')"
@@ -342,8 +395,11 @@ p_status() {
 }
 
 case $verb in
-  check|backup|hold|preflight|drivers|runtime|configure|start|accept|bench|release|status)
+  prepare|kern|updates|check|backup|hold|preflight|drivers|runtime|configure|start|accept|bench|release|status)
     [[ $verb == status || $verb == check || $verb == bench ]] || lock
+    case $verb in
+      drivers|runtime|configure|start|release|bench) kern_idle ;;
+    esac
     "p_$verb" ${rest[@]+"${rest[@]}"} ;;
   *) sed -n '2,29p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

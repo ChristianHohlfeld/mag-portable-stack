@@ -1,0 +1,141 @@
+# Sourced after migrate-lib.sh. Never stop or restart a running trainer.
+KLOCK=/etc/mag-stack/kern-hold
+ULOCK=/etc/mag-stack/update-hold
+KUNITS=(mag-lehrer.service mag-lehrer-update.service mag-lehrer-update.timer)
+NUMA_FILE=/etc/systemd/system/mag-model@lena.service.d/20-cpu-numa.conf
+
+condition() {
+  local dir=$R$CONTROL/$1.d file=$R$CONTROL/$1.d/95-mag-move.conf
+  install -d "$dir"
+  if [[ -e $file ]]; then grep -qxF "ConditionPathExists=!$2" "$file" || stop "$file existiert bereits"; return; fi
+  printf '# MAG move\n[Unit]\nConditionPathExists=!%s\n' "$2" > "$file"
+}
+unlock() {
+  local marker=$1 u file
+  shift
+  for u in "$@"; do
+    file="$R$CONTROL/$u.d/95-mag-move.conf"
+    if [[ -f $file ]] && grep -qxF "ConditionPathExists=!$marker" "$file"; then rm -f "$file"; fi
+  done
+  rm -f "$R$marker"
+  systemctl daemon-reload
+}
+
+# guard only inhibits future starts. The operator decides when the job has finished.
+guard_kern() {
+  local u
+  [[ -e $R/etc/systemd/system/mag-lehrer.service || -d $R/opt/kern-lehrer/build-hip || -e $R/var/lib/kern-lehrer/jobs/current.json ]] || return 0
+  install -d "$R/etc/mag-stack"
+  touch "$R$KLOCK" "$R$ULOCK"
+  condition mag-lehrer.service "$KLOCK"
+  for u in "${KUNITS[@]:1}"; do condition "$u" "$ULOCK"; done
+  systemctl daemon-reload
+  if systemctl is-active --quiet mag-lehrer-update.timer; then
+    touch "$STATE/resume-timer"
+    systemctl stop mag-lehrer-update.timer
+  fi
+  kern_idle
+}
+
+kern_idle() {
+  ! training || stop 'ein Kern-Training läuft.'
+  [[ -e $R$KLOCK ]] || return 0
+  for unit in mag-lehrer-update.service mag-lehrer.service; do
+    case "$(systemctl show "$unit" -p ActiveState --value)" in
+      inactive|failed) ;;
+      *) stop "$unit ist aktiv oder unbekannt. Lauf abwarten, Lehrer kontrolliert beenden. Keine automatische Unterbrechung." ;;
+    esac
+  done
+}
+
+# A local safety copy against a bad resume, never a backup against disk failure.
+save_kern() {
+  local dst=$1 src
+  kern_idle
+  for src in /var/lib/kern-lehrer/jobs /opt/kern-lehrer/build-hip; do
+    [[ -d $R$src ]] || continue
+    install -d -m 0700 "$dst/recovery$(dirname "$src")"
+    cp -a --reflink=auto "$R$src" "$dst/recovery$src"
+  done
+  if [[ -d $dst/recovery ]]; then
+    (cd "$dst/recovery" && find . -type f -print0 | sort -z | xargs -0r sha256sum) > "$dst/recovery.sha256"
+    verify_kern "$dst"
+  fi
+}
+verify_kern() {
+  local dst=$1
+  [[ -d $dst/recovery ]] || return 0
+  [[ -f $dst/recovery.sha256 ]] || stop 'Prüfsummen fehlen'
+  if [[ -s $dst/recovery.sha256 ]]; then
+    (cd "$dst/recovery" && sha256sum --quiet -c ../recovery.sha256) || stop 'Kern-Kopie beschädigt'
+    (cd "${R:-/}" && sha256sum --quiet -c "$dst/recovery.sha256") || stop 'Kern-Stand weicht von der Kopie ab'
+  fi
+  python3 -I "$HERE/check-kern.py" "${R:-/}" || stop 'Kern-Stand prüfen'
+}
+
+vms() {
+  local list
+  list=$(virsh -q list "$@" --name) || return 1
+  awk '/^magbot-[a-zA-Z0-9_-]+$/' <<<"$list"
+}
+quiet_vms() {
+  local d left
+  if [[ ! -e $STATE/vm-autostart ]]; then
+    vms --all --autostart > "$STATE/vm-autostart.next"
+    mv "$STATE/vm-autostart.next" "$STATE/vm-autostart"
+  fi
+  while read -r d; do [[ -z $d ]] || virsh autostart "$d" --disable; done < "$STATE/vm-autostart"
+  left=$(vms)
+  for d in $left; do virsh shutdown "$d" >/dev/null; done
+  for _ in $(seq 1 60); do left=$(vms); [[ -n $left ]] || break; sleep "${MAG_MIGRATE_WAIT:-2}"; done
+  [[ -z $left ]] || stop "VMs laufen noch: $left (virsh shutdown wiederholen)"
+  left=$(vms --all --with-managed-save)
+  [[ -z $left ]] || stop "eingefrorene VM-Zustände: $left (auf dem ursprünglichen Prozessor starten und sauber herunterfahren)"
+}
+restore_vm_boot() {
+  local d
+  [[ -e $STATE/vm-autostart ]] || return 0
+  while read -r d; do [[ -z $d ]] || virsh autostart "$d"; done < "$STATE/vm-autostart"
+  rm -f "$STATE/vm-autostart"
+}
+
+# Snapshot the model unit's cpuset separately. units.py owns only system.control.
+save_numa() {
+  if [[ -e $R$NUMA_FILE ]]; then cp -a "$R$NUMA_FILE" "$1/numa.conf"; else touch "$1/no-numa"; fi
+}
+restore_numa() {
+  if [[ -f $1/numa.conf ]]; then
+    install -D -m 0644 "$1/numa.conf" "$R$NUMA_FILE"
+  elif [[ -e $1/no-numa ]]; then rm -f "$R$NUMA_FILE"; fi
+}
+
+remove_netplan() {
+  if [[ -f $R$NETPLAN ]] && grep -q '^# ops/hardware/migrate.sh hold:' "$R$NETPLAN"; then
+    rm -f "$R$NETPLAN"
+  fi
+}
+
+# A user service can come back with linger or on the owner's next login.
+# Avoid changing its enabled state. Never kill a user job.
+vision_guard() {
+  local mode=$1 dir=$R/etc/systemd/user/s23-vision-model.service.d
+  local file=$dir/95-mag-move.conf
+  [[ -z $R ]] || return 0
+  source "$REPO/ops/host.sh"
+  local uid
+  uid=$(id -u "$MAG_OWNER")
+  local -a manager=(sudo -u "$MAG_OWNER" -H env "XDG_RUNTIME_DIR=/run/user/$uid" systemctl --user)
+  if [[ $mode == hold ]]; then
+    install -d "$dir"
+    [[ ! -e $file ]] || grep -qxF '# MAG move' "$file" || stop "$file existiert bereits"
+    printf '# MAG move\n[Unit]\nConditionPathExists=!%s\n' "$HOLD" > "$file"
+  elif [[ -f $file ]] && grep -qxF '# MAG move' "$file"; then
+    rm -f "$file"
+  fi
+  if [[ -S /run/user/$uid/bus ]]; then
+    "${manager[@]}" daemon-reload
+    if [[ $mode == hold ]] && "${manager[@]}" is-active --quiet s23-vision-model.service; then
+      stop 's23-vision-model aktiv. Als Eigentümer kontrolliert stoppen, hold wiederholen.'
+    fi
+  fi
+}

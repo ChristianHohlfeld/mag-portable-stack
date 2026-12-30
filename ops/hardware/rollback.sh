@@ -37,6 +37,7 @@ old() {
   ! training || stop 'ein Kern-Training läuft.'
   ! idol_busy || stop 'Idol rechnet oder hat Wartende.'
   [[ ${1:-} == --yes ]] || stop 'das vergisst den Hardware-Plan. Mit --yes bestätigen.'
+  guard_kern
   local away=0 u
   if on_new_hardware; then
     away=1
@@ -47,11 +48,14 @@ old() {
       printf '# ops/hardware/rollback.sh\n[Unit]\nConditionPathExists=!%s\n' "$HOLD" > "$R$CONTROL/$u.d/$HOLD_DROPIN"
     done
     systemctl daemon-reload
-    for u in "${HELD[@]}"; do systemctl stop "$u"; done
   fi
+  if (( away )); then vision_guard hold; fi
+  for u in "${HELD[@]}"; do systemctl stop "$u"; done
+  quiet_vms
   local was; was=$(mktemp -d)
   cp "$before/files$LIB/models.json" "$was/models.json"
   if [[ -e $before/files/etc/mag-stack/hardware.json ]]; then cp "$before"/files/etc/mag-stack/hardware.{json,env} "$was/"; fi
+  restore_numa "$before"
   put_config "$was"
   rm -rf "$was"
   if [[ -x $before/runtime-bin/llama-server ]]; then
@@ -67,7 +71,7 @@ old() {
     echo 'herunterfahren, zurückbauen, dann migrate.sh release.'
   else
     drop_hold
-    rm -f "$R$NETPLAN"
+    remove_netplan
     start_all
     echo 'Der Rechner läuft wieder wie vor dem Umbau.'
   fi

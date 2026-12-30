@@ -14,8 +14,8 @@ set -euo pipefail
 SOURCE="$(cd -- "$(dirname -- "$0")/.." && pwd)"
 [[ $EUID == 0 ]] || { echo 'Run with sudo' >&2; exit 1; }
 check_training() {
-  if [[ -e /run/mag-lehrer-exclusive.json ]]; then
-    echo 'Trainingslauf aktiv. MAG-Deployment zurückgestellt.' >&2
+  if [[ -e /run/mag-lehrer-exclusive.json || -e /etc/mag-stack/hardware-hold || -e /etc/mag-stack/kern-hold ]]; then
+    echo 'Training oder Umzug aktiv. MAG-Deployment zurückgestellt.' >&2
     exit 75
   fi
 }

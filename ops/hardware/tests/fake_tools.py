@@ -87,6 +87,8 @@ def systemctl():
             active(u, False)
             if u == "mag-model@lena.service":
                 (FAKE / "running.json").unlink(missing_ok=True)
+    elif verb == "show" and "ActiveState" in args:
+        print("active" if active(units[0]) else "inactive")
     elif verb == "is-active":
         sys.exit(0 if active(units[0]) else 3)
 
@@ -94,7 +96,14 @@ def systemctl():
 def virsh():
     line = " ".join(args)
     vms = FAKE / "vms"
-    if "shutdown" in args:
+    broken("virsh")
+    if "autostart" in args:
+        p = FAKE / "autostart-disabled"
+        p.touch() if "--disable" in args else p.unlink(missing_ok=True)
+    elif "--autostart" in args:
+        if not (FAKE / "autostart-disabled").exists():
+            print("magbot-agent1")
+    elif "shutdown" in args:
         if not (FAKE / "break/vm-stays").exists():
             vms.write_text("")
     elif "dumpxml" in args:
@@ -166,6 +175,8 @@ elif name == "virsh":
     virsh()
 elif name == "apt-get":
     apt_get()
+elif name == "df":
+    print("Avail\n" + ("5G" if (FAKE / "break/space").exists() else "900G"))
 elif name == "apt-cache":
     print("  Candidate: 580.196.07")
 elif name == "dpkg-query":

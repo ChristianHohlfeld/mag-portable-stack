@@ -38,8 +38,10 @@ case $1 in
       [[ -s $f && ! -L $f && $(stat -c '%u:%a' "$f") == "$uid:600" ]] || { echo "Provision $f (chris 0600)"; exit 1; }
     done
     grep -qx 'SERVER_HOST=127.0.0.1' "$dir/env"
+    grep -qx 'SERVER_PORT=4844' "$dir/env"
     user jq -e 'length>0 and all(.[];(.access_code|length)>0 and (.serial|length)>0 and .ip=="192.168.237.10")' "$dir/data/printers.json" >/dev/null
     manager enable --now bambu-gateway.service
+    curl --noproxy '*' -fsS --retry 8 --retry-connrefused --retry-delay 2 --max-time 10 -o /dev/null http://127.0.0.1:4844/api/health
     ;;
   phone)
     cfg=/etc/mag-stack/s23.env
@@ -54,7 +56,6 @@ case $1 in
     done
     user bash -ec 'umask 077; set -C; [[ -e ~/s23pub/token ]] || openssl rand -hex 32 > ~/s23pub/token'
     install -m 0644 "$here"/../../devices/s23/systemd/s23-*.service "$here"/system/*.{service,timer} /etc/systemd/system/
-    install -D -m 0644 "$here/system/s23-api.service.d/10-mag-schutz.conf" /etc/systemd/system/s23-api.service.d/10-mag-schutz.conf
     for u in s23-api s23-reconnect s23-native-udp; do
       install -d /etc/systemd/system/$u.service.d
       printf '[Service]\nUMask=0077\nEnvironmentFile=%s\n' "$cfg" > "/etc/systemd/system/$u.service.d/80-profile.conf"
@@ -86,7 +87,7 @@ case $1 in
     for u in bambu-gateway s23-frames s23-vision-model s23-watch; do
       manager is-active --quiet "$u.service" || { echo "$u inactive"; exit 1; }
     done
-    for url in 18767/health 8711/health 8710/status; do
+    for url in 4844/api/health 18767/health 8711/health 8710/status; do
       curl --noproxy '*' -fsS --max-time 12 -o /dev/null "http://127.0.0.1:$url"
     done
     ;;

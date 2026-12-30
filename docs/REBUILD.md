@@ -107,10 +107,10 @@ Der alte isolierte Hotspot bleibt inaktiv.
   Git. `~/bambu-gateway/env` und `~/bambu-gateway/data/printers.json` gehören
   chris mit 0600. Vorlagen `bambu-gateway.env` und `printers.json` nutzen.
   Seriennummer und Drucker-Zugangscode nur vor Ort eintragen. Das Gateway
-  bleibt auf Loopback. Die Prüfung mit einem echten Druckauftrag steht aus.
+  bleibt auf 127.0.0.1:4844. Der Installer prüft /api/health. Die Prüfung mit einem echten Druckauftrag steht aus.
 - `/etc/mag-stack/s23.env` aus der Vorlage anlegen (root 0600), Telefon per
   ADB als chris koppeln und Tailscale-Origin für 8443 prüfen. Die Bridge wird
-  aus `ChristianHohlfeld/mag-s23-remote@4ebcbd8` mit dem Git-Lesezugang
+  aus `ChristianHohlfeld/mag-s23-remote@4ebcbd8` mit dem privaten Git-Lesezugang
   von chris gebaut. Der originale Binärstand war nicht im Paket.
   Nur die Bridge bauen, kein fremdes Deploy-Skript ausführen. Der Gegenpart
   auf dem Telefon und die Autorisierung bleiben extern.

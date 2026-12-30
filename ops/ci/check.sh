@@ -11,6 +11,21 @@ scripts=(ops/deploy.sh ops/rollback.sh ops/health.sh ops/build-targets.sh ops/pr
 for f in "${scripts[@]}"; do bash -n "$f"; done
 python3 -m py_compile ops/host/*.py ops/host/monitor/*.py ops/host/phone/*/*.py ops/network/*.py ops/install/*.py
 python3 ops/install/tests/test_rebuild.py
+# The normal deployment gate stays offline. A hosted PR runner also tests
+# the exact external supervisor. The adapter verifies its digest before exec.
+if [[ -n ${MAG_TEST_SUPERVISOR:-} ]]; then
+  python3 ops/install/tests/test_teacher.py "$MAG_TEST_SUPERVISOR"
+elif [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted ]]; then
+  (
+    rev=$(sed -n 's/^rev=//p' ops/install/kern.sh)
+    [[ $rev =~ ^[0-9a-f]{40}$ ]]
+    d=$(mktemp -d)
+    trap 'rm -rf "$d"' EXIT
+    curl -fsS --proto '=https' --max-time 30 --retry 3 -o "$d/lehrer_remote.py" \
+      "https://raw.githubusercontent.com/ChristianHohlfeld/kernengine.de/$rev/kern/tools/lehrer_remote.py"
+    python3 ops/install/tests/test_teacher.py "$d/lehrer_remote.py"
+  )
+fi
 bash ops/ci/test-health.sh
 python3 ops/gitea-ci/tests/test_cleanup.py
 python3 -m py_compile ops/idol/worker.py ops/idol/runner.py ops/idol/mesh.py ops/idol/objects.py ops/idol/director.py ops/idol/h3gen.py ops/forma/bridge.py ops/hardware/*.py ops/hardware/tests/*.py

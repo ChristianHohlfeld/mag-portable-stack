@@ -319,6 +319,12 @@ class Migration(unittest.TestCase):
         (h.root / "proc/sys/kernel/random/boot_id").write_text("another-boot")
         self.migrate("kern", "--yes", fails="erst accept auf dem aktuellen Boot")
         self.migrate("accept")
+        sums = h.root / "var/lib/mag-hardware/before/recovery.sha256"
+        saved = sums.read_bytes()
+        sums.unlink()
+        self.migrate("kern", "--yes", fails="Kern-Kopie fehlt")
+        self.assertTrue(h.exists("/etc/mag-stack/kern-hold"))
+        sums.write_bytes(saved)
         self.migrate("kern", "--yes")
         self.assertFalse(h.exists("/etc/mag-stack/kern-hold"))
         self.assertFalse(timer.exists())

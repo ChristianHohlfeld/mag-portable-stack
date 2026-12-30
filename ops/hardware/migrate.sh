@@ -193,6 +193,7 @@ p_kern() {
     jq -e '.kern | length == 2' "$R/etc/mag-stack/hardware.json" >/dev/null || stop 'Kern braucht zwei MI50'
   fi
   kern_idle
+  [[ -s $STATE/before/recovery.sha256 && -d $STATE/before/recovery ]] || stop 'Kern-Kopie fehlt'
   verify_kern "$STATE/before"
   if [[ -z $R ]]; then
     local work=/opt/kern-lehrer-dienst trainer build mode=fresh

@@ -106,6 +106,14 @@ class Network(unittest.TestCase):
 
 
 class Install(unittest.TestCase):
+    def test_gateway_matches_health_probe_and_printer(self):
+        config = (INSTALL/'templates/bambu-gateway.env').read_text().splitlines()
+        self.assertEqual(config, ['SERVER_HOST=127.0.0.1', 'SERVER_PORT=4844'])
+        printer, = json.loads((INSTALL/'templates/printers.json').read_text())
+        self.assertEqual(printer['ip'], '192.168.237.10')
+        self.assertFalse(printer['access_code'] or printer['serial'])
+        self.assertIn('127.0.0.1:4844/api/health', (OPS/'host/install.sh').read_text())
+
     def test_inventory_reads_names_only(self):
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp)/'etc/systemd/system/private.service'

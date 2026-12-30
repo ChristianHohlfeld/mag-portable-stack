@@ -165,8 +165,7 @@ def main():
     mac = Path('/etc/mag-stack/printer.mac')
     if not mac.is_file():
         sys.exit('Missing printer MAC')
-    if mac.exists():
-        profile['reservations'][mac.read_text().strip()] = '192.168.237.10'
+    profile['reservations'][mac.read_text().strip()] = '192.168.237.10'
     for name, body in render(profile, interface, secret, wan).items():
         (RUN / name).write_text(body)
     run('dnsmasq', '--test', '--conf-file=' + str(RUN/'dhcp.conf'))

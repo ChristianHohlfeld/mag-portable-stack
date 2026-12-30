@@ -1,6 +1,8 @@
 """Contract test with the real pinned supervisor. No imports from a checkout
 until its content hash is verified. No service, socket, trainer or GPU needed."""
+import io
 import json
+from unittest.mock import patch
 from pathlib import Path
 import runpy
 import struct
@@ -19,10 +21,9 @@ class Supervisor(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.job = object.__new__(ns['Job'])
-        self.job.server = SimpleNamespace(workers=56)
-        self.job.dir = Path(tmp.name)
-        self.job.id = 'fixture'
+        server = SimpleNamespace(workers=56, root=Path(tmp.name), build="original",
+                                 binary="/nonexistent/mag-test", hook=[], gate=[], fit=True, gpu_lock=None)
+        self.job = ns['Job'](server, 'fixture', dict(envs=2, seed=3, task="fixture", iterations=10000))
         self.ckpt = self.job.dir/'learner.ckpt'
         (self.job.dir/'workers.json').write_text(json.dumps({'workers':56}))
         self.ckpt.write_bytes(struct.pack('<Ii', 0x4b4c4e33, 6500) +
@@ -51,6 +52,32 @@ class Supervisor(unittest.TestCase):
                 self.job.restart()
             self.assertEqual(self.ckpt.read_bytes(), bad)
             self.assertEqual(resume.read_bytes(), b'old')
+
+    def try_native(self, fit):
+        self.job.restart()
+        with patch.dict(ns, fit=lambda *_: (fit, "")), \
+             patch.object(ns['subprocess'], 'run', return_value=SimpleNamespace(stdout="HIP devices: 2")), \
+             patch.object(ns['subprocess'], 'Popen') as launch:
+            launch.return_value.stdout = io.StringIO("cannot resume from fixture\n")
+            launch.return_value.wait.return_value = 1
+            launch.return_value.poll.return_value = 1
+            saved = self.ckpt.read_bytes()
+            self.job.run()
+            self.assertEqual(self.ckpt.read_bytes(), saved)
+            self.assertEqual(self.job.state, "error")
+            return launch
+
+    def test_fit_cannot_shrink_a_resume(self):
+        self.try_native(55).assert_not_called()
+        self.assertEqual(json.loads((self.job.dir/"workers.json").read_text())["workers"], 56)
+
+    def test_native_refusal_is_final(self):
+        launch = self.try_native(56)
+        launch.assert_called_once()
+        cmd = launch.call_args.args[0]
+        self.assertIn('--resume', cmd)
+        self.assertNotIn('--weiter-von', cmd)
+        self.assertEqual(cmd[cmd.index('--threads')+1], "56")
 
     def test_unreviewed_version(self):
         with self.assertRaises(ValueError):

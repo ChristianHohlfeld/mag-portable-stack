@@ -160,7 +160,10 @@ class Checking(Case):
         self.assertIn("FAIL  Prozessor", out)
 
     def test_host_inventory(self):
-        self.assertIn(" 0 FAIL", self.hw(self.machine(m10=1, nvme=1, ram=384), "check"))
+        m = self.machine(m10=1, nvme=1, ram=384)
+        m.put("/proc/meminfo", f"MemTotal: {378 * 1024 * 1024} kB")
+        self.assertIn(" 0 FAIL", self.hw(m, "check"))
+        self.assertIn("FAIL  Arbeitsspeicher", self.hw(m, "check", "--ram-gib", "512", fails=1))
 
     def test_before_the_driver_the_m10_are_counted_on_the_bus(self):
         m = self.machine(nvidia=False)

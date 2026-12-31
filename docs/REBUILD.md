@@ -97,6 +97,11 @@ sudo ./install.sh --epyc --interim
 - Hat ein anderer Dienst des Rechners schon Tailscale Serve auf 8447, die
   Modell-API mit `MAG_LLM_PORT` in `host.env` auf einen freien Port legen. Ein
   fremder Eintrag bleibt unverändert.
+- Wird der Knoten in der Tailscale-Konsole umbenannt, einmal
+  `sudo bash ops/tailscale/apply-gitea-funnel.sh`: Zertifikat, nginx, Gitea und
+  alle Serve-Einträge ziehen auf den neuen Namen um. Ein Knoten mit Tag braucht
+  das Attribut `funnel` für seinen Tag, und der Rechner selbst gilt dann nicht
+  mehr als Besitzer (von ihm aus antwortet nur `/readyz` mit 200).
 - Telefon und Lehrerzugang bleiben aus, bis ihre Tailnet-Freigaben wie unten
   geprüft sind. Ohne die Telefondienste antwortet hinter 8443 nichts.
 - Ein WLAN-Hotspot, den NetworkManager vorher auf dem Stick betrieben hat, wird

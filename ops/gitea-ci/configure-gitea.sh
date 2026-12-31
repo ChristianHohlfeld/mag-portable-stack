@@ -5,7 +5,8 @@ set -euo pipefail
 file=/etc/gitea/app.ini
 [[ -s $file ]] || exit 1
 # Values are all non-secret constants. Existing signing keys, database,
-# repository root and SSH/VM listener settings are retained byte-for-byte.
+# repository root and SSH/VM listener settings are retained byte-for-byte;
+# the names follow the node.
 setini() {
  local section=$1 key=$2 value=$3 tmp
  tmp=$(mktemp /etc/gitea/.public.XXXXXXXX)
@@ -22,6 +23,8 @@ source "$(cd -- "$(dirname -- "$0")" && pwd)/../host.sh"
 [[ -n $MAG_TS_NAME ]] || { echo 'configure-gitea: Tailscale name unknown' >&2; exit 1; }
 setini server ROOT_URL "https://$MAG_TS_NAME/"
 setini server DOMAIN "$MAG_TS_NAME"
+# The clone address Gitea shows follows the node when it is renamed.
+setini server SSH_DOMAIN "$MAG_TS_NAME"
 setini server HTTP_ADDR 127.0.0.1
 setini server LOCAL_ROOT_URL http://127.0.0.1:3000/
 setini security TWO_FACTOR_AUTH enforced

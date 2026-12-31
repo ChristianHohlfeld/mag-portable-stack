@@ -56,6 +56,27 @@ class Tailnet(unittest.TestCase):
                     dict(MAG_TS_ROOM_PORT='x')):
             self.assertNotEqual(self.merge({}, **bad).returncode, 0, bad)
 
+    def test_a_renamed_node_takes_its_serves_along(self):
+        was = 'old.tail0.ts.net'
+        proxy = lambda to: {'Handlers': {'/': {'Proxy': to}}}
+        before = {'TCP': {p: {'HTTPS': True} for p in ('8443', '8445', '8446', '8447', '8449')},
+                  'Web': {was+':8443': proxy('http://127.0.0.1:18767'), was+':8445': proxy('http://127.0.0.1:3000'),
+                          was+':8446': proxy('http://127.0.0.1:8766'), was+':8447': proxy('http://127.0.0.1:4844'),
+                          was+':8449': proxy('http://127.0.0.1:18790')},
+                  'AllowFunnel': {was+':443': True}}
+        r = self.merge(before, MAG_LLM_PORT='8449', MAG_TS_ROOM_PORT='8444')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        cfg = json.loads(r.stdout)
+        self.assertEqual(sorted(cfg['Web']), [f'{self.NAME}:{p}' for p in (8443, 8445, 8446, 8447, 8449)])
+        self.assertEqual(cfg['Web'][self.NAME+':8447'], proxy('http://127.0.0.1:4844'))
+        self.assertEqual(cfg['AllowFunnel'], {self.NAME+':443': True})
+        # Done once, it stays as it is; a serve already under the new name wins.
+        self.assertEqual(json.loads(self.merge(cfg, MAG_LLM_PORT='8449', MAG_TS_ROOM_PORT='8444').stdout), cfg)
+        both = {'TCP': {'8447': {'HTTPS': True}}, 'Web': {was+':8447': proxy('http://127.0.0.1:1'), self.NAME+':8447': proxy('http://127.0.0.1:4844')}}
+        cfg = json.loads(self.merge(both, MAG_LLM_PORT='8449').stdout)
+        self.assertEqual(cfg['Web'][self.NAME+':8447'], proxy('http://127.0.0.1:4844'))
+        self.assertNotIn(was+':8447', cfg['Web'])
+
     def test_the_room_by_name_is_the_rooms_own_vhost(self):
         r = self.run_tool('bash', str(OPS/'tailscale/room-by-name.sh'), str(OPS/'private-access/mag-room.nginx.conf'))
         self.assertEqual(r.returncode, 0, r.stderr)

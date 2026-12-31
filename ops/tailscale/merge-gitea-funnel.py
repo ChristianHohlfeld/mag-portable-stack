@@ -289,6 +289,26 @@ def transition(current):
     return cfg
 
 
+def renamed(web):
+    """Web handlers under a former MagicDNS name of this node, moved to its name.
+
+    A node renamed in the admin console keeps its serve config under the old
+    name, where nothing answers any more: every serve of the host (also one
+    that is not MAG's, like a gateway on 8447) follows the node.
+    """
+    out = {}
+    for key, server in web.items():
+        host, sep, port = key.rpartition(":")
+        if sep and port.isdigit() and host != NODE and host.endswith(".ts.net") and not host.startswith("svc:"):
+            continue
+        out[key] = server
+    for key, server in web.items():
+        host, sep, port = key.rpartition(":")
+        if key not in out and hostport(port) not in out:
+            out[hostport(port)] = server
+    return out
+
+
 def merge(current):
     if current is None:
         current = {}
@@ -299,6 +319,7 @@ def merge(current):
     web = cfg.get("Web") or {}
     if not isinstance(tcp, dict) or not isinstance(web, dict):
         raise SystemExit("serve TCP/Web must be objects")
+    web = renamed(web)
     for port, proxy in TAILNET.items():
         _https_proxy(tcp, web, port, proxy)
     # Public Funnel is TCP passthrough. HTTPS-on-443 made tailscaled terminate

@@ -8,6 +8,12 @@ hand, a minor version for new features, a patch for fixes.
 
 ## Unreleased
 
+- A node renamed in the Tailscale admin console takes everything along:
+  `apply-gitea-funnel.sh` moves the serves that still stand under the former
+  MagicDNS name (also another service's, like a gateway on 8447) to the node's
+  name, and Gitea's `SSH_DOMAIN` follows like `DOMAIN` and `ROOT_URL`. Until
+  then nothing answered on those ports. One run of
+  `sudo bash ops/tailscale/apply-gitea-funnel.sh` after the rename is all.
 - The EPYC goes into service before its cards are in and before DNS points to
   it: `sudo ./install.sh --epyc --interim` installs everything that runs on
   the CPU, prepares ROCm and the teacher (held), and opens the room by the

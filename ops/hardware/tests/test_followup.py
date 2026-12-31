@@ -180,6 +180,9 @@ class Followup(unittest.TestCase):
             (active/u).touch()
         self.migrate('prepare','--yes')
         self.assertFalse((active/user[2]).exists())
+        # What live.sh move reads: a unit that did not run is named as off.
+        self.assertIn('s23-public.service',(self.before/'active.off').read_text().splitlines())
+        self.assertNotIn('s23-public.service',(self.before/'active').read_text().splitlines())
         self.migrate('release')
         for u in user+system:
             with self.subTest(unit=u):

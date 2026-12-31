@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import time
 import unittest
 
 OPS = Path(__file__).resolve().parents[2]
@@ -32,6 +33,58 @@ systemctl() { [[ $1 == list-units || $3 == "$ACTIVE" ]]; }
             (Path(tmp)/'var/lib/tailscale').mkdir(parents=True)
             (Path(tmp)/'var/lib/tailscale/tailscaled.state').touch()
             self.assertNotEqual(run(),0)
+
+    def test_move_checks_s23_public_only_where_it_ran(self):
+        # The reference host never ran s23-public: a move must not ask for it,
+        # and must still ask where the old host did run it.
+        script = (OPS/'install/live.sh').read_text()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            script = script.replace('/var/lib/mag-hardware/',tmp+'/').replace('/run/mag-models/',tmp+'/')
+            self.assertNotIn('/var/lib/mag-hardware',script)
+            (root/'before').mkdir()
+            setup = '''bash() { :; }
+systemctl() { local u=${3%.service}; [[ " $DOWN " != *" $u "* ]]; }
+curl() {
+  if [[ $* == *:8720/* ]]; then
+    if [[ $PORT == 401 ]]; then printf 401; return 0; fi
+    printf 000; return 7
+  fi
+  echo '{"ok":true,"resumable":true,"engine":"fixture"}'
+}
+'''
+            def run(profile,active,off,down='',port='closed'):
+                (root/'status.json').write_text('{"updated":%d}' % time.time())
+                for name,units in (('active',active),('active.off',off)):
+                    path = root/'before'/name
+                    path.unlink(missing_ok=True)
+                    if units is not None:
+                        path.write_text(''.join(u+'.service\n' for u in units))
+                r = subprocess.run(['bash','-c',setup+script,'live.sh',profile],capture_output=True,text=True,
+                                   env=dict(os.environ,DOWN=down,PORT=port))
+                return r.returncode, r.stdout+r.stderr
+            ran, never = ['s23-api','s23-public'], ['s23-api']
+            # As on the reference host: disabled, never started, nothing on 8720.
+            self.assertEqual(run('move',never,['s23-public'],down='s23-public'),(0,''))
+            self.assertEqual(run('move',ran,[],port='401'),(0,''))
+            for why,args in (('s23-public inactive',dict(active=ran,off=[],down='s23-public',port='401')),
+                             ('401',dict(active=ran,off=[],down='s23-public')),
+                             ('401',dict(active=ran,off=[])),
+                             ('401',dict(active=ran,off=['s23-public'])),
+                             ('Dienstinventar',dict(active=never,off=[])),
+                             ('Dienstinventar fehlt',dict(active=None,off=['s23-public'])),
+                             ('Dienstinventar fehlt',dict(active=never,off=None)),
+                             ('s23-api inactive',dict(active=never,off=['s23-public'],down='s23-api s23-public')),
+                             ('mag-bambu inactive',dict(active=never,off=['s23-public'],down='mag-bambu'))):
+                with self.subTest(args=args):
+                    code,out = run('move',**args)
+                    self.assertNotEqual(code,0)
+                    self.assertIn(why,out)
+            # A rebuild enables it and keeps asking, whatever an inventory says.
+            for args in (dict(down='s23-public',port='401'),dict()):
+                code,out = run('epyc',never,['s23-public'],**args)
+                self.assertNotEqual(code,0)
+                self.assertRegex(out,'s23-public inactive|401')
 
     def test_lab_dispatch(self):
         script = (OPS/'install/run.sh').read_text()

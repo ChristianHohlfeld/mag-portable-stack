@@ -54,7 +54,7 @@ run_cmd() {
 
 if [[ ${1:-} == --dry-run ]]; then
   python3 "$here/merge-gitea-funnel.py" merge </dev/null
-  echo "funnel ${origin}/ -> tcp://127.0.0.1:4443 PROXY; tailnet-only :8443 :8445 :8446 :8447 (models, owners)"
+  echo "funnel ${origin}/ -> tcp://127.0.0.1:4443 PROXY; tailnet-only :8443 :8445 :8446 :$MAG_LLM_PORT (models, owners)${MAG_TS_ROOM_PORT:+ :$MAG_TS_ROOM_PORT (room)}"
   exit 0
 fi
 if [[ $test_mode == 1 ]]; then
@@ -347,6 +347,9 @@ access=${MAG_GITEA_FUNNEL_ACCESS:-/var/lib/magbot/room/access.json}
 save_nginx "$llm_site"
 save_nginx "$llm_proxy"
 save_nginx "$llm_owners"
+# The room by the MagicDNS name (MAG_TS_ROOM_PORT), with the node's own certificate.
+room_site=$nginx_root/conf.d/mag-room-ts.conf
+save_nginx "$room_site"
 publish_snapshot
 if [[ $test_mode == 1 && ${MAG_GITEA_FUNNEL_FAIL:-} == after-snapshot ]]; then
   false
@@ -386,7 +389,14 @@ if [[ -r $access ]]; then
 else
   : >"$tmp/mag-llm-owners.inc"
 fi
-[[ -s $tmp/mag-llm-owners.inc ]] || echo "gitea funnel: no owner in $access, models on :8447 refuse everyone" >&2
+[[ -s $tmp/mag-llm-owners.inc ]] || echo "gitea funnel: no owner in $access, models on :$MAG_LLM_PORT refuse everyone" >&2
+if [[ -n $MAG_TS_ROOM_PORT ]]; then
+  bash "$here/room-by-name.sh" "$root/ops/private-access/mag-room.nginx.conf" > "$tmp/mag-room-ts.conf" ||
+    die 1 'room-by-name.sh'
+  run_cmd install -m 0644 "$tmp/mag-room-ts.conf" "$room_site" || die 1 'install mag-room-ts.conf'
+else
+  rm -f -- "$room_site"
+fi
 mag_render "$here/mag-llm.nginx.in" > "$tmp/mag-llm.conf"
 run_cmd install -d -m 0755 "$nginx_root/snippets" || die 1 "install -d snippets"
 run_cmd install -m 0644 "$tmp/mag-llm-owners.inc" "$llm_owners" || die 1 'install mag-llm-owners.inc'

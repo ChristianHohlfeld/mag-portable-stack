@@ -75,11 +75,15 @@ if [[ $1 == build ]]; then
   systemctl daemon-reload
   exit
 fi
-[[ $1 == start && -s $out/BUILD ]] || fail 'Expected source, build, start or check'
-for lock in /var/lib/mag-idol/gpu.lock{,.idol}; do
-  [[ -f $lock ]] && as_owner test -w "$lock" || fail "GPU lock $lock is missing or inaccessible"
-done
-[[ -f /etc/kern-lehrer.env ]] || fail 'Provision /etc/kern-lehrer.env first'
+[[ ( $1 == start || $1 == prepare ) && -s $out/BUILD ]] || fail 'Expected source, build, prepare, start or check'
+# prepare: everything of start but the teacher itself. It stays held until
+# the cards are in and start has seen their proof.
+if [[ $1 == start ]]; then
+  for lock in /var/lib/mag-idol/gpu.lock{,.idol}; do
+    [[ -f $lock ]] && as_owner test -w "$lock" || fail "GPU lock $lock is missing or inaccessible"
+  done
+  [[ -f /etc/kern-lehrer.env ]] || fail 'Provision /etc/kern-lehrer.env first'
+fi
 if systemctl is-active --quiet mag-lehrer.service; then check; exit; fi
 install_hold=/etc/mag-stack/teacher-install-hold
 install -d /etc/mag-stack
@@ -107,9 +111,14 @@ hook=/usr/local/lib/kern-lehrer/mag-exclusive.py
 printf '%s ALL=(root) NOPASSWD: %s take, %s enter, %s leave\n' "$MAG_OWNER" "$hook" "$hook" "$hook" > "$tmp/hooks"
 visudo -cf "$tmp/hooks" >/dev/null
 install -m 0440 "$tmp/hooks" /etc/sudoers.d/kern-lehrer
-bash "$here/resume-guard.sh"
+if [[ $1 == prepare ]]; then bash "$here/resume-guard.sh" held; else bash "$here/resume-guard.sh"; fi
 systemctl disable mag-lehrer-update.timer
 [[ ! -e /etc/mag-stack/allow-kern-updates ]]
+if [[ $1 == prepare ]]; then
+  [[ -e $install_hold ]] && ! systemctl is-active --quiet mag-lehrer.service
+  for u in mag-oom-schutz.timer mag-rtnl-wacht.timer; do systemctl is-active --quiet "$u" || fail "$u"; done
+  exit
+fi
 # Also gate a direct restart after an interrupted installation.
 REPO=$(cd "$here/../.." && pwd)
 DONE=/var/lib/mag-install

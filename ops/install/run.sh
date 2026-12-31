@@ -17,6 +17,9 @@
 #        (no Tailscale, TLS, golden image, bot VMs, Idol, Funnel, backups),
 #        no model downloads, a placeholder owner; the room answers on
 #        127.0.0.1:8766. Any 2 vCPU / 4 GB Ubuntu 24.04 machine will do.
+#   sudo ./install.sh --epyc --interim   the EPYC before its cards are in and
+#        before DNS points to it (docs/REBUILD.md, "Zwischenstand"): everything
+#        that runs on the CPU. The same command without --interim finishes it.
 #
 # Secrets are never in the repository. Where one is needed the phase stops
 # with what to put where; the templates are in ops/install/templates and
@@ -55,13 +58,18 @@ JOBS=$(( $(nproc) < 12 ? $(nproc) : 12 ))
 PROBE=0
 [[ " $* " == *" --probe "* ]] && PROBE=1
 install -d -m 0700 "$DONE"
-EPYC=0 M10=${MAG_M10_CHIPS:-4}
+EPYC=0 M10=${MAG_M10_CHIPS:-4} INTERIM=0
+[[ " $* " == *" --interim "* ]] && INTERIM=1
 [[ $M10 == 4 || $M10 == 0 ]] || { echo 'Use 4 for one M10, 0 only with the card removed'; exit 2; }
 if (( PROBE )); then
   profile=probe JOBS=2
 elif [[ " $* " == *" --epyc "* ]] || grep -qs 'MZ32-AR0' /sys/class/dmi/id/board_name || grep -qs '^epyc$' "$DONE/profile"; then
   EPYC=1 profile=epyc
 else profile=standard; fi
+if (( INTERIM )); then
+  (( EPYC )) || { echo '--interim belongs to the EPYC profile' >&2; exit 2; }
+  M10=0
+fi
 if [[ -f $DONE/profile && $(cat "$DONE/profile") != "$profile" ]]; then
   echo 'Do not reuse an installation (especially --probe) for another profile.' >&2
   exit 3
@@ -188,7 +196,7 @@ p_secrets() {
   elif jq -e --arg login "$MAG_REF_OWNER@github" '.owners | index($login)' /var/lib/magbot/room/access.json >/dev/null && [[ ${MAG_OWNER_LOGIN_OK:-0} != 1 ]]; then
     missing+=('Confirm the reference login locally with MAG_OWNER_LOGIN_OK=1 or replace it')
   fi
-  [[ -s /etc/mag-acme/acme-dns.json ]] || (( PROBE )) || missing+=("/etc/mag-acme/acme-dns.json (root 0600): the acme-dns account of $MAG_DOMAIN and $MAG_BOTS_ZONE, see $TPL/acme-dns.json and docs/INSTALL.md (register once: curl -X POST https://auth.acme-dns.io/register, then CNAME _acme-challenge.<name> to its fulldomain)")
+  [[ -s /etc/mag-acme/acme-dns.json ]] || (( PROBE || INTERIM )) || missing+=("/etc/mag-acme/acme-dns.json (root 0600): the acme-dns account of $MAG_DOMAIN and $MAG_BOTS_ZONE, see $TPL/acme-dns.json and docs/INSTALL.md (register once: curl -X POST https://auth.acme-dns.io/register, then CNAME _acme-challenge.<name> to its fulldomain)")
   [[ -s /etc/mag-stack/hf-token || $EPYC == 1 ]] || note 'optional: /etc/mag-stack/hf-token (root 0600, a Hugging Face token with access to speridlabs/idol): without it photo to 3D stays off'
   if (( ! PROBE )) && ! tailscale status >/dev/null 2>&1 && [[ ! -s /etc/credstore/tailscale.authkey ]]; then
     note 'Tailscale: /etc/credstore/tailscale.authkey (root 0600) joins without asking; without it use sudo tailscale up after package installation'
@@ -196,9 +204,14 @@ p_secrets() {
   if (( EPYC )); then
     [[ $MAG_DOMAIN != *.invalid && $MAG_CONTACT != *@example.invalid && $MAG_BOTS_ZONE != *.invalid ]] || stop 'Set the local host identity first'
     [[ -s /etc/mag-stack/printer.mac ]] || missing+=("provision /etc/mag-stack/printer.mac")
-    [[ -s /etc/kern-lehrer.env && ! -L /etc/kern-lehrer.env && $(stat -c '%u:%a' /etc/kern-lehrer.env) == 0:600 ]] ||
-      missing+=("provision /etc/kern-lehrer.env (root 0600, reviewed environment, comment if empty)")
-    for file in /etc/credstore/mag-bambu.psk /etc/mag-stack/hf-token; do
+    # The teacher and Idol start with the cards: their inputs are asked for then.
+    local -a needed=(/etc/credstore/mag-bambu.psk)
+    if (( ! INTERIM )); then
+      needed+=(/etc/mag-stack/hf-token)
+      [[ -s /etc/kern-lehrer.env && ! -L /etc/kern-lehrer.env && $(stat -c '%u:%a' /etc/kern-lehrer.env) == 0:600 ]] ||
+        missing+=("provision /etc/kern-lehrer.env (root 0600, reviewed environment, comment if empty)")
+    fi
+    for file in "${needed[@]}"; do
       [[ -f $file && -s $file && ! -L $file && $(stat -c '%u:%a' "$file") =~ ^0:(400|600)$ ]] ||
         missing+=("$file (root 0600, nonempty)")
     done
@@ -224,6 +237,10 @@ p_tailscale() {
   fi
   MAG_TAILNET_IP=$ip
   MAG_TS_NAME=$(tailscale status --json | jq -er '.Self.DNSName | rtrimstr(".") | select(length>0)')
+  if (( INTERIM )) && ! dns_here "$ip"; then
+    note "DNS of $MAG_DOMAIN and *.$MAG_BOTS_ZONE does not point to $ip yet: until then the room is reached by $MAG_TS_NAME (docs/REBUILD.md, Zwischenstand)"
+    return
+  fi
   local dns; dns=$(dig +short "$MAG_DOMAIN" A 2>/dev/null | tail -1)
   [[ $dns == "$ip" ]] || stop "Update DNS for $MAG_DOMAIN to $ip"
   dns=$(dig +short "mag-install-test.$MAG_BOTS_ZONE" A 2>/dev/null | tail -1)
@@ -268,6 +285,10 @@ p_tls() {
   nginx -t
   systemctl enable --now nginx
   systemctl reload nginx
+  if (( INTERIM )) && ! acme_ready; then
+    note "no certificate for $MAG_DOMAIN yet: /etc/mag-acme/acme-dns.json and its two CNAMEs come first (docs/REBUILD.md, Zwischenstand)"
+    return
+  fi
   install -d -m 0755 /usr/local/lib/mag-acme
   install -m 0755 "$REPO/ops/private-access/issue-cert.sh" "$REPO/ops/private-access/deploy-hook.sh" /usr/local/lib/mag-acme/
   local u
@@ -312,7 +333,12 @@ p_idol() {
 # The release: room, gateway, model supervisor (it downloads and checks the
 # models now), speech, Idol, the bots' sites, timers, boot.
 p_deploy() {
-  MAG_DEPLOY_NO_INGRESS=$PROBE MAG_BUILD_JOBS=$JOBS MAG_BUILD_CPUS=$CPUS bash "$REPO/ops/deploy.sh"
+  local no_ingress=$PROBE
+  # Without the domain's certificate there is no vhost to deploy; the room is
+  # then reached by the node's MagicDNS name alone (phase funnel).
+  if (( INTERIM )) && [[ ! -s /etc/mag-nginx/tls/cert.pem ]]; then no_ingress=1; fi
+  MAG_DEPLOY_NO_INGRESS=$no_ingress MAG_BUILD_JOBS=$JOBS MAG_BUILD_CPUS=$CPUS bash "$REPO/ops/deploy.sh"
+  if (( INTERIM && no_ingress )); then systemctl enable --now mag-stack-check.timer mag-bot-saves.timer; fi
 }
 
 # The room creates and binds a dedicated Golden Image guest for each bot.
@@ -327,7 +353,9 @@ p_bots() {
 
 p_funnel() {
   if (( EPYC )) && [[ ! -f /etc/mag-stack/s23-acl-reviewed ]]; then
-    stop 'Review the S23 tailnet grants before configuring HTTPS (docs/REBUILD.md)'
+    # Before the phone part is installed nothing answers behind its route.
+    (( INTERIM )) && ! systemctl cat s23-native-udp.service >/dev/null 2>&1 ||
+      stop 'Review the S23 tailnet grants before configuring HTTPS (docs/REBUILD.md)'
   fi
   bash "$REPO/ops/tailscale/apply-gitea-funnel.sh" || stop 'Check the tailnet policy for the Gitea Funnel'
 }
@@ -351,6 +379,7 @@ p_check() {
     note 'PROBE OK: the release installs and runs from the repository alone'
     return
   fi
+  if (( INTERIM )); then p_validate_interim; return; fi
   p_validate
   cat <<EOF
 
@@ -364,24 +393,26 @@ EOF
 # ------------------------------------------------------------------ driver
 mode=all; target=
 args=()
-for a in "$@"; do [[ $a == --probe || $a == --epyc ]] || args+=("$a"); done
+for a in "$@"; do [[ $a == --probe || $a == --epyc || $a == --interim ]] || args+=("$a"); done
 set -- "${args[@]}"
 case ${1:-} in
   --recheck)
-    [[ $# == 1 && ${EPYC:-0} == 1 ]] || exit 2
+    [[ $# == 1 && ${EPYC:-0} == 1 && $INTERIM == 0 ]] || exit 2
     phase=recheck
     recheck_hardware
     exit 0 ;;
   --list) for p in "${PHASES[@]}"; do printf '%-10s %s\n' "$p" "$([[ -e $DONE/$p ]] && echo "done" || echo -)"; done; exit 0 ;;
   --only|--from|--again) mode=${1#--}; target=${2:-}; [[ " ${PHASES[*]} " == *" $target "* ]] || { echo "unknown phase '$target' (--list)" >&2; exit 2; } ;;
   '') ;;
-  *) echo 'Usage: sudo ./install.sh [--probe | --epyc] [--list | --only PHASE | --from PHASE | --recheck]' >&2; exit 2 ;;
+  *) echo 'Usage: sudo ./install.sh [--probe | --epyc [--interim]] [--list | --only PHASE | --from PHASE | --recheck]' >&2; exit 2 ;;
 esac
 [[ $mode == again ]] && mode=only
 # Invalidate the suffix before any phase can fail. The profile alone is
 # insufficient when the release or the number of M10 chips has changed.
 version=$(git -C "$REPO" rev-parse HEAD 2>/dev/null || echo source)
 binding="$profile:${M10:-4}:$version:v2"
+# The finished installation is another one: every phase runs again with the cards.
+if (( INTERIM )); then binding+=:interim; fi
 if [[ ! -f $DONE/binding || $(cat "$DONE/binding") != "$binding" ]]; then
   for p in "${PHASES[@]}"; do rm -f "$DONE/$p"; done
 fi

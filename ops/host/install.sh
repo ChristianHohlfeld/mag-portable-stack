@@ -11,15 +11,30 @@ manager() { user systemctl --user "$@"; }
 loginctl enable-linger chris
 systemctl start "user@$uid.service"
 user mkdir -p "$home/.config/systemd/user"
+# checkout DIR REMOTE COMMIT [PATCH]: the pinned source, with PATCH exactly
+# the pinned source plus this repository's patch and nothing else.
+# MAG_SOURCE_BUNDLES names a directory with <repository>.bundle files for a
+# host without access to a private repository (docs/REBUILD.md).
 checkout() {
-  local where=$1 remote=$2 commit=$3
+  local where=$1 remote=$2 commit=$3 patch=${4:-} from
+  from=https://github.com/$remote.git
+  if [[ -n ${MAG_SOURCE_BUNDLES:-} && -f $MAG_SOURCE_BUNDLES/${remote##*/}.bundle ]]; then
+    from=$MAG_SOURCE_BUNDLES/${remote##*/}.bundle
+  fi
   if ! user test -d "$where/.git" || ! user git -C "$where" rev-parse --verify HEAD >/dev/null 2>&1; then
     user git init -q "$where"
-    user git -C "$where" fetch --no-tags --depth=1 "https://github.com/$remote.git" "$commit"
+    if [[ $from == *.bundle ]]; then user git -C "$where" fetch --no-tags "$from" '+refs/*:refs/bundle/*'
+    else user git -C "$where" fetch --no-tags --depth=1 "$from" "$commit"; fi
     user git -C "$where" checkout --detach "$commit"
+    if [[ -n $patch ]]; then user git -C "$where" apply "$patch"; fi
   fi
   [[ $(user git -C "$where" rev-parse HEAD) == "$commit" ]]
-  user git -C "$where" diff --quiet "$commit" --
+  if [[ -z $patch ]]; then
+    user git -C "$where" diff --quiet "$commit" --
+  else
+    [[ $(user git -C "$where" diff "$commit" -- | git patch-id --stable | cut -d' ' -f1) == "$(git patch-id --stable < "$patch" | cut -d' ' -f1)" ]] ||
+      { echo "$where differs from the pinned source with ${patch##*/}"; exit 1; }
+  fi
 }
 case $1 in
   gateway)
@@ -27,11 +42,25 @@ case $1 in
     dir=$home/bambu-gateway
     user mkdir -p "$dir/data"
     [[ -e $dir/env ]] || user install -m 0600 "$here/../install/templates/bambu-gateway.env" "$dir/env"
-    checkout "$dir/src" leolobato/bambu-gateway 135d90bcaa9e08e34f89ea2703ed89203c20ac8e
-    user python3 -m venv "$dir/venv"
+    commit=135d90bcaa9e08e34f89ea2703ed89203c20ac8e
+    # A gateway that was set up by hand from the same source is taken over as
+    # it is: Git learns the pinned commit, no file of the gateway is written.
+    # The check below then holds it to the pinned source like a fresh one.
+    if user test -d "$dir/src/app" && ! user test -e "$dir/src/.git"; then
+      user git init -q "$dir/src"
+      user git -C "$dir/src" fetch --no-tags --depth=1 https://github.com/leolobato/bambu-gateway.git "$commit"
+      user git -C "$dir/src" update-ref --no-deref HEAD "$commit"
+      user git -C "$dir/src" read-tree "$commit"
+    fi
+    # parse-3mf.patch: without a slicer service the gateway reads a sliced
+    # 3MF itself; upstream refuses to start such a print.
+    checkout "$dir/src" leolobato/bambu-gateway "$commit" "$here/gateway/parse-3mf.patch"
+    user test -x "$dir/venv/bin/python" || user python3 -m venv "$dir/venv"
     user "$dir/venv/bin/pip" install -r "$dir/src/requirements.txt"
-    user npm install --no-audit --no-fund --prefix "$dir/node" node@22.16.0
-    user bash -ec 'export PATH="$1/node/node_modules/.bin:$PATH"; cd "$1/src/web"; npm install --no-audit --no-fund --include=optional --no-save; npm run build' _ "$dir"
+    if ! user test -s "$dir/src/app/static/dist/index.html"; then
+      user npm install --no-audit --no-fund --prefix "$dir/node" node@22.16.0
+      user bash -ec 'export PATH="$1/node/node_modules/.bin:$PATH"; cd "$1/src/web"; npm install --no-audit --no-fund --include=optional --no-save; npm run build' _ "$dir"
+    fi
     user test -s "$dir/src/app/static/dist/index.html"
     user install -m 0644 "$here/user/bambu-gateway.service" "$home/.config/systemd/user/"
     manager daemon-reload
@@ -41,7 +70,9 @@ case $1 in
     [[ -f /etc/mag-stack/gateway-firewall-reviewed ]] || { echo 'Review TCP 4844 and UDP 2021 access first (docs/REBUILD.md)'; exit 1; }
     grep -qx 'SERVER_HOST=0.0.0.0' "$dir/env"
     grep -qx 'SERVER_PORT=4844' "$dir/env"
-    user jq -e 'length>0 and all(.[];(.access_code|length)>0 and (.serial|length)>0 and .ip=="192.168.237.10")' "$dir/data/printers.json" >/dev/null
+    # A printer is on MAG-BAMBU (192.168.237.10), in the house network, or has no address yet.
+    user jq -e 'length>0 and all(.[];(.serial|length)>0 and (.ip|test("^(|(10|192[.]168|172[.](1[6-9]|2[0-9]|3[01]))([.][0-9]{1,3}){2,3})$")))' "$dir/data/printers.json" >/dev/null ||
+      { echo "Check serial and address of every printer in $dir/data/printers.json"; exit 1; }
     manager enable --now bambu-gateway.service
     curl --noproxy '*' -fsS --retry 8 --retry-connrefused --retry-delay 2 --max-time 10 -o /dev/null http://127.0.0.1:4844/api/health
     ;;

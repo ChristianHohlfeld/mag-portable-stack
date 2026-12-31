@@ -144,7 +144,7 @@ class Followup(unittest.TestCase):
         self.h.new_board(mi50=0,m10=0,nvme=1,ram=16)
         for raw in self.root.glob('sys/firmware/dmi/entries/17-*/raw'):
             data = bytearray(raw.read_bytes())
-            data[12:14] = (8192 if data[-4] in b'CH' else 0).to_bytes(2,'little')
+            data[12:14] = (8192 if bytes(data[-4:-2]) in (b'C1',b'H1') else 0).to_bytes(2,'little')
             raw.write_bytes(data)
         r = self.hw('check','--profile','epyc','--mi50','0','--m10','0','--nvme','1',
                     '--ram-gib','32','--ram-slots','H1,C1,G1,D1')

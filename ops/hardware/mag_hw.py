@@ -286,7 +286,9 @@ def dimms():
                 size = (size & 0x7fff)//1024
             strings = data[data[1]:].split(b'\0')
             locator = strings[data[16]-1].decode('ascii').upper().strip() if data[16] else ''
-            match = re.search(r'(?:^|[^A-Z]|DIMM)([A-H])[-_ ]?([12])$',locator)
+            # Channel letter and slot digit. The MZ32-AR0 counts DIMM_P0_A0 and
+            # DIMM_P0_A1, other boards 1 and 2: the digit stays as it is printed.
+            match = re.search(r'(?:^|[^A-Z]|DIMM)([A-H])[-_ ]?([0-2])$',locator)
             if not match:
                 if size:
                     raise ValueError('Belegter DIMM ohne eindeutige Steckplatzbezeichnung')
@@ -313,7 +315,7 @@ def ram_channels(hw, requested=''):
     occupied = sorted(k for k,v in slots.items() if v)
     if requested:
         want = requested.upper().split(',')
-        if not all(re.fullmatch('[A-H][12]',s) for s in want) or len(set(want)) != len(want):
+        if not all(re.fullmatch('[A-H][0-2]',s) for s in want) or len(set(want)) != len(want):
             raise ValueError('RAM-Steckplätze z.B. H1,C1,G1,D1')
         missing = sorted(set(want)-set(occupied))
     else:

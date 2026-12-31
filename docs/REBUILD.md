@@ -329,7 +329,9 @@ sudo python3 -I ops/hardware/mag_hw.py check --profile epyc --mi50 0 --m10 0 --r
 ```
 
 Bei nur zwei erkannten Testmodulen ist FAIL richtig. Die Zuordnung stammt
-aus SMBIOS Typ 17. Wenn das BIOS auch deaktivierte Module als bestückt meldet,
+aus SMBIOS Typ 17. Das Board nennt seine Plätze `DIMM_P0_A0` bis `DIMM_P0_H1`:
+anzugeben sind Kanalbuchstabe und Ziffer wie aufgedruckt, `H0` und `H1` sind
+zwei Plätze desselben Kanals. Wenn das BIOS auch deaktivierte Module als bestückt meldet,
 ist nur die Abweichung zur Linux-Speichermenge belegbar. Im BIOS/BMC klären.
 Erst nach fehlerfreier Speicherprüfung auf dem Testaufbau weiterarbeiten.
 

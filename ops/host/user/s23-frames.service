@@ -1,0 +1,11 @@
+[Unit]
+Description=S23 raw frames to private frames (no model)
+[Service]
+ExecStartPre=/usr/bin/systemctl is-active --quiet mag-s23-local.service
+UMask=0077
+ExecStart=/usr/bin/python3 -u %h/s23hid/s23frames.py
+Restart=always
+RestartSec=3
+Nice=10
+[Install]
+WantedBy=default.target

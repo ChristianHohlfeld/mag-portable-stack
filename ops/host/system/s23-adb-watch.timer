@@ -1,0 +1,12 @@
+[Unit]
+Description=Check S23 connection periodically
+
+[Timer]
+OnBootSec=30s
+OnUnitActiveSec=45s
+AccuracySec=10s
+Persistent=true
+Unit=s23-adb-watch.service
+
+[Install]
+WantedBy=timers.target

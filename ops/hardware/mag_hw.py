@@ -18,6 +18,7 @@ MAG_HW_ROOT=<dir> reads a made-up machine (tests); its output says "fixture"
 and is no statement about hardware.
 """
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -242,15 +243,109 @@ def read_nvme():
     return out
 
 
+def memory_devices():
+    """Type 17 records from dmi_sysfs, or the kernel's raw SMBIOS table."""
+    entries = at('/sys/firmware/dmi/entries')
+    if entries.is_dir():
+        paths = sorted(p/'raw' for p in entries.iterdir() if p.name.startswith('17-'))
+        if paths:
+            for path in paths:
+                yield path.read_bytes()
+            return
+    table = at('/sys/firmware/dmi/tables/DMI').read_bytes()
+    pos = 0
+    while pos < len(table):
+        if pos+4 > len(table) or table[pos+1] < 4:
+            raise ValueError('SMBIOS-Kopf beschädigt')
+        end = table.find(b'\0\0',pos + table[pos+1])
+        if end < 0:
+            raise ValueError('SMBIOS-Tabelle unvollständig')
+        if table[pos] == 127:
+            break
+        if table[pos] == 17:
+            yield table[pos:end+2]
+        pos = end+2
+
+
+def dimms():
+    """Only slot and capacity leave this function, never serials."""
+    slots = {}
+    try:
+        for data in memory_devices():
+            if (len(data)<18 or data[0]!=17 or not 18<=data[1]<=len(data)
+                    or not data.endswith(b'\0\0')):
+                raise ValueError('SMBIOS Typ 17 beschädigt')
+            size = int.from_bytes(data[12:14],'little')
+            if size == 0x7fff:
+                if data[1] < 32:
+                    raise ValueError('DIMM-Größe fehlt')
+                size = int.from_bytes(data[28:32],'little') & 0x7fffffff
+            elif size == 0xffff:
+                size = 0
+            elif size & 0x8000:
+                size = (size & 0x7fff)//1024
+            strings = data[data[1]:].split(b'\0')
+            locator = strings[data[16]-1].decode('ascii').upper().strip() if data[16] else ''
+            # Channel letter and slot digit. The MZ32-AR0 counts DIMM_P0_A0 and
+            # DIMM_P0_A1, other boards 1 and 2: the digit stays as it is printed.
+            match = re.search(r'(?:^|[^A-Z]|DIMM)([A-H])[-_ ]?([0-2])$',locator)
+            if not match:
+                if size:
+                    raise ValueError('Belegter DIMM ohne eindeutige Steckplatzbezeichnung')
+                continue
+            slot = ''.join(match.groups())
+            if slot in slots:
+                raise ValueError('Doppelte DIMM-Bezeichnung '+slot)
+            slots[slot] = size
+    except PermissionError:
+        return {}, 'Keine Leserechte auf SMBIOS, mit sudo prüfen'
+    except FileNotFoundError:
+        return {}, 'SMBIOS fehlt. dmi_sysfs mit sudo modprobe dmi_sysfs laden und erneut prüfen'
+    except (OSError,IndexError,UnicodeError):
+        return {}, 'SMBIOS Typ 17 nicht lesbar'
+    except ValueError as exc:
+        return {}, str(exc)
+    return slots, '' if slots else 'Keine zuordenbaren SMBIOS Typ 17 Einträge'
+
+
+def ram_channels(hw, requested=''):
+    if hw.get('dmi_error'):
+        return False, hw['dmi_error']
+    slots = hw.get('dimms',{})
+    occupied = sorted(k for k,v in slots.items() if v)
+    if requested:
+        want = requested.upper().split(',')
+        if not all(re.fullmatch('[A-H][0-2]',s) for s in want) or len(set(want)) != len(want):
+            raise ValueError('RAM-Steckplätze z.B. H1,C1,G1,D1')
+        missing = sorted(set(want)-set(occupied))
+    else:
+        missing = sorted(set('ABCDEFGH')-{s[0] for s in occupied})
+    text = 'SMBIOS belegt: ' + (', '.join(occupied) or 'nicht nachweisbar')
+    if missing:
+        text += '. Fehlend, abgeschaltet oder nicht nachweisbar: ' + ', '.join(missing)
+    reported = sum(slots.values()) / 1024
+    mismatch = hw['mem'] < reported * GIB * 0.96
+    if mismatch:
+        text += f'. Firmware meldet {reported:g} GiB, Linux nur {hw["mem"]/GIB:.1f} GiB. Abschaltung im BIOS/BMC prüfen'
+    return not missing and not mismatch, text
+
+
+def epyc_identity(hw):
+    cpu = hw['cpu']
+    return (hw['board'].startswith('MZ32-AR0') and '7K62' in cpu['name'] and
+            (cpu['vendor'],cpu['family'],cpu['model']) == ('AuthenticAMD','23','49'))
+
+
 def detect():
+    slots, dmi_error = dimms()
     gpus, unknown = read_gpus()
     total = re.search(r"MemTotal:\s+(\d+)", read(at("/proc/meminfo")))
     mcs = list(at("/sys/devices/system/edac/mc").glob("mc[0-9]*"))
     version = read(at("/proc/driver/nvidia/version")).splitlines()
     return {"source": "fixture" if ROOT else "hardware", "board": read(at("/sys/class/dmi/id/board_name")),
             "bios": read(at("/sys/class/dmi/id/bios_version")), "kernel": read(at("/proc/sys/kernel/osrelease")),
-            "cpu": read_cpu(), "mem": int(total.group(1)) * 1024 if total else 0,
-            "ecc": {"controllers": len(mcs), "corrected": sum(number(m / "ce_count", 0) for m in mcs),
+            "cpu": read_cpu(), "mem": int(total.group(1)) * 1024 if total else 0, "dimms": slots, "dmi_error": dmi_error,
+            "ecc": {"controllers": len(mcs), "readable": all(read(m / k).isdecimal() for m in mcs for k in ("ue_count","ce_count")), "corrected": sum(number(m / "ce_count", 0) for m in mcs),
                     "uncorrected": sum(number(m / "ue_count", 0) for m in mcs)},
             "kvm": at("/dev/kvm").exists(), "nvidia_driver": version[0] if version else "",
             "gpus": gpus, "unknown_accelerators": unknown, "nvme": read_nvme()}
@@ -418,6 +513,13 @@ def choose_cards(hw, backend, count, facts, pool, kern):
 
 
 def make_plan(hw, spec, backend="cpu", count=0, context="KEEP", reserve=0, facts=None, kern=None):
+    profile = 'epyc' if hw['cpu']['vendor']=='AuthenticAMD' or hw['board'].startswith('MZ32-AR0') else 'host'
+    if profile == 'epyc' and not epyc_identity(hw):
+        raise ValueError('Board oder EPYC 7K62 nicht identifiziert')
+    if profile == 'epyc':
+        ok, message = ram_channels(hw)
+        if not ok:
+            raise ValueError(message)
     cpu = cpu_sets(hw["cpu"], reserve)
     slots = int(spec.get("slots", 1))
     if facts is None and at(spec["model"]["path"]).exists():
@@ -447,7 +549,7 @@ def make_plan(hw, spec, backend="cpu", count=0, context="KEEP", reserve=0, facts
             notes.append(f"{g['pci']}: {g['others'] / GIB:.1f} GiB belegt ein Dienst, der nicht zu MAG gehört")
         if not g["ready"]:
             notes.append(f"{g['pci']} ({g['kind']}) bleibt außen vor: {g['why']}")
-    return {"schema": 1, "source": hw["source"], "created": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    return {"schema": 1, "profile": profile, "source": hw["source"], "created": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             "host": {"board": hw["board"], "cpu": hw["cpu"]["name"], "vendor": hw["cpu"]["vendor"],
                      "build_cpu": "%s-%s-%s" % (hw["cpu"]["vendor"], hw["cpu"]["family"], hw["cpu"]["model"])},
             "cpu": cpu,
@@ -536,6 +638,29 @@ def boot(hw, plan):
         seen = sum(g["kind"] == kind for g in hw["gpus"])
         if seen != plan["expect"][kind]:
             problems.append(f"{kind.upper()}: {seen} statt {plan['expect'][kind]}")
+    if (plan.get("profile") == "epyc" or plan["host"]["vendor"] == "AuthenticAMD"
+            or hw["cpu"]["vendor"] == "AuthenticAMD" or hw["board"].startswith("MZ32-AR0")):
+        if plan.get("profile") != "epyc" or not epyc_identity(hw):
+            problems.append("EPYC-Profil oder Identität fehlt")
+        expected = dict(plan["expect"], cores=48, ram_gib=384)
+        expected["nvme"] = max(1, expected["nvme"])
+        for row in check(hw, expected):
+            if row["state"] == "FAIL":
+                problems.append(row["name"] + ": " + row["text"])
+        if hw["board"] != plan["host"]["board"] or "7K62" not in hw["cpu"]["name"]:
+            problems.append("Board oder CPU abweichend")
+        ecc = hw["ecc"]
+        if not ecc["controllers"] or not ecc["readable"] or ecc["corrected"] or ecc["uncorrected"]:
+            problems.append("ECC nicht fehlerfrei nachgewiesen")
+        if any(not (0 < (g.get("power_cap_w") or 0) <= 72) for g in hw["gpus"] if g["kind"] == "mi50"):
+            problems.append("MI50-Leistungsgrenze")
+        if {g["pci"]:g["uuid"] for g in hw["gpus"]} != plan["uuid"] or not all(g["ready"] and g["uuid"] for g in hw["gpus"]):
+            problems.append("Kartenbestand abweichend")
+        cards = {g["pci"] for g in hw["gpus"] if g["kind"] == "mi50"}
+        teacher = {p for p in cards if by_pci[p]["ordinal"] in kern_ordinals()}
+        if (teacher != set(plan["kern"]) or len(teacher) != 2 or
+                cards - set(plan["model"]["devices"]) != set(plan["idol"])):
+            problems.append("Kartenrollen abweichend")
     h3 = ",".join(str(i) for i in range(min(len(idol), H3_MAX_CARDS)))
     env = {"ROCR_VISIBLE_DEVICES": ",".join(plan["uuid"][p] for p in idol) or "GPU-none",
            "HIP_VISIBLE_DEVICES": h3, "GGML_CUDA_MGPU": h3, "MAG_H3_CARDS": h3}
@@ -546,10 +671,8 @@ def boot(hw, plan):
 OPEN = [
     ("Netzteil", "Nennleistung, Zahl und Belegung der 8-polige Leitungen sind per Software nicht messbar (Rechnung siehe 'Leistung')"),
     ("Kühlung", "MI50 und M10 sind passiv: gerichteter Luftstrom durch jede Karte, unter Last zu prüfen"),
-    ("Steckplätze", "Laut Gigabyte hat das MZ32-AR0 sieben Plätze; Slot 7 braucht eine zusätzliche Verkabelung, Slot 5 hat x8, "
-                    "Slot 2 hat x0, solange Slot 1 mit x16 läuft. HiFiber in Slot 1 + 3 MI50 + 4 M10 sind acht Karten: "
-                    "ohne x8/x8-Riser passen sie nicht alle"),
-    ("BIOS", "Version mit EPYC-7002-Unterstützung, Above 4G Decoding, SVM, IOMMU, NPS1, Slot 1 auf x4x4x4x4"),
+    ("Steckplätze", "Abstand, Riser, Verkabelung und Lane-Aufteilung für 3 MI50 und eine M10 am Board prüfen"),
+    ("BIOS", "EPYC-7002-Unterstützung, Above 4G Decoding, SVM, IOMMU und NPS1 prüfen. Bifurcation nur für passende Riser"),
     ("Arbeitsspeicher", "Bestückung aller acht Kanäle und Takt am Board/BMC ablesen; Speichertest vor dem ersten Dienstbetrieb"),
 ]
 
@@ -572,7 +695,9 @@ def check(hw, expect, epyc=True, bus_only=False):
     if epyc:
         need(cpu["vendor"] == "AuthenticAMD" and "EPYC" in cpu["name"], "Prozessor", cpu["name"] or "unbekannt")
         need(cpu["cores"] >= expect["cores"], "Kerne", f"{cpu['cores']} Kerne, {cpu['threads']} Threads (erwartet {expect['cores']})")
-        need("MZ32-AR0" in hw["board"], "Board", f"{hw['board'] or 'unbekannt'}, BIOS {hw['bios'] or '?'}", soft=True)
+        need(epyc_identity(hw), "Board", f"{hw['board'] or 'unbekannt'}, BIOS {hw['bios'] or '?'} (MZ32-AR0 / 7K62 erforderlich)")
+        complete, message = ram_channels(hw, expect.get('ram_slots',''))
+        need(complete, "RAM-Kanäle", message)
         need(len(cpu["nodes"]) == 1, "NUMA", f"{len(cpu['nodes'])} Knoten (empfohlen NPS1; andere werden verschränkt benutzt)", soft=True)
     else:
         row("ok", "Prozessor", f"{cpu['name']}, {cpu['cores']} Kerne, {len(cpu['nodes'])} NUMA-Knoten")
@@ -622,7 +747,7 @@ def check(hw, expect, epyc=True, bus_only=False):
     for u in hw["unknown_accelerators"]:
         row("WARN", "Unbekannte Karte", u)
     need(len(hw["nvme"]) >= expect["nvme"], "NVMe", f"{len(hw['nvme'])} erkannt, {expect['nvme']} erwartet"
-         + ("" if len(hw["nvme"]) >= expect["nvme"] else " (Slot 1 auf x4x4x4x4 stellen, Sitz des HiFiber-Adapters)"))
+         + ("" if len(hw["nvme"]) >= expect["nvme"] else " (Sitz der NVMe und Port-Konfiguration prüfen)"))
     for n in hw["nvme"]:
         need(n["width"] >= min(4, n["max_width"] or 4) and n["state"] == "live", f"NVMe {n['name']}",
              f"{n['model']}, {n['size'] / 1e9:.0f} GB, x{n['width']} von x{n['max_width']}, {n['state']}")
@@ -655,9 +780,10 @@ def main():
     sub.add_parser("detect")
     c = sub.add_parser("check")
     c.add_argument("--profile", choices=("epyc", "host"), default="epyc")
+    c.add_argument("--ram-slots", default="", help="diagnostic only: expected slots e.g. H1,C1,G1,D1")
     c.add_argument("--json", action="store_true")
     c.add_argument("--bus-only", action="store_true", help="count the M10 on the bus, their driver comes later")
-    for name, value in (("mi50", 3), ("m10", 16), ("nvme", 1), ("cores", 48), ("ram-gib", 512)):
+    for name, value in (("mi50", 3), ("m10", 4), ("nvme", 1), ("cores", 48), ("ram-gib", 384)):
         c.add_argument("--" + name, type=int, default=value)
     c = sub.add_parser("plan")
     c.add_argument("--backend", choices=("cpu", "hip", "cuda"), default="cpu")
@@ -671,12 +797,13 @@ def main():
     c.add_argument("--backend", choices=("hip", "cuda"), required=True)
     c.add_argument("--devices", required=True)
     sub.add_parser("boot")
+    sub.add_parser("teacher-check")
     sub.add_parser("overlay")
     a = p.parse_args()
     if a.verb == "detect":
         print(json.dumps(detect(), indent=2, ensure_ascii=False))
     elif a.verb == "check":
-        rows = check(detect(), {"mi50": a.mi50, "m10": a.m10, "nvme": a.nvme, "cores": a.cores, "ram_gib": a.ram_gib}, a.profile == "epyc", a.bus_only)
+        rows = check(detect(), {"mi50": a.mi50, "m10": a.m10, "nvme": a.nvme, "cores": a.cores, "ram_gib": a.ram_gib, "ram_slots":a.ram_slots}, a.profile == "epyc", a.bus_only)
         if a.json:
             print(json.dumps({"source": "fixture" if ROOT else "hardware", "rows": rows}, indent=2, ensure_ascii=False))
         else:
@@ -700,11 +827,22 @@ def main():
     elif a.verb == "overlay":
         spec = json.load(sys.stdin)
         print(json.dumps(overlay(spec, json.loads(at(PLAN).read_text())) if at(PLAN).exists() else spec, ensure_ascii=False))
+    elif a.verb == "teacher-check":
+        data = at(PLAN).read_bytes()
+        plan = json.loads(data)
+        status = json.loads(at(RUN + "/status.json").read_bytes())
+        boot_id = read(at("/proc/sys/kernel/random/boot_id"))
+        if (not boot_id or plan.get('profile') != 'epyc' or status.get('ok') is not True
+                or status.get('boot') != boot_id or status.get('plan') != hashlib.sha256(data).hexdigest()
+                or not boot(detect(), plan)[0]['ok'] or at(PLAN).read_bytes() != data):
+            raise ValueError('Kein aktueller EPYC-Nachweis für den Lehrer')
     elif a.verb == "boot":
         if not at(PLAN).exists():
             print("kein Hardware-Plan: Referenzrechner, nichts zu tun")
             return 0
-        plan = json.loads(at(PLAN).read_text())
+        at(RUN + "/status.json").unlink(missing_ok=True)
+        plan_bytes = at(PLAN).read_bytes()
+        plan = json.loads(plan_bytes)
         if not ROOT and plan["model"]["backend"] == "cuda" or plan["expect"]["m10"]:
             # Services run without the right to load modules or make device
             # nodes (NoNewPrivileges): root does it here, once.
@@ -721,6 +859,10 @@ def main():
                 break
             if not ROOT and again < 12:
                 time.sleep(5)
+        status.update(boot=read(at("/proc/sys/kernel/random/boot_id")),
+                      plan=hashlib.sha256(plan_bytes).hexdigest())
+        if at(PLAN).read_bytes() != plan_bytes:
+            raise ValueError("Plan während Prüfung geändert")
         write(RUN + "/idol.env", "".join(f"{k}={v}\n" for k, v in env.items()))
         write(RUN + "/status.json", json.dumps(status, ensure_ascii=False) + "\n")
         print("Hardware wie geplant" if status["ok"] else "ABWEICHUNG vom Hardware-Plan: " + "; ".join(status["problems"]))

@@ -54,7 +54,7 @@ git -C "$SRC" apply "$PATCH"
 cmake -S "$SRC" -B "$BUILD" -G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=ON \
   -DBUILD_SHARED_LIBS=OFF -DGGML_VULKAN=OFF -DGGML_CUDA=OFF \
   -DGGML_HIP=OFF -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF
-cmake --build "$BUILD" -j 8 --target llama-server
+cmake --build "$BUILD" -j "${MAG_BUILD_JOBS:-8}" --target llama-server
 "$BUILD/bin/llama-server" --version
 mkdir -p "$BINDIR"
 install -m 0755 "$BUILD/bin/llama-server" "$BIN.next"

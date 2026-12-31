@@ -7,15 +7,18 @@ here=$(cd -- "$(dirname -- "$0")" && pwd)
 for cmd in restic jq flock sqlite3 numactl nice ionice systemctl; do
  command -v "$cmd" >/dev/null || { echo "Missing dependency: $cmd" >&2; exit 1; }
 done
-numactl -H | grep -Eq '^available: 2 nodes \(0-1\)' || {
- echo 'two NUMA nodes expected: backups bind to node 0, away from the model on node 1' >&2; exit 1;
-}
+# units.py supplies the NUMA policy for this machine, including NPS1.
+if [[ ! -s /etc/mag-stack/hardware.json ]]; then
+  numactl -H | grep -E '^available: 2 nodes \(0-1\)' >/dev/null || {
+    echo 'Create the hardware plan before installing on another topology' >&2; exit 1;
+  }
+fi
 [[ ! -e /etc/mag-backup || ( -d /etc/mag-backup && ! -L /etc/mag-backup ) ]] || exit 1
 install -d -m 0700 -o root -g root /etc/mag-backup /var/lib/mag-backup/work /var/backups/mag-full
 install -d -m 0711 -o root -g root /var/lib/mag-backup
 # Never generate a password file: the local repositories are passwordless
 # (restic >= 0.17).
-restic --help | grep -Fq -- '--insecure-no-password' ||
+restic --help | grep -F -- '--insecure-no-password' >/dev/null ||
   { echo 'Install restic >=0.17 (ops/backup/install-restic-0181.sh)' >&2; exit 1; }
 if [[ -e /etc/mag-backup/config.env ]]; then
   [[ -f /etc/mag-backup/config.env && ! -L /etc/mag-backup/config.env ]] || exit 1

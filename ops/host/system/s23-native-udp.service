@@ -1,0 +1,15 @@
+[Unit]
+Description=S23 native UDP H264 WebRTC (hardware encode / browser decode)
+After=network-online.target tailscaled.service
+Wants=network-online.target
+[Service]
+UMask=0077
+Type=simple
+User=chris
+WorkingDirectory=/home/chris/s23ctl
+ExecStart=/bin/bash /home/chris/s23ctl/webrtc-watch.sh
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+[Install]
+WantedBy=multi-user.target

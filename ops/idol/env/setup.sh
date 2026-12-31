@@ -32,31 +32,40 @@ while read -r url sum; do
   fi
   wheels+=("$file")
 done < "$here/torch.lock"
-if [[ ! -x $BASE/venv/bin/python ]]; then
-  as python3 -m venv "$BASE/venv"
-  as "$BASE/venv/bin/pip" install -q --no-deps "${wheels[@]}"
-  as "$BASE/venv/bin/pip" install -q --no-deps --require-hashes -r "$here/requirements.lock"
+# pip is idempotent. A python binary is not a completion receipt.
+as python3 -m venv "$BASE/venv"
+as "$BASE/venv/bin/pip" install -q --no-deps "${wheels[@]}"
+as "$BASE/venv/bin/pip" install -q --no-deps --require-hashes -r "$here/requirements.lock"
+checkout() {
+  local where=$1 repo=$2 pin=$3
+  if [[ ! -d $where/.git ]]; then as git clone -q "https://github.com/$repo.git" "$where"; fi
+  if [[ $(as git -C "$where" rev-parse HEAD) != "$(as git -C "$where" rev-parse "$pin^{commit}")" ]]; then
+    as git -C "$where" diff --quiet HEAD --
+    as git -C "$where" checkout -q --detach "$pin"
+  fi
+}
+sdk=$BASE/idol-sdk
+checkout "$sdk" speridlabs/idol-sdk "$IDOL_SDK_COMMIT"
+if ! as git -C "$sdk" apply -R --check "$here/idol-sdk-mi50.patch" 2>/dev/null; then
+  as git -C "$sdk" diff --quiet HEAD --
+  as git -C "$sdk" apply "$here/idol-sdk-mi50.patch"
 fi
-# 2. idol-sdk with the MI50 patch, editable.
-if [[ ! -d $BASE/idol-sdk/.git ]]; then
-  as git clone -q https://github.com/speridlabs/idol-sdk.git "$BASE/idol-sdk"
-  as git -C "$BASE/idol-sdk" checkout -q "$IDOL_SDK_COMMIT"
-  as git -C "$BASE/idol-sdk" apply "$here/idol-sdk-mi50.patch"
-  as "$BASE/venv/bin/pip" install -q --no-deps -e "$BASE/idol-sdk"
-fi
-# 3. TripoSG's code (its environment is made by ops/idol/install.sh).
-if [[ ! -d $BASE/triposg/src/.git ]]; then
-  install -d -o "$user" -g "$user" "$BASE/triposg"
-  as git clone -q https://github.com/VAST-AI-Research/TripoSG.git "$BASE/triposg/src"
-  as git -C "$BASE/triposg/src" checkout -q "$TRIPOSG_COMMIT"
-fi
+as git -C "$sdk" apply -R --check "$here/idol-sdk-mi50.patch"
+as "$BASE/venv/bin/pip" install -q --no-deps -e "$sdk"
+install -d -o "$user" -g "$user" "$BASE/triposg"
+checkout "$BASE/triposg/src" VAST-AI-Research/TripoSG "$TRIPOSG_COMMIT"
+as git -C "$BASE/triposg/src" diff --quiet HEAD --
 # 4. Weights, each set fetched once and resumable (curl -C -).
 get() { # url file [token]
   [[ -s $2 && ! -e $2.part ]] && return 0
   as install -d "$(dirname "$2")"
-  local auth=()
-  [[ -z ${3:-} ]] || auth=(-H "Authorization: Bearer $3")
-  as curl -fL --retry 10 --retry-delay 5 -C - "${auth[@]}" -o "$2.part" "$1" && as mv "$2.part" "$2"
+  if [[ -n ${3:-} ]]; then
+    [[ $3 =~ ^[[:alnum:]_-]+$ ]] || exit 2
+    printf 'Authorization: Bearer %s\n' "$3" | as curl -fL --retry 10 --retry-delay 5 -C - -H @- -o "$2.part" "$1"
+  else
+    as curl -fL --retry 10 --retry-delay 5 -C - -o "$2.part" "$1"
+  fi
+  as mv "$2.part" "$2"
 }
 W=$BASE/weights
 token=$(cat /etc/mag-stack/hf-token 2>/dev/null || true)
@@ -83,7 +92,7 @@ done
 # 8 GB) have fetch scripts of their own. Videos (HyperFlow H3 Flash) are
 # licensed to the owner personally: he runs ops/video/h3/fetch.sh and
 # ops/video/h3/build.sh himself.
-as bash "$here/../../imagegen/fetch.sh" || echo 'idol: picture weights incomplete; run ops/imagegen/fetch.sh again' >&2
-as env MAG_IDOL_BASE="$BASE" bash "$here/../paint/fetch.sh" || echo 'idol: paint weights incomplete; run ops/idol/paint/fetch.sh again' >&2
+as bash "$here/../../imagegen/fetch.sh"
+as env MAG_IDOL_BASE="$BASE" bash "$here/../paint/fetch.sh"
 echo 'idol: videos need ops/video/h3/fetch.sh and build.sh, run by the owner (licence)' >&2
 echo "idol: environment in $BASE"

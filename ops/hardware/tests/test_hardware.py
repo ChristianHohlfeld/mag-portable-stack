@@ -145,7 +145,7 @@ class Checking(Case):
             m = self.machine(**k)
             change(m)
             m.driver_state(*([m.version] if hasattr(m, "version") else []))
-            return self.hw(m, "check", fails=1)
+            return self.hw(m, "check", "--m10", "16", fails=1)
         self.assertIn("FAIL  Arbeitsspeicher", fails(lambda m: None, ram=256))
         self.assertIn("FAIL  MI50: 2 von 3", fails(lambda m: None, mi50=2))
         self.assertIn("FAIL  M10-Chips: 12 von 16", fails(lambda m: None, m10=3))
@@ -159,10 +159,68 @@ class Checking(Case):
         out = self.hw(self.machine("xeon"), "check", fails=1)
         self.assertIn("FAIL  Prozessor", out)
 
+    def test_host_inventory(self):
+        m = self.machine(m10=1, nvme=1, ram=384)
+        m.put("/proc/meminfo", f"MemTotal: {378 * 1024 * 1024} kB")
+        self.assertIn(" 0 FAIL", self.hw(m, "check"))
+        self.assertIn("FAIL  Arbeitsspeicher", self.hw(m, "check", "--ram-gib", "512", fails=1))
+
+    def slots(self, filled, mib=8192, **k):
+        """The MZ32-AR0's sixteen slots, DIMM_P0_A0 to DIMM_P0_H1, with modules in the named ones."""
+        m = self.machine(mi50=0, m10=0, nvme=1, **k)
+        for ch in "ABCDEFGH":
+            for n in "01":
+                m.dimm(ch + n, mib if ch + n in filled else 0)
+        m.put("/proc/meminfo", f"MemTotal: {len(filled) * mib * 1024} kB")
+        return m
+
+    def ram(self, m, *args, fails=None):
+        gib = sum(int.from_bytes(p.read_bytes()[28:32], "little") for p in m.path("/sys/firmware/dmi/entries").glob("17-*/raw")) // 1024
+        out = self.hw(m, "check", "--profile", "epyc", "--mi50", "0", "--m10", "0", "--nvme", "1", "--ram-gib", str(gib), *args, fails=fails)
+        return next(line for line in out.splitlines() if "RAM-Kan" in line)
+
+    def test_the_boards_own_slot_names(self):
+        # Twelve modules as they are moved: every channel, four of them twice.
+        twelve = [ch + "1" for ch in "ABCDEFGH"] + [ch + "0" for ch in "ABCD"]
+        line = self.ram(self.slots(twelve, 32768))
+        self.assertIn("ok", line)
+        self.assertIn("A0, A1, B0, B1, C0, C1, D0, D1, E1, F1, G1, H1", line)
+        self.plan(self.slots(twelve, 32768))
+        # Slot 0 alone is a module in that channel like slot 1 alone.
+        self.assertIn("ok", self.ram(self.slots([ch + "0" for ch in "ABCDEFGH"])))
+        # Two slots of one channel are two modules and one channel.
+        line = self.ram(self.slots(["A0", "A1"]), fails=1)
+        self.assertIn("FAIL", line)
+        self.assertIn("belegt: A0, A1.", line)
+        self.assertIn("nicht nachweisbar: B, C, D, E, F, G, H", line)
+        m = self.slots(["A0", "A1"])
+        self.assertIn("nicht nachweisbar: B, C", self.hw(m, "plan", fails=78))
+
+    def test_the_test_bench_names_its_slots(self):
+        bench = ["H1", "C1", "G1", "D1"]
+        self.assertIn("ok", self.ram(self.slots(bench), "--ram-slots", "H1,C1,G1,D1"))
+        # The other slot of the same channel is not the one that was asked for.
+        line = self.ram(self.slots(["H0", "C1", "G1", "D1"]), "--ram-slots", "H1,C1,G1,D1", fails=1)
+        self.assertIn("belegt: C1, D1, G1, H0.", line)
+        self.assertIn("nicht nachweisbar: H1", line)
+        self.assertIn("ok", self.ram(self.slots(["H0", "C1", "G1", "D1"]), "--ram-slots", "H0,C1,G1,D1"))
+        self.assertIn("RAM-Steckpl", self.hw(self.slots(bench), "check", "--profile", "epyc", "--ram-slots", "H3,C1", fails=78))
+
+    def test_a_module_in_an_unnamed_slot_stops(self):
+        for name, why in (("DIMM_P0_A3", "ohne eindeutige"), ("DIMM 7", "ohne eindeutige"), ("DIMM_P0_B1", "Doppelte DIMM-Bezeichnung B1")):
+            m = self.slots([ch + "1" for ch in "ABCDEFGH"])
+            raw = m.path("/sys/firmware/dmi/entries/17-0/raw")
+            data = bytearray(raw.read_bytes()[:32])
+            data[12:14] = (8192).to_bytes(2, "little")
+            raw.write_bytes(bytes(data) + name.encode() + b"\0\0")
+            with self.subTest(name=name):
+                self.assertIn(why, self.ram(m, fails=1))
+                self.assertIn(why, self.hw(m, "plan", fails=78))
+
     def test_before_the_driver_the_m10_are_counted_on_the_bus(self):
         m = self.machine(nvidia=False)
         self.assertIn("nicht gebunden", self.hw(m, "check", fails=1))
-        self.assertIn("16 von 16 am Bus", self.hw(m, "check", "--bus-only"))
+        self.assertIn("16 von 16 am Bus", self.hw(m, "check", "--bus-only", "--m10", "16"))
 
 
 class Boot(Case):

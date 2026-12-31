@@ -14,8 +14,8 @@ set -euo pipefail
 SOURCE="$(cd -- "$(dirname -- "$0")/.." && pwd)"
 [[ $EUID == 0 ]] || { echo 'Run with sudo' >&2; exit 1; }
 check_training() {
-  if [[ -e /run/mag-lehrer-exclusive.json ]]; then
-    echo 'Trainingslauf aktiv. MAG-Deployment zurückgestellt.' >&2
+  if [[ -e /run/mag-lehrer-exclusive.json || -e /etc/mag-stack/hardware-hold || -e /etc/mag-stack/kern-hold ]]; then
+    echo 'Training oder Umzug aktiv. MAG-Deployment zurückgestellt.' >&2
     exit 75
   fi
 }
@@ -32,6 +32,8 @@ fi
 if [[ -z ${MAG_DEPLOY_DEADLINE_ARMED:-} ]]; then
   MAG_DEPLOY_DEADLINE_ARMED=1 exec timeout --kill-after=180s "${MAG_DEPLOY_DEADLINE_S:-1500}s" bash "$0" "$@"
 fi
+source "$SOURCE/ops/maintenance.sh"
+mag_job_lock
 exec 8>/run/lock/mag-private-deploy.lock
 flock -n 8 || { echo 'Another MAG deploy/ingress install is running' >&2; exit 1; }
 
@@ -295,10 +297,12 @@ fi
 check_training
 soft env MAG_MODELD_BIN="$RELEASE/bin/mag-modeld" bash "$RELEASE/ops/models/install.sh" --units-installed
 # The bots' sites (<name>.bot.stardenburg.de): vhost and publisher.
-soft bash "$SOURCE/ops/bots/install.sh"
-soft systemctl enable --now mag-stack-check.timer
-# Every bot VM is saved each night (magbot save-all; the newest stays).
-soft systemctl enable --now mag-bot-saves.timer
+if [[ ${MAG_DEPLOY_NO_INGRESS:-0} != 1 ]]; then
+  soft bash "$SOURCE/ops/bots/install.sh"
+  soft systemctl enable --now mag-stack-check.timer
+  # Every bot VM is saved each night (magbot save-all; the newest stays).
+  soft systemctl enable --now mag-bot-saves.timer
+fi
 soft bash "$SOURCE/ops/boot/ensure-boot.sh"
 MAG_RELEASE_ID="$RELEASE_ID" MAG_RELEASE_PREVIOUS_FILE="$BACKUP/previous-release" \
   soft bash "$SOURCE/ops/prune-releases.sh"

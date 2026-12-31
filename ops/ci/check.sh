@@ -4,11 +4,38 @@
 # never regress (no model gating, no drain).
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-scripts=(ops/deploy.sh ops/rollback.sh ops/health.sh ops/build-targets.sh ops/prune-releases.sh
+scripts=(ops/maintenance.sh ops/deploy.sh ops/rollback.sh ops/health.sh ops/build-targets.sh ops/prune-releases.sh
   ops/boot/ensure-boot.sh ops/models/*.sh ops/idol/*.sh ops/video/h3/*.sh ops/stt/*.sh ops/forma/*.sh ops/promptgraph/*.sh ops/private-access/deploy-nginx.sh
   ops/magbot-guest-run ops/magbot-agent-ctl ops/ci/check.sh
-  ops/hardware/*.sh ops/bots/*.sh ops/release-files.sh ops/gitea-ci/bot-auth.sh ops/gitea-ci/admin-session.sh)
+  install.sh ops/install/*.sh ops/network/*.sh ops/network/ugreen/*.sh ops/host/*.sh ops/host/phone/s23ctl/*.sh ops/backup/install.sh ops/idol/env/setup.sh ops/hardware/*.sh ops/bots/*.sh ops/release-files.sh ops/gitea-ci/bot-auth.sh ops/gitea-ci/admin-session.sh)
 for f in "${scripts[@]}"; do bash -n "$f"; done
+python3 -m py_compile ops/host/*.py ops/host/monitor/*.py ops/host/phone/*/*.py ops/network/*.py ops/install/*.py
+python3 ops/install/tests/test_rebuild.py
+python3 ops/install/tests/test_review.py
+python3 ops/install/tests/outputs.py
+python3 ops/install/tests/test_ugreen.py
+# The normal deployment gate stays offline. A hosted PR runner also tests
+# the exact external supervisor. The adapter verifies its digest before exec.
+if [[ -n ${MAG_TEST_SUPERVISOR:-} ]]; then
+  python3 ops/install/tests/test_teacher.py "$MAG_TEST_SUPERVISOR"
+elif [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted ]]; then
+  bash ops/install/tests/phone-firewall.sh
+  if ! /usr/bin/python3 -I -c "import yaml"; then sudo apt-get install -y python3-yaml; fi
+  bash ops/install/tests/driver.sh
+  (python3 ops/hardware/tests/test_recovery.py && python3 ops/hardware/tests/test_interruptions.py) & recovery_pid=$!
+  python3 ops/hardware/tests/test_review.py
+  python3 ops/hardware/tests/test_followup.py
+  wait "$recovery_pid"
+  (
+    rev=$(sed -n 's/^rev=//p' ops/install/kern.sh)
+    [[ $rev =~ ^[0-9a-f]{40}$ ]]
+    d=$(mktemp -d)
+    trap 'rm -rf "$d"' EXIT
+    curl -fsS --proto '=https' --max-time 30 --retry 3 -o "$d/lehrer_remote.py" \
+      "https://raw.githubusercontent.com/ChristianHohlfeld/kernengine.de/$rev/kern/tools/lehrer_remote.py"
+    python3 ops/install/tests/test_teacher.py "$d/lehrer_remote.py"
+  )
+fi
 bash ops/ci/test-health.sh
 python3 ops/gitea-ci/tests/test_cleanup.py
 python3 -m py_compile ops/idol/worker.py ops/idol/runner.py ops/idol/mesh.py ops/idol/objects.py ops/idol/director.py ops/idol/h3gen.py ops/forma/bridge.py ops/hardware/*.py ops/hardware/tests/*.py

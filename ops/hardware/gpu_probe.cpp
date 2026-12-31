@@ -96,8 +96,10 @@ int main(int argc, char **argv) {
   bool bad = false;
   for (int i = 0; i < n; ++i) {
     char pci[32] = "";
-    (void)API(DeviceGetPCIBusId)(pci, sizeof pci, i);
-    (void)API(SetDevice)(i);
+    if (API(DeviceGetPCIBusId)(pci, sizeof pci, i) != kOk || API(SetDevice)(i) != kOk) {
+      fprintf(stderr, "gpu-probe: device selection failed at ordinal %d\n", i);
+      return 3;
+    }
     const Result r = probe(want);
     const bool ok = !r.error && r.wrong == 0 && r.tested > 0;
     bad = bad || !ok;

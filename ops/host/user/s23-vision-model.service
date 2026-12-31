@@ -1,0 +1,23 @@
+[Unit]
+Description=S23 Vision Model (Qwen3-VL-4B, MI50 GPU 2, Port 8711)
+After=network.target
+
+[Service]
+ExecStartPre=/usr/bin/systemctl is-active --quiet mag-s23-local.service
+UMask=0077
+Environment=ROCR_VISIBLE_DEVICES=2
+Environment=HIP_VISIBLE_DEVICES=0
+Environment=LD_LIBRARY_PATH=%h/idol-mi50/rocm-6.3.4/current/lib:%h/idol-mi50/rocm-6.3.4/current/lib64
+ExecStart=%h/.local/mag-coding-rt/3f8af15a76ac8675812e856da45454bafc90f12c/hip-gfx906/bin/llama-server \
+  -m %h/models/s23-vision/model.gguf \
+  --mmproj %h/models/s23-vision/mmproj.gguf \
+  --host 127.0.0.1 --port 8711 \
+  --alias s23-vision \
+  -ngl 99 --device ROCm0 \
+  --ctx-size 2048 --parallel 1 \
+  --threads 4 --no-ui
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=default.target

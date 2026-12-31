@@ -1,0 +1,13 @@
+[Unit]
+Description=Separate phone control from other local accounts
+After=nftables.service
+Before=s23-api.service s23-reconnect.service s23-native-udp.service s23-public.service s23-adb-watch.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/lib/mag-stack/firewall.sh apply
+ExecReload=/usr/local/lib/mag-stack/firewall.sh apply
+
+[Install]
+WantedBy=multi-user.target

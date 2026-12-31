@@ -59,7 +59,7 @@ def model(verb):
               "ctx": now.get("ctx_per_slot") or now["ctx"] // now["slots"], "restart_pending": now != spec}
     out = ROOT / "run/mag-models/status.json"
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps({"bots": {"lena": status}}))
+    out.write_text(json.dumps({"updated":__import__("time").time()-0.01,"bots": {"lena": status}}))
 
 
 def packages(new=None):
@@ -87,6 +87,8 @@ def systemctl():
             active(u, False)
             if u == "mag-model@lena.service":
                 (FAKE / "running.json").unlink(missing_ok=True)
+    elif verb == "show" and "ActiveState" in args:
+        print("active" if active(units[0]) else "inactive")
     elif verb == "is-active":
         sys.exit(0 if active(units[0]) else 3)
 
@@ -94,12 +96,23 @@ def systemctl():
 def virsh():
     line = " ".join(args)
     vms = FAKE / "vms"
-    if "shutdown" in args:
-        vms.write_text("")
+    broken("virsh")
+    if "autostart" in args:
+        p = FAKE / "autostart-disabled"
+        p.touch() if "--disable" in args else p.unlink(missing_ok=True)
+    elif "--autostart" in args:
+        if not (FAKE / "autostart-disabled").exists():
+            print("magbot-agent1")
+    elif "start" in args:
+        vms.write_text("magbot-agent1\n")
+    elif "shutdown" in args:
+        if not (FAKE / "break/vm-stays").exists():
+            vms.write_text("")
     elif "dumpxml" in args:
         print("<domain/>")
     elif "--with-managed-save" in args:
-        pass
+        if (FAKE / "break/managed-save").exists():
+            print("magbot-agent1")
     elif "list" in args:
         print("magbot-agent1" if "--all" in line else vms.read_text().strip())
 
@@ -118,6 +131,7 @@ def apt_get():
 
 
 def dpkg_query():
+    broken("dpkg-query")
     if args[-1].startswith("${"):
         print("\n".join("ii  " + p for p in packages()))
     elif args[-1] in packages():
@@ -127,6 +141,11 @@ def dpkg_query():
 
 
 def restic():
+    if "backup" in args:
+        broken("backup")
+        print(json.dumps({"message_type":"summary","snapshot_id":"fixture"}))
+    if "ls" not in args:
+        return
     for top in ("var/lib/kern-lehrer", "opt/kern-lehrer"):
         for p in (ROOT / top).rglob("*"):
             if p.is_file() and not (FAKE / "break/snapshot").exists():
@@ -142,8 +161,10 @@ def build(backend):
     if backend:
         probe = b / "gpu-probe"
         ok = "false" if (FAKE / "break" / f"card-{backend}").exists() else "true"
-        probe.write_text('#!/bin/bash\nn=${ROCR_VISIBLE_DEVICES:-$CUDA_VISIBLE_DEVICES}\n'
-                         f'for u in ${{n//,/ }}; do echo "{{\\"ok\\":{ok}}}"; done\n[[ {ok} == true ]]\n')
+        hw = json.loads(subprocess.check_output([sys.executable, "-I", str(REPO/"ops/hardware/mag_hw.py"),"detect"]))
+        rows = [json.dumps(dict(device=i,pci=p,ok=ok=="true",tested_mib=256,wrong_words=0))
+                for i,p in enumerate(g["pci"] for g in hw["gpus"] if g["kind"]=={"hip":"mi50","cuda":"m10"}[backend])]
+        probe.write_text("#!/bin/bash\ncat <<'EOF'\n"+"\n".join(rows)+"\nEOF\n"+ok+"\n")
         probe.chmod(0o755)
 
 
@@ -164,6 +185,8 @@ elif name == "virsh":
     virsh()
 elif name == "apt-get":
     apt_get()
+elif name == "df":
+    print("Avail\n" + ("5G" if (FAKE / "break/space").exists() else "900G"))
 elif name == "apt-cache":
     print("  Candidate: 580.196.07")
 elif name == "dpkg-query":
@@ -175,6 +198,8 @@ elif name == "mountpoint":
 elif name == "mag-modeld":
     model(args[2])
 elif name == "curl":
+    if '4844/api/health' in ' '.join(args):
+        broken("gateway-health")
     print(json.dumps([{}] * 4))
 elif name == "ops-backup-system":
     broken("backup")

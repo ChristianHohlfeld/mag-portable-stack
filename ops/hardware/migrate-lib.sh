@@ -6,9 +6,8 @@ CONTROL=/etc/systemd/system.control
 HOLD=/etc/mag-stack/hardware-hold
 HOLD_DROPIN=10-mag-hold.conf
 NETPLAN=/etc/netplan/90-mag-any-port.yaml
-# What computes on cards or on the model's cores. Everything else (room, nginx,
-# Gitea, Tailscale) comes up on any hardware.
-HELD=(mag-modeld.service mag-model@lena.service mag-idol.service mag-h3d.service)
+# Keep management reachable while the room, tuning and compute units are held.
+HELD=(mag-120.service mag-cpu-tune.service mag-modeld.service mag-model@lena.service mag-idol.service mag-h3d.service)
 NV_HEADLESS=nvidia-headless-no-dkms-580
 NV_PACKAGES='^(lib)?nvidia-.*-[0-9]{3}(-|$)|^libnvidia-.*-[0-9]{3}$|^linux-(modules|objects|signatures)-nvidia-|^xserver-xorg-video-nvidia-'
 STATE=$R/var/lib/mag-hardware
@@ -16,7 +15,7 @@ STATE=$R/var/lib/mag-hardware
 stop() { echo "Angehalten: $*" >&2; exit 3; }
 if [[ -n $R ]]; then
   # A made-up host: never the real tools of this one.
-  [[ $R == /* && $R != / && $(command -v systemctl) == "$R/bin/systemctl" && $(command -v virsh) == "$R/bin/virsh" && $(command -v apt-get) == "$R/bin/apt-get" ]] ||
+  [[ $R == /* && $R != / && $(command -v systemctl) == "$R/bin/systemctl" && $(command -v apt-get) == "$R/bin/apt-get" ]] ||
     stop 'MAG_MIGRATE_ROOT ohne eigene Attrappen in bin/'
   export MAG_HW_ROOT=$R MAG_HARDWARE_ENV=$R/etc/mag-stack/hardware.env MAG_HARDWARE_PLAN=$R/etc/mag-stack/hardware.json
 else
@@ -24,8 +23,11 @@ else
 fi
 install -d -m 0755 "$STATE" "$STATE/done"
 
+source "$HERE/move-guards.sh"
+source "$HERE/../maintenance.sh"
+
 lock() { exec 8>"$STATE/.lock"; flock -n 8 || stop 'eine andere Phase läuft gerade.'; }
-done_() { date -u +%FT%TZ > "$STATE/done/$1"; }
+done_() { date -u +%FT%TZ | atomic "$STATE/done/$1"; }
 undone() { rm -f "$STATE/done/$1"; }
 is_done() { [[ -e $STATE/done/$1 ]]; }
 hw() { python3 -I "$HERE/mag_hw.py" "$@"; }
@@ -51,22 +53,36 @@ kern_files() {
     else find "$R$d" -type f \( -name '*.onnx' -o -name '*.ckpt' -o -name '*.pt' -o -name '*.toml' \) -print0; fi
   done
 }
-kern_in_snapshot() {
-  local id repo nopass=(--insecure-no-password)
-  id=$(jq -r .last_snapshot "$R/var/lib/mag-backup/system-status.json"); repo=$(backup_target)
+# Only for explicit backup without --local-only. Keep snapshots separate
+# from full system restores and never inspect a guest or the room store.
+backup_move() {
+  local repo dir new=$1
+  repo=$(backup_target)
+  local -a paths=("$new") opts=(-r "$repo")
   if [[ -f $R/etc/mag-backup/system.env ]]; then set -a; source "$R/etc/mag-backup/system.env"; set +a; fi
-  [[ -z ${RESTIC_PASSWORD_FILE:-} ]] || nopass=()
-  restic "${nopass[@]}" -r "$repo" ls --json "$id" /var/lib/kern-lehrer /opt/kern-lehrer /opt/kern-lehrer-dienst --recursive |
+  if [[ -z ${RESTIC_PASSWORD_FILE:-} ]]; then opts+=(--insecure-no-password); fi
+  if [[ -z $R ]]; then
+    source "$REPO/ops/host.sh"
+    for dir in /opt/kern-lehrer /opt/kern-lehrer-dienst /var/lib/kern-lehrer "$MAG_MODELS_HOME" "$MAG_IDOL_BASE/weights"; do
+      if [[ -d $dir ]]; then paths+=("$dir"); fi
+    done
+  fi
+  restic "${opts[@]}" cat config >/dev/null 2>&1 || restic "${opts[@]}" init
+  local id
+  id=$(restic "${opts[@]}" backup --tag hardware --exclude 'hyperflow-h3' --json "${paths[@]}" |
+    jq -er 'select(.message_type=="summary")|.snapshot_id|select(length>0)')
+  local have want
+  want=$(wc -l < "$new/kern.sha256")
+  have=$(restic "${opts[@]}" ls --json "$id" /var/lib/kern-lehrer /opt/kern-lehrer /opt/kern-lehrer-dienst --recursive |
     jq -r 'select(.type == "file") | .path' |
-    awk '/^\/var\/lib\// || /\.(onnx|ckpt|pt|toml)$/' | wc -l
+    awk '/^\/var\/lib\// || /\.(onnx|ckpt|pt|toml)$/' | wc -l)
+  (( have >= want )) || stop "in der Sicherung liegen $have von $want Kern-Dateien"
+  restic "${opts[@]}" check
 }
 
-# The processor this disk ran on before the conversion, against the one here.
-on_new_hardware() {
-  [[ -e $STATE/before/hardware.json ]] || return 1
-  [[ $(hw detect | jq -r '.cpu | "\(.vendor)-\(.family)-\(.model)"') != $(jq -r '.cpu | "\(.vendor)-\(.family)-\(.model)"' "$STATE/before/hardware.json") ]]
-}
-expected() { jq -r --arg k "$1" '.[$k] // ({mi50: 3, m10: 16}[$k])' "$STATE/counts.json" 2>/dev/null || { [[ $1 == mi50 ]] && echo 3 || echo 16; }; }
+source "$HERE/proof.sh"
+source "$HERE/services.sh"
+expected() { jq -r --arg k "$1" '.[$k] // ({mi50: 3, m10: 4}[$k])' "$STATE/counts.json" 2>/dev/null || { [[ $1 == mi50 ]] && echo 3 || echo 4; }; }
 keep_counts() {
   local mi50 m10; mi50=$(expected mi50) m10=$(expected m10)
   while (( $# )); do case $1 in --mi50) mi50=$2; shift 2 ;; --m10) m10=$2; shift 2 ;; *) shift ;; esac; done
@@ -84,6 +100,7 @@ tool() {
 }
 save_config() {
   install -d -m 0755 "$1"
+  save_numa "$1"
   local f
   for f in /etc/mag-stack/hardware.json /etc/mag-stack/hardware.env "$LIB/models.json"; do
     if [[ -e $R$f ]]; then cp -a "$R$f" "$1/$(basename "$f")"; fi
@@ -92,6 +109,7 @@ save_config() {
 # A saved configuration back in its place: with its plan, or without one.
 put_config() {
   local from=$1 f
+  restore_numa "$from"
   for f in hardware.json hardware.env; do
     if [[ -e $from/$f ]]; then cp -a "$from/$f" "$R/etc/mag-stack/$f"; else rm -f "$R/etc/mag-stack/$f"; fi
   done
@@ -103,11 +121,12 @@ put_config() {
     rm -rf "$R/run/mag-hw"
   fi
   systemctl daemon-reload
-  "$R/usr/local/bin/magbot" pin-all || echo 'WARN: VMs nicht neu zugeordnet (magbot pin-all wiederholen)' >&2
 }
 
 drop_hold() {
   local u
+  check_guards
+  vision_guard release
   rm -f "$R$HOLD"
   for u in "${HELD[@]}"; do
     rm -f "$R$CONTROL/$u.d/$HOLD_DROPIN"
@@ -119,22 +138,23 @@ drop_hold() {
 # model, its voice and its cards. A model that was switched off stays off.
 start_all() {
   local u d state=
-  systemctl restart mag-cpu-tune.service || echo 'WARN: mag-cpu-tune (Takt der CPU) lief nicht' >&2
+  systemctl restart mag-cpu-tune.service || stop mag-cpu-tune
   # Everything that got other CPUs and runs takes them up now.
   for d in "$R$CONTROL"/*.service.d; do
     [[ -e $d/80-mag-hardware.conf ]] || continue
     u=$(basename "$d" .d)
-    case $u in mag-120.service|mag-modeld.service|mag-model@*|mag-idol.service|mag-h3d.service|mag-cpu-tune.service|*@.service) continue ;; esac
-    systemctl try-restart "$u" || echo "WARN: $u" >&2
+    case $u in mag-lehrer*|mag-120.service|mag-modeld.service|mag-model@*|mag-idol.service|mag-h3d.service|mag-cpu-tune.service|*@.service) continue ;; esac
+    systemctl try-restart "$u" || stop "$u"
   done
   systemctl restart mag-modeld.service
   for u in mag-h3d.service mag-idol.service mag-120.service; do
-    if ! systemctl is-enabled --quiet "$u"; then continue; fi
+    if [[ $u == mag-h3d.service ]] && ! systemctl is-enabled --quiet "$u" && ! grep -Fxq "$u" "$STATE/before/active"; then continue; fi
     if [[ $u != mag-120.service ]] && idol_busy && systemctl is-active --quiet "$u"; then
-      echo "WARN: $u nicht neu gestartet, ein Auftrag läuft; danach migrate.sh start wiederholen" >&2; continue
+      stop "$u beschäftigt, später wiederholen"
     fi
-    systemctl restart "$u" || echo "WARN: $u startet nicht" >&2
+    systemctl restart "$u" || stop "$u startet nicht"
   done
+  prior_services restore
   echo 'Warte auf das Modell (Laden dauert einige Minuten) ...'
   local tries=${MAG_MIGRATE_TRIES:-450} asked=0
   for (( ; tries > 0; tries-- )); do
@@ -148,4 +168,29 @@ start_all() {
     sleep "${MAG_MIGRATE_WAIT:-2}"
   done
   stop "das Modell wurde nicht bereit (${state:-keine Meldung}); journalctl -u mag-model@lena"
+}
+
+# Only the final successful checks authorise an abort to unlock the teacher.
+return_host() {
+  old_config
+  check_guards
+  case $(phase) in
+    held) complete_hold ;;
+    holding|backed|returning|released|rollback) ;;
+    *) stop 'Rückweg nicht nachgewiesen' ;;
+  esac
+  snapshot pre-restore
+  generation
+  verify_kern "$GEN"
+  phase returning
+  restore_host
+  drop_hold
+  start_all
+  prior_services check
+  local u
+  for u in mag-120.service mag-modeld.service; do
+    systemctl is-active --quiet "$u" || stop "$u inaktiv"
+  done
+  snapshot restored
+  phase released
 }

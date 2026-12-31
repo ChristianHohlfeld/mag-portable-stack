@@ -58,6 +58,9 @@ def dropins(plan):
     if plan["model"]["backend"] != "cpu":
         place += "[Service]\nSupplementaryGroups=render video\n"
     out["mag-model@lena.service"] = place
+    if plan.get('profile') == 'epyc':
+        out["mag-lehrer.service"] = ("[Unit]\nRequires=mag-hw.service\nAfter=mag-hw.service\n"
+            "[Service]\nExecStartPre=+/usr/bin/python3 -I /usr/local/lib/mag-models/mag_hw.py teacher-check\n")
     if plan["host"]["vendor"] != "GenuineIntel":
         # The unit sets Intel's knobs (uncore, energy bias) and fails without them.
         out["mag-cpu-tune.service"] = ("[Service]\nExecStartPre=\nExecStart=\n"
@@ -67,7 +70,11 @@ def dropins(plan):
 
 def remove(root):
     base = root / "etc/systemd/system.control"
-    for f in sorted(base.glob(f"*.d/{NAME}")):
+    files = sorted(base.glob(f"*.d/{NAME}"))
+    for f in files:
+        if f.is_symlink() or f.parent.is_symlink() or not f.read_text().startswith(HEAD):
+            sys.exit(f"Unmanaged drop-in: {f}")
+    for f in files:
         f.unlink()
         if not any(f.parent.iterdir()):
             f.parent.rmdir()

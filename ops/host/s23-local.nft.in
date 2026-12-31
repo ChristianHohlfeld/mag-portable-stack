@@ -1,0 +1,17 @@
+# Permit the owner and root (tailscaled) on the local S23 and adb sockets.
+# Never touch other tables. Keep the port list in sync with the pinned clients.
+table inet mag_s23
+delete table inet mag_s23
+table inet mag_s23 {
+    set local_users { type uid; elements = { 0, @OWNER_UID@ }; }
+    set local_ports { type inet_service; elements = { 4844, 5037, 8799, 8700, 8710, 8711, 8720, 18767, 27197, 27199 }; }
+    chain output {
+        type filter hook output priority -5; policy accept;
+        oifname "lo" tcp dport @local_ports meta skuid != @local_users counter reject with tcp reset
+    }
+    chain input {
+        type filter hook input priority -5; policy accept;
+        iifname != "lo" udp dport 2021 counter drop
+        iifname != "lo" tcp dport @local_ports counter drop
+    }
+}

@@ -1,0 +1,9 @@
+# Optional boot profile for a new server without an existing wired uplink.
+network:
+  version: 2
+  ethernets:
+    mag-lan:
+      match:
+        name: "en*"
+      dhcp4: true
+      optional: true

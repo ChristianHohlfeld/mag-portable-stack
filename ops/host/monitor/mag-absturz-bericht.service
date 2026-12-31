@@ -1,0 +1,10 @@
+[Unit]
+Description=mag: Absturzbericht, wenn der vorige Boot unsauber endete (mag-hw-wacht bericht)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I /usr/local/lib/mag-hw-wacht/mag-hw-wacht.py bericht --boot -1
+Nice=19
+IOSchedulingClass=idle
+MemoryMax=512M
+TimeoutStartSec=15min

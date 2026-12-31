@@ -61,7 +61,7 @@ probe() {
 if [[ $want == probe-* ]]; then probe; exit 0; fi
 
 cpu=$(awk -F': *' '/^vendor_id/ {v=$2} /^cpu family/ {f=$2} /^model[ \t]*:/ {m=$2} /^$/ {exit} END {print v "-" f "-" m}' /proc/cpuinfo)
-stamp="$REV $version $(cat "${PATCHES[@]}" | sha256sum | cut -c1-64) $cpu"
+stamp="$REV $version $(cat "${PATCHES[@]}" "$ROOT/ops/hardware/gpu_probe.cpp" | sha256sum | cut -c1-64) $cpu"
 if [[ -x $OUT/llama-server && -x $OUT/gpu-probe && $(cat "$OUT/build-stamp" 2>/dev/null || :) == "$stamp" ]]; then
   echo "runtime already built: $OUT/llama-server"; exit 0
 fi

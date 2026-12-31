@@ -59,7 +59,13 @@ done
 # A software deploy must not silently change local model selection: the
 # manifest is written on a new host or on explicit operator request only.
 replace=${MAG_REPLACE_MODEL_CONFIG:-0}
-if [[ $replace != 0 && $replace != 1 ]]; then
+if [[ $replace == placement ]]; then
+  # Only change the hardware fields. Keep the installed weights, drafter and paths.
+  spec=$(jq -ce '.bots.lena' "$LIB/models.json" | python3 -I "$SOURCE/ops/hardware/mag_hw.py" overlay)
+  jq --argjson spec "$spec" '.bots.lena = $spec' "$LIB/models.json" > "$LIB/models.json.merge"
+  install_if_changed "$LIB/models.json.merge" "$LIB/models.json" 0644
+  rm -f "$LIB/models.json.merge"
+elif [[ $replace != 0 && $replace != 1 ]]; then
   # Merge only the selected bot into the installed manifest.
   candidate="$LIB/models.json.merge"
   if ! manifest |

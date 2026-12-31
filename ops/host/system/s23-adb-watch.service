@@ -1,0 +1,11 @@
+[Unit]
+Description=S23 ADB connection recovery
+After=network-online.target tailscaled.service
+Wants=network-online.target
+
+[Service]
+UMask=0077
+Type=oneshot
+User=chris
+Environment=ADB_BIN=/usr/bin/adb
+ExecStart=/bin/bash /home/chris/s23ctl/adb-watch.sh

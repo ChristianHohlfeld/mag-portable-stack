@@ -1,0 +1,14 @@
+[Unit]
+Description=Bambu Gateway
+After=network-online.target
+
+[Service]
+UMask=0077
+WorkingDirectory=/home/chris/bambu-gateway/src
+EnvironmentFile=/home/chris/bambu-gateway/env
+ExecStart=/home/chris/bambu-gateway/venv/bin/python -m app -c /home/chris/bambu-gateway/data/printers.json
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

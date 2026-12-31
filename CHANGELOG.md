@@ -8,6 +8,19 @@ hand, a minor version for new features, a patch for fixes.
 
 ## Unreleased
 
+- The EPYC goes into service before its cards are in and before DNS points to
+  it: `sudo ./install.sh --epyc --interim` installs everything that runs on
+  the CPU, prepares ROCm and the teacher (held), and opens the room by the
+  node's MagicDNS name on a tailnet-only port (`MAG_TS_ROOM_PORT`) with the
+  same owner check as under its domain. `sudo ./install.sh --epyc` finishes
+  the installation later. The models' tailnet port is the host's
+  (`MAG_LLM_PORT`), so a serve another service already has on 8447 stays.
+- MAG-BAMBU finds the real stick: the driver hangs its network device on the
+  USB device, not on the interface, and the service refused to start on the
+  MZ32-AR0. A hotspot NetworkManager ran on the stick is handed over. A Bambu
+  Gateway set up by hand from the pinned source is taken over, with the patch
+  that lets it print a sliced 3MF without a slicer service, and a printer may
+  stand in the house network.
 - The bots answer again. "ok", "Test", "Antworte mir doch mal" or "Warum
   antwortest du nicht?" sent them looking around in their computer for up to
   ten minutes without a word; talk is now answered at once. A new message ends

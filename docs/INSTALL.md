@@ -26,6 +26,7 @@ running `sudo ./install.sh` again goes on there.
 sudo ./install.sh --list           # phases and which are done
 sudo ./install.sh --only PHASE     # one phase again
 sudo ./install.sh --from PHASE     # that phase and all after it
+sudo ./install.sh --epyc --interim # the EPYC before its cards and DNS are there (REBUILD.md)
 ```
 
 The hardware plan assigns build CPUs. The whole install takes hours, most of
@@ -93,6 +94,8 @@ the owner; every script, unit, nginx site, `models.json` and Gitea's
 | `MAG_TAILNET_IP` | the host's Tailscale address; empty = whatever the node has | empty |
 | `MAG_TS_NAME` | MagicDNS name (Gitea over Funnel); empty = read from tailscale | empty |
 | `MAG_CONTACT` | contact for Web Push and Let's Encrypt | `mailto:mag@stardenburg.de` |
+| `MAG_LLM_PORT` | tailnet-only port of the models for browser apps | `8447` |
+| `MAG_TS_ROOM_PORT` | tailnet-only port of the room by the MagicDNS name; empty = off | empty |
 
 A new server joins as its own node. Align the room and wildcard DNS records
 with that address. An explicit MAG_TAILNET_IP mismatch stops installation.

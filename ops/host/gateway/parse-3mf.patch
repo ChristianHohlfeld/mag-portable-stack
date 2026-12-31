@@ -1,0 +1,146 @@
+diff --git a/app/parse_3mf.py b/app/parse_3mf.py
+index bd28d7c..822cd8b 100644
+--- a/app/parse_3mf.py
++++ b/app/parse_3mf.py
+@@ -13,6 +13,7 @@ to URL-based thumbnails is a separate Phase 4 task.
+ from __future__ import annotations
+ 
+ import base64
++import re
+ import logging
+ from typing import Optional
+ 
+@@ -40,6 +41,9 @@ async def parse_3mf_via_slicer(
+     include_thumbnails: bool = True,
+ ) -> ThreeMFInfo:
+     """Upload + inspect + adapt. Always deletes the upload token before returning."""
++    if slicer is None:
++        # No orcaslicer-headless configured: read the 3MF directly (LAN mode).
++        return parse_3mf_locally(data, plate_id=plate_id)
+     upload = await slicer.upload_3mf(data)
+     token = upload["token"]
+     try:
+@@ -173,3 +177,123 @@ def _adapt(
+         bed_type=insp.get("curr_bed_type", "") or "",
+         process_modifications=process_modifications,
+     )
++
++
++def parse_3mf_locally(data: bytes, *, plate_id: Optional[int] = None) -> ThreeMFInfo:
++    """Minimal in-process 3MF reader used when no slicer service is configured.
++
++    Enough for printing an already-sliced .gcode.3mf: detects sliced gcode,
++    lists plates and the project filaments (0-based slot index).
++    """
++    import io
++    import json
++    import zipfile
++    import xml.etree.ElementTree as ET
++
++    with zipfile.ZipFile(io.BytesIO(data)) as zf:
++        names = set(zf.namelist())
++
++        def read(name: str) -> bytes:
++            return zf.read(name) if name in names else b""
++
++        gcode_plates = sorted(
++            int(m.group(1))
++            for n in names
++            for m in [re.match(r"Metadata/plate_(\d+)\.gcode$", n)]
++            if m
++        )
++        has_gcode = bool(gcode_plates)
++
++        settings: dict = {}
++        raw = read("Metadata/project_settings.config")
++        if raw:
++            try:
++                settings = json.loads(raw)
++            except Exception:
++                settings = {}
++
++        def lst(key: str) -> list:
++            v = settings.get(key)
++            return v if isinstance(v, list) else []
++
++        f_types, f_colors, f_ids = lst("filament_type"), lst("filament_colour"), lst("filament_settings_id")
++        count = max(len(f_types), len(f_colors), len(f_ids))
++
++        # Per-plate used filaments from slice_info.config (filament id is 1-based).
++        used_by_plate: dict[int, list[int]] = {}
++        slice_filaments: dict[int, dict] = {}
++        raw = read("Metadata/slice_info.config")
++        if raw:
++            try:
++                root = ET.fromstring(raw)
++                for pl in root.findall("plate"):
++                    idx = None
++                    for md in pl.findall("metadata"):
++                        if md.get("key") == "index":
++                            idx = int(md.get("value"))
++                    used = []
++                    for f in pl.findall("filament"):
++                        try:
++                            slot = int(f.get("id")) - 1
++                        except (TypeError, ValueError):
++                            continue
++                        used.append(slot)
++                        slice_filaments.setdefault(slot, {"type": f.get("type", ""), "color": f.get("color", "")})
++                    if idx is not None:
++                        used_by_plate[idx] = sorted(set(used))
++            except ET.ParseError:
++                pass
++
++        if count == 0 and slice_filaments:
++            count = max(slice_filaments) + 1
++        filaments: list[FilamentInfo] = []
++        for i in range(count):
++            sf = slice_filaments.get(i, {})
++            filaments.append(FilamentInfo(
++                index=i,
++                type=(f_types[i] if i < len(f_types) else sf.get("type", "")) or "",
++                color=(f_colors[i] if i < len(f_colors) else sf.get("color", "")) or "",
++                setting_id=(f_ids[i] if i < len(f_ids) else "") or "",
++                used=True,
++            ))
++
++        plate_ids = sorted(set(gcode_plates) | set(used_by_plate)) or [1]
++        plates = [
++            PlateInfo(id=pid, used_filament_indices=used_by_plate.get(pid))
++            for pid in plate_ids
++        ]
++
++    if plate_id is not None:
++        sel = next((p for p in plates if p.id == plate_id), None)
++        target = sel.used_filament_indices if sel and sel.used_filament_indices is not None else [f.index for f in filaments]
++    else:
++        union: set[int] = set()
++        known = False
++        for p in plates:
++            if p.used_filament_indices is not None:
++                union |= set(p.used_filament_indices)
++                known = True
++        target = list(union) if known else [f.index for f in filaments]
++    for f in filaments:
++        f.used = f.index in set(target)
++
++    nd = lst("nozzle_diameter")
++    logger.info(
++        "parse_3mf (local fallback): has_gcode=%s plates=%s filaments=%s",
++        has_gcode, plate_ids, [(f.index, f.setting_id, f.used) for f in filaments],
++    )
++    return ThreeMFInfo(
++        plates=plates,
++        filaments=filaments,
++        print_profile=PrintProfileInfo(
++            print_settings_id=str(settings.get("print_settings_id", "") or ""),
++            layer_height=str(settings.get("layer_height", "") or ""),
++        ),
++        printer=PrinterInfo(
++            printer_settings_id=str(settings.get("printer_settings_id", "") or ""),
++            printer_model=str(settings.get("printer_model", "") or ""),
++            nozzle_diameter=str(nd[0]) if nd else "",
++        ),
++        has_gcode=has_gcode,
++        bed_type=str(settings.get("curr_bed_type", "") or ""),
++    )

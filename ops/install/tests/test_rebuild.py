@@ -26,6 +26,70 @@ teacher = module(INSTALL/'teacher-serve.py')
 inventory = module(INSTALL/'inventory.py')
 
 
+class Tailnet(unittest.TestCase):
+    NAME = 'node.tail0.ts.net'
+
+    def run_tool(self, *args, stdin='', **env):
+        base = {k: v for k, v in os.environ.items() if not k.startswith('MAG_')}
+        base.update(MAG_TS_NAME=self.NAME, MAG_TAILNET_IP='100.64.0.9', MAG_HOST_ENV='/dev/null', MAG_HARDWARE_ENV='/dev/null', **env)
+        return subprocess.run(args, env=base, input=stdin, capture_output=True, text=True)
+
+    def merge(self, cfg, **env):
+        return self.run_tool('python3', str(OPS/'tailscale/merge-gitea-funnel.py'), 'merge', stdin=json.dumps(cfg), **env)
+
+    def test_a_foreign_serve_on_the_models_port_stays(self):
+        foreign = {'TCP': {'8447': {'HTTPS': True}},
+                   'Web': {self.NAME+':8447': {'Handlers': {'/': {'Proxy': 'http://127.0.0.1:4844'}}}}}
+        r = self.merge(foreign, MAG_LLM_PORT='8449', MAG_TS_ROOM_PORT='8444')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        cfg = json.loads(r.stdout)
+        proxy = lambda port: cfg['Web'][f'{self.NAME}:{port}']['Handlers']['/']['Proxy']
+        self.assertEqual((proxy(8447), proxy(8449)), ('http://127.0.0.1:4844', 'http://127.0.0.1:18790'))
+        self.assertEqual(cfg['TCP']['8444'], {'TCPForward': '127.0.0.1:4444', 'ProxyProtocol': 2})
+        self.assertNotIn(self.NAME+':8444', cfg['Web'])
+        self.assertEqual(cfg['AllowFunnel'], {self.NAME+':443': True})
+        # The reference host: the models on 8447, no door by name.
+        cfg = json.loads(self.merge({}).stdout)
+        self.assertEqual(cfg['Web'][self.NAME+':8447']['Handlers']['/']['Proxy'], 'http://127.0.0.1:18790')
+        self.assertNotIn('8444', cfg['TCP'])
+        for bad in (dict(MAG_LLM_PORT='8443'), dict(MAG_TS_ROOM_PORT='443'), dict(MAG_LLM_PORT='8444', MAG_TS_ROOM_PORT='8444'),
+                    dict(MAG_TS_ROOM_PORT='x')):
+            self.assertNotEqual(self.merge({}, **bad).returncode, 0, bad)
+
+    def test_a_renamed_node_takes_its_serves_along(self):
+        was = 'old.tail0.ts.net'
+        proxy = lambda to: {'Handlers': {'/': {'Proxy': to}}}
+        before = {'TCP': {p: {'HTTPS': True} for p in ('8443', '8445', '8446', '8447', '8449')},
+                  'Web': {was+':8443': proxy('http://127.0.0.1:18767'), was+':8445': proxy('http://127.0.0.1:3000'),
+                          was+':8446': proxy('http://127.0.0.1:8766'), was+':8447': proxy('http://127.0.0.1:4844'),
+                          was+':8449': proxy('http://127.0.0.1:18790')},
+                  'AllowFunnel': {was+':443': True}}
+        r = self.merge(before, MAG_LLM_PORT='8449', MAG_TS_ROOM_PORT='8444')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        cfg = json.loads(r.stdout)
+        self.assertEqual(sorted(cfg['Web']), [f'{self.NAME}:{p}' for p in (8443, 8445, 8446, 8447, 8449)])
+        self.assertEqual(cfg['Web'][self.NAME+':8447'], proxy('http://127.0.0.1:4844'))
+        self.assertEqual(cfg['AllowFunnel'], {self.NAME+':443': True})
+        # Done once, it stays as it is; a serve already under the new name wins.
+        self.assertEqual(json.loads(self.merge(cfg, MAG_LLM_PORT='8449', MAG_TS_ROOM_PORT='8444').stdout), cfg)
+        both = {'TCP': {'8447': {'HTTPS': True}}, 'Web': {was+':8447': proxy('http://127.0.0.1:1'), self.NAME+':8447': proxy('http://127.0.0.1:4844')}}
+        cfg = json.loads(self.merge(both, MAG_LLM_PORT='8449').stdout)
+        self.assertEqual(cfg['Web'][self.NAME+':8447'], proxy('http://127.0.0.1:4844'))
+        self.assertNotIn(was+':8447', cfg['Web'])
+
+    def test_the_room_by_name_is_the_rooms_own_vhost(self):
+        r = self.run_tool('bash', str(OPS/'tailscale/room-by-name.sh'), str(OPS/'private-access/mag-room.nginx.conf'))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        for want in ('listen 127.0.0.1:4444 ssl http2 proxy_protocol;', f'server_name {self.NAME};',
+                     f'/etc/mag-nginx/tls/tailscale/{self.NAME}.crt;', 'auth_request /_mag_whois;', 'deny all;',
+                     'proxy_set_header X-Mag-Auth-Proof $mag_proof;'):
+            self.assertIn(want, r.stdout)
+        active = '\n'.join(line for line in r.stdout.splitlines() if not line.lstrip().startswith('#'))
+        for never in ('4443', 'mag_tailnet_ok', 'cert.pem', 'stardenburg'):
+            self.assertNotIn(never, active)
+        self.assertEqual(r.stdout.count('server {'), 1)
+
+
 class Phone(unittest.TestCase):
     def test_phone_profile_private_route(self):
         verify = module(OPS/'host/check-phone.py').check
@@ -226,9 +290,27 @@ class Network(unittest.TestCase):
                 (root/name/'idVendor').write_text('368b')
                 (root/name/'idProduct').write_text('8d85')
                 if name == 'wlan0':
-                    self.assertEqual(bambu.device(root), name)
+                    self.assertEqual(bambu.device(root, root/'no-mac'), name)
             with self.assertRaises(ValueError):
-                bambu.device(root)
+                bambu.device(root, root/'no-mac')
+        # The layout of the real stick: the network device hangs on the USB
+        # device, the driver is bound to the interface below it.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            usb = root/'usb3/3-2.1'
+            (usb/'3-2.1:1.0/driver').mkdir(parents=True)
+            (usb/'3-2.1:1.0/driver/module').symlink_to(root/'aic8800_fdrv')
+            (usb/'driver').mkdir()
+            (usb/'idVendor').write_text('368b')
+            (usb/'idProduct').write_text('8d85')
+            (root/'net/wlx0').mkdir(parents=True)
+            (root/'net/wlx0/device').symlink_to(usb)
+            (root/'net/eno1/device/driver').mkdir(parents=True)
+            (root/'net/eno1/device/driver/module').symlink_to(root/'igb')
+            self.assertEqual(bambu.device(root/'net', root/'no-mac'), 'wlx0')
+            (usb/'idProduct').write_text('8d86')
+            with self.assertRaises(ValueError):
+                bambu.device(root/'net', root/'no-mac')
 
     def test_teacher_cannot_replace_or_publish_a_listener(self):
         cfg = {'TCP': {'8443': {'HTTPS': True}}, 'Web': {}}

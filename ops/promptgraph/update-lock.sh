@@ -10,7 +10,7 @@ commit=$(git -C "$src" rev-parse HEAD)
   echo "# Promptgraph's MCP server for Grok and other cloud AIs: the files ops/promptgraph/install.sh"
   echo "# fetches from https://promptgraph.de (GitHub Pages of promptgraph.de main) and checks."
   echo "# commit $commit"
-  for f in cli.js mcp.js src/apps.js src/files.js src/flow.js src/format.js src/headless.js src/llm.js src/run.js; do
+  for f in abo.js cli.js mcp.js src/apps.js src/files.js src/flow.js src/format.js src/headless.js src/llm.js src/protocol.js src/run.js; do
     printf '%s  %s\n' "$(git -C "$src" show "HEAD:$f" | sha256sum | cut -d' ' -f1)" "$f"
   done
 } > "$here/promptgraph.lock"

@@ -46,6 +46,22 @@ done
 modprobe aic_load_fw
 modprobe aic8800_fdrv
 udevadm settle
+# A NetworkManager hotspot that was set up on this adapter by hand gives way:
+# hostapd and NetworkManager cannot both hold the interface. Its connection
+# profile stays where it is; only the adapter leaves NetworkManager, now and
+# at every boot (99-mag-bambu-ap.rules). Nothing else NetworkManager manages is touched.
+# The udev rule marks the adapter for it (NM_UNMANAGED).
+if systemctl is-active --quiet NetworkManager.service; then
+  for dev in /sys/class/net/*; do
+    for driver in "$dev"/device/driver "$dev"/device/*:*/driver; do
+      [[ $(basename "$(readlink -f "$driver/module")") == aic8800_fdrv ]] || continue
+      udevadm trigger --action=change "$dev"
+      udevadm settle
+      nmcli device set "${dev##*/}" managed no
+      break
+    done
+  done
+fi
 systemctl restart mag-bambu.service
 for _ in $(seq 1 30); do
   if check && systemctl is-active --quiet mag-bambu-dhcp.service; then exit 0; fi

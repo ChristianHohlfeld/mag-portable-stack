@@ -49,13 +49,25 @@ TAILNET_443_NEEDLE = re.compile(
     r"listen[ \t]+(?:" + re.escape(TAILNET_IP) + r"|@TAILNET_BIND@):443\b[^;]*\bssl\b"
 )
 # Existing tailnet-only serves. 8443 is already in use. The room stays on 8446.
+# The models' port is the host's (ops/host.sh, MAG_LLM_PORT): a serve another
+# service of the host already has on 8447 is left as it is.
+LLM_PORT = os.environ.get("MAG_LLM_PORT") or "8447"
 TAILNET = {
     "8443": "http://127.0.0.1:18767",
     "8445": "http://127.0.0.1:3000",
     "8446": "http://127.0.0.1:8766",
     # The models for browser apps (Promptgraph), ops/tailscale/mag-llm.nginx.in.
-    "8447": "http://127.0.0.1:18790",
+    LLM_PORT: "http://127.0.0.1:18790",
 }
+# The room by the MagicDNS name (ops/host.sh, MAG_TS_ROOM_PORT; empty: off):
+# raw TLS with PROXY v2 to its own nginx listener, like 443, so the room sees
+# who asks. Tailnet only, never funneled.
+ROOM_PORT = os.environ.get("MAG_TS_ROOM_PORT") or ""
+ROOM_TCP = "127.0.0.1:4444"
+if not re.fullmatch(r"[1-9][0-9]{3,4}", LLM_PORT) or ROOM_PORT and not re.fullmatch(r"[1-9][0-9]{3,4}", ROOM_PORT):
+    raise SystemExit("MAG_LLM_PORT and MAG_TS_ROOM_PORT must be port numbers")
+if len({"443", "8443", "8445", "8446", LLM_PORT, ROOM_PORT}) != 6:
+    raise SystemExit("MAG_LLM_PORT and MAG_TS_ROOM_PORT must be free tailnet ports")
 
 
 def hostport(port):
@@ -277,6 +289,26 @@ def transition(current):
     return cfg
 
 
+def renamed(web):
+    """Web handlers under a former MagicDNS name of this node, moved to its name.
+
+    A node renamed in the admin console keeps its serve config under the old
+    name, where nothing answers any more: every serve of the host (also one
+    that is not MAG's, like a gateway on 8447) follows the node.
+    """
+    out = {}
+    for key, server in web.items():
+        host, sep, port = key.rpartition(":")
+        if sep and port.isdigit() and host != NODE and host.endswith(".ts.net") and not host.startswith("svc:"):
+            continue
+        out[key] = server
+    for key, server in web.items():
+        host, sep, port = key.rpartition(":")
+        if key not in out and hostport(port) not in out:
+            out[hostport(port)] = server
+    return out
+
+
 def merge(current):
     if current is None:
         current = {}
@@ -287,6 +319,7 @@ def merge(current):
     web = cfg.get("Web") or {}
     if not isinstance(tcp, dict) or not isinstance(web, dict):
         raise SystemExit("serve TCP/Web must be objects")
+    web = renamed(web)
     for port, proxy in TAILNET.items():
         _https_proxy(tcp, web, port, proxy)
     # Public Funnel is TCP passthrough. HTTPS-on-443 made tailscaled terminate
@@ -297,6 +330,9 @@ def merge(current):
         "ProxyProtocol": FUNNEL_PROXY_PROTOCOL,
     }
     web.pop(funnel_key(), None)
+    if ROOM_PORT:
+        tcp[ROOM_PORT] = {"TCPForward": ROOM_TCP, "ProxyProtocol": FUNNEL_PROXY_PROTOCOL}
+        web.pop(hostport(ROOM_PORT), None)
     cfg["TCP"] = tcp
     cfg["Web"] = web
     cfg["AllowFunnel"] = {funnel_key(): True}
@@ -332,6 +368,11 @@ def assert_public_gitea_only(cfg):
     for key, on in allow.items():
         if on and key != funnel_key():
             raise SystemExit("a non-Gitea endpoint is funneled")
+    if ROOM_PORT:
+        if tcp.get(ROOM_PORT) != {"TCPForward": ROOM_TCP, "ProxyProtocol": FUNNEL_PROXY_PROTOCOL}:
+            raise SystemExit(f"tailnet room port {ROOM_PORT} is not the PROXY forward to nginx")
+        if hostport(ROOM_PORT) in web:
+            raise SystemExit(f"tailnet room port {ROOM_PORT} must not have a Web handler")
 
 
 LOGIN_RE = re.compile(r"^[A-Za-z0-9._@+-]{1,160}$")

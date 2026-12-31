@@ -97,10 +97,18 @@ local_smoke(){
   # nginx is on the shared loopback socket. PROXY protocol carries the peer
   # so whois does not see 127.0.0.1. The tailnet path is 100.123.114.16:443
   # after tailscaled is forwarding; this check talks to nginx directly.
-  status=$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' \
-    --haproxy-protocol \
-    --resolve "$MAG_DOMAIN:4443:127.0.0.1" \
-    "https://$MAG_DOMAIN:4443/" || true)
+  # A reload returns before the new workers accept: for a moment the old
+  # ones still answer, and on a host whose vhost is new they do not know the
+  # name yet (TLS "unrecognized name", HTTP 000). Ask again for a few seconds.
+  local try
+  for try in {1..10}; do
+    status=$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' \
+      --haproxy-protocol \
+      --resolve "$MAG_DOMAIN:4443:127.0.0.1" \
+      "https://$MAG_DOMAIN:4443/" 2>/dev/null || true)
+    [[ $status =~ ^(200|401|403)$ ]] && break
+    sleep 1
+  done
   [[ $status =~ ^(200|401|403)$ ]] || die "Local ingress check failed (HTTP $status)"
   echo "Smoke OK (local): nginx and room answer on 443 (HTTP $status)"
 }

@@ -13,15 +13,21 @@ RUN = Path('/run/mag-bambu')
 PROFILE = Path('/etc/mag-stack/bambu.json')
 
 
-def device(base=Path('/sys/class/net')):
-    matches = [p.name for p in base.iterdir()
-               if (p/'device/driver/module').resolve().name == 'aic8800_fdrv']
+def aic(dev):
+    # The driver binds the USB interface. The vendor driver hangs its network
+    # device on the USB device above that (seen on the MZ32-AR0, 6.8.0-163).
+    return any((d/'driver/module').resolve().name == 'aic8800_fdrv' for d in (dev, *dev.glob('*:*')))
+
+
+def device(base=Path('/sys/class/net'), mac=Path("/etc/mag-bambu/mac")):
+    matches = [p.name for p in base.iterdir() if aic(p/'device')]
     if len(matches) != 1 or not re.fullmatch(r'[A-Za-z0-9_.-]{1,15}', matches[0]):
         raise ValueError('Expected exactly one AIC network interface')
-    dev = (base/matches[0]/"device").resolve().parent
+    dev = (base/matches[0]/"device").resolve()
+    if not (dev/"idVendor").exists():
+        dev = dev.parent
     if (dev/"idVendor").read_text().strip() != "368b" or (dev/"idProduct").read_text().strip() != "8d85":
         raise ValueError("Unexpected USB adapter")
-    mac = Path("/etc/mag-bambu/mac")
     if mac.exists() and mac.read_text().strip().lower() not in ("auto", (base/matches[0]/"address").read_text().strip().lower()):
         raise ValueError("Unexpected adapter address")
     return matches[0]

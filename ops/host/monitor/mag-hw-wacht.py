@@ -332,6 +332,15 @@ def bericht(boot_off=-1, ziel=None, immer=False):
     bl = boots()
     try:
         idx = {int(b["index"]): b for b in bl}
+    except Exception:
+        print("vorigen Boot nicht gefunden", file=sys.stderr)
+        return 1
+    # Ein Journal, das erst mit dem laufenden Boot beginnt (frisch
+    # installierter Rechner), hat keinen vorigen Boot: nichts zu berichten.
+    if idx and boot_off < 0 and boot_off not in idx and 0 in idx:
+        print(f"Journal kennt keinen Boot {boot_off}: kein Bericht")
+        return 0
+    try:
         vor, nach = idx[boot_off], idx.get(boot_off + 1)
     except Exception:
         print("vorigen Boot nicht gefunden", file=sys.stderr)

@@ -8,6 +8,39 @@ hand, a minor version for new features, a patch for fixes.
 
 ## Unreleased
 
+- Promptgraph for Grok follows the site: the lock stands at promptgraph.de
+  `31819a5f` (2026-12-18) and has eleven files, `abo.js` and `src/protocol.js`
+  are new there. A host installed after that day had no `mag-promptgraph-mcp`
+  at all, because nothing the site served matched the old lock.
+- A node renamed in the Tailscale admin console takes everything along:
+  `apply-gitea-funnel.sh` moves the serves that still stand under the former
+  MagicDNS name (also another service's, like a gateway on 8447) to the node's
+  name, and Gitea's `SSH_DOMAIN` follows like `DOMAIN` and `ROOT_URL`. Until
+  then nothing answered on those ports. One run of
+  `sudo bash ops/tailscale/apply-gitea-funnel.sh` after the rename is all.
+- The EPYC goes into service before its cards are in and before DNS points to
+  it: `sudo ./install.sh --epyc --interim` installs everything that runs on
+  the CPU, prepares ROCm and the teacher (held), and opens the room by the
+  node's MagicDNS name on a tailnet-only port (`MAG_TS_ROOM_PORT`) with the
+  same owner check as under its domain. `sudo ./install.sh --epyc` finishes
+  the installation later. The models' tailnet port is the host's
+  (`MAG_LLM_PORT`), so a serve another service already has on 8447 stays.
+- The first deploy with the domain no longer rolls back: the ingress check
+  asks again while nginx's old workers, which do not know the new vhost yet,
+  still answer after the reload.
+- MAG-BAMBU finds the real stick: the driver hangs its network device on the
+  USB device, not on the interface, and the service refused to start on the
+  MZ32-AR0. A hotspot NetworkManager ran on the stick is handed over. A Bambu
+  Gateway set up by hand from the pinned source is taken over, with the patch
+  that lets it print a sliced 3MF without a slicer service, and a printer may
+  stand in the house network.
+- A machine that never had the weights gets them: the supervisor no longer
+  downloads by itself, so the installation starts the download of what is
+  missing once. A fresh Gitea gets one standing administrator
+  (`mag-admin`, random password that is kept nowhere), because Gitea would not
+  take the last temporary one away again and no bot got its computer. The
+  crash report no longer fails on a machine whose journal begins with the
+  running boot.
 - The bots answer again. "ok", "Test", "Antworte mir doch mal" or "Warum
   antwortest du nicht?" sent them looking around in their computer for up to
   ten minutes without a word; talk is now answered at once. A new message ends

@@ -63,6 +63,70 @@ Phasenmarken gelten pro Release und Kartenprofil. Eine Wiederholung ab
 einer Phase verwirft alle nachfolgenden Marken vor dem ersten Schreibzugriff
 der Phase. Lokale Skriptänderungen müssen vor Ort abgeglichen werden.
 
+## Zwischenstand ohne Karten und ohne DNS
+
+Der Rechner kann in Betrieb gehen, bevor die Grafikkarten eingebaut sind und
+bevor DNS auf ihn zeigt. `--interim` ist kein Ersatz für die Installation,
+sondern ihr erster Teil.
+
+```bash
+sudo ./install.sh --epyc --interim
+```
+
+- Es darf keine MI50 und keine M10 am Bus sein, sonst bricht `hardware` ab.
+  Der Plan nennt keine Karte, das Modell läuft auf der CPU. `gpu`, Idol, der
+  Bilddienst des Telefons und der Start des Lehrers entfallen. ROCm, der
+  Lehrer-Build, seine Units, die Slice und die Wächter werden installiert, der
+  Lehrer bleibt über `/etc/mag-stack/teacher-install-hold` gesperrt. Eine
+  Bestätigung des Speichertests wird hier nicht verlangt und nicht angelegt.
+- Nötig sind `access.json`, `/etc/credstore/mag-bambu.psk` und
+  `/etc/mag-stack/printer.mac`. `hf-token` und `/etc/kern-lehrer.env` erst mit
+  den Karten.
+- Solange DNS für Raum und Bots nicht auf die Tailscale-Adresse zeigt oder die
+  beiden CNAMEs `_acme-challenge.<Name>` nicht zu den Konten in
+  `/etc/mag-acme/acme-dns.json` passen, wird kein Zertifikat angefordert und
+  der Raum ohne eigenen vhost ausgerollt. Mit `MAG_TS_ROOM_PORT=8444` in
+  `/etc/mag-stack/host.env` ist er dann unter
+  `https://<MagicDNS-Name>:8444` nur im Tailnet erreichbar, mit derselben
+  Besitzerprüfung wie unter der Domain (`ops/tailscale/room-by-name.sh`). Die
+  Seiten der Bots brauchen die Wildcard und fehlen bis dahin. Spätere Deploys
+  in diesem Zustand mit `sudo MAG_DEPLOY_NO_INGRESS=1 bash ops/deploy.sh`.
+  Sind die Einträge gesetzt, holen `sudo ./install.sh --epyc --interim --only tls`
+  und danach `--only deploy` die beiden Zertifikate, den vhost der Domain und
+  die Seiten der Bots nach; Karten braucht das nicht.
+- Hat ein anderer Dienst des Rechners schon Tailscale Serve auf 8447, die
+  Modell-API mit `MAG_LLM_PORT` in `host.env` auf einen freien Port legen. Ein
+  fremder Eintrag bleibt unverändert.
+- Wird der Knoten in der Tailscale-Konsole umbenannt, einmal
+  `sudo bash ops/tailscale/apply-gitea-funnel.sh`: Zertifikat, nginx, Gitea und
+  alle Serve-Einträge ziehen auf den neuen Namen um. Ein Knoten mit Tag braucht
+  das Attribut `funnel` für seinen Tag, und der Rechner selbst gilt dann nicht
+  mehr als Besitzer (von ihm aus antwortet nur `/readyz` mit 200).
+- Telefon und Lehrerzugang bleiben aus, bis ihre Tailnet-Freigaben wie unten
+  geprüft sind. Ohne die Telefondienste antwortet hinter 8443 nichts.
+- Ein WLAN-Hotspot, den NetworkManager vorher auf dem Stick betrieben hat, wird
+  an `mag-bambu.service` übergeben: die udev-Regel nimmt nur diesen Stick aus
+  NetworkManager heraus, sein Verbindungsprofil bleibt liegen.
+- Ein von Hand eingerichtetes Bambu Gateway aus demselben Quellstand wird
+  übernommen und nicht neu gebaut oder gestartet. `ops/host/gateway/parse-3mf.patch`
+  gehört zum Quellstand.
+- Vor `peripherals` sperrt der Filter TCP 4844 und UDP 2021 für alles außer
+  Loopback; das Gateway ist danach nur noch über seinen Serve-Port im Tailnet
+  erreichbar. Die Prüfung (Probe von einer fremden Schnittstelle, siehe
+  „Gateway“ unten) machen und erst dann
+  `/etc/mag-stack/gateway-firewall-reviewed` anlegen.
+- Die Gewichte des Modells lädt die Phase `deploy` einmal, wenn sie fehlen
+  (rund 27 GB). Der Raum meldet den Bot bis dahin als „downloading“.
+- Ohne Zugang zu den beiden privaten S23-Repos: Git-Bundles als
+  `s23-agent-control.bundle` und `mag-s23-remote.bundle` in ein Verzeichnis
+  legen und `MAG_SOURCE_BUNDLES=/pfad` beim Aufruf mitgeben. Die Commits
+  werden wie beim Abruf geprüft.
+
+Abschluss mit Karten, bestandenem Speichertest, DNS, Zertifikaten und den
+übrigen Eingaben: `sudo ./install.sh --epyc`. Jede Phase läuft dann erneut,
+der Plan ohne Karten wird ersetzt, und erst diese Installation endet mit der
+Abnahme unten.
+
 ## Externe Eingaben
 
 Vorlagen liegen unter `ops/install/templates`. Nur Namen und nicht geheime

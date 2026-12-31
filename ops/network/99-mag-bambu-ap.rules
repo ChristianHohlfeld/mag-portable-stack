@@ -1,1 +1,2 @@
 ACTION=="add", SUBSYSTEM=="net", ENV{DEVTYPE}=="wlan", ATTRS{idVendor}=="368b", ATTRS{idProduct}=="8d85", TAG+="systemd", ENV{SYSTEMD_WANTS}+="mag-bambu.service"
+SUBSYSTEM=="net", ENV{DEVTYPE}=="wlan", ATTRS{idVendor}=="368b", ATTRS{idProduct}=="8d85", ENV{NM_UNMANAGED}="1"

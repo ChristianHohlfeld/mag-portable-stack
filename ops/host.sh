@@ -43,6 +43,12 @@ fi
 if [[ -z $MAG_TS_NAME ]] && command -v tailscale >/dev/null && command -v jq >/dev/null; then
   MAG_TS_NAME=$(tailscale status --json 2>/dev/null | jq -r '.Self.DNSName // "" | rtrimstr(".")' || true)
 fi
+# Tailnet-only ports of this node's MagicDNS name (ops/tailscale): the models
+# for browser apps, and the room itself for a host whose own domain is not
+# there yet (empty: no such door).
+MAG_LLM_PORT=${MAG_LLM_PORT:-8447}
+MAG_TS_ROOM_PORT=${MAG_TS_ROOM_PORT:-}
+export MAG_LLM_PORT MAG_TS_ROOM_PORT
 MAG_IDOL_BASE=${MAG_IDOL_BASE:-$MAG_OWNER_HOME/idol-mi50}
 MAG_MODELS_HOME=${MAG_MODELS_HOME:-$MAG_OWNER_HOME/models}
 export MAG_OWNER MAG_OWNER_HOME MAG_DOMAIN MAG_BOTS_ZONE MAG_TAILNET_IP MAG_TS_NAME MAG_CONTACT MAG_IDOL_BASE MAG_MODELS_HOME

@@ -658,7 +658,8 @@ def boot(hw, plan):
             problems.append("Kartenbestand abweichend")
         cards = {g["pci"] for g in hw["gpus"] if g["kind"] == "mi50"}
         teacher = {p for p in cards if by_pci[p]["ordinal"] in kern_ordinals()}
-        if (teacher != set(plan["kern"]) or len(teacher) != 2 or
+        # A plan made before the cards are in (install.sh --interim) names none.
+        if (teacher != set(plan["kern"]) or len(teacher) != (2 if cards or plan["expect"]["mi50"] else 0) or
                 cards - set(plan["model"]["devices"]) != set(plan["idol"])):
             problems.append("Kartenrollen abweichend")
     h3 = ",".join(str(i) for i in range(min(len(idol), H3_MAX_CARDS)))

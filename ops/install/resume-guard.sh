@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Install only while the teacher is off. Derive ExecStart from the reviewed
+# resume-guard.sh [resume|held]. Install only while the teacher is off. Derive ExecStart from the reviewed
 # upstream unit, retaining its gate, hook, fit, arguments and sandbox.
 set -euo pipefail
 here=$(cd -- "$(dirname -- "$0")" && pwd)
@@ -48,4 +48,5 @@ visudo -cf "$temp" >/dev/null
 chmod 0440 "$temp"
 mv -T "$temp" "$sudoers"
 systemctl daemon-reload
-bash "$here/verify-teacher.sh"
+# held: prepared before the cards are in (kern.sh prepare); start verifies.
+[[ ${1:-} == held ]] || bash "$here/verify-teacher.sh"

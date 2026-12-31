@@ -247,6 +247,19 @@ class Boot(Case):
         xeon.put("/etc/mag-stack/hardware.json", json.dumps(plan))
         self.assertIn("anderer Prozessor", self.hw(xeon, "boot", fails=1))
 
+    def test_an_epyc_before_its_cards_are_in(self):
+        # install.sh --interim: a plan that names no card is as planned, and
+        # the cards put in later are a difference until the machine is planned anew.
+        m = self.machine(mi50=0, m10=0)
+        self.hw(m, "plan", "--write")
+        plan = json.loads(m.path("/etc/mag-stack/hardware.json").read_text())
+        self.assertEqual((plan["kern"], plan["idol"], plan["expect"]["mi50"], plan["model"]["backend"]), ([], [], 0, "cpu"))
+        self.hw(m, "boot")
+        self.assertTrue(json.loads(m.path("/run/mag-hw/status.json").read_text())["ok"])
+        full = self.machine(m10=0)
+        full.put("/etc/mag-stack/hardware.json", json.dumps(plan))
+        self.assertIn("MI50: 3 statt 0", self.hw(full, "boot", fails=1))
+
     def test_without_a_plan_nothing_happens(self):
         m = self.machine("xeon")
         self.assertIn("nichts zu tun", self.hw(m, "boot"))

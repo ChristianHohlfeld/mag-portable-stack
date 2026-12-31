@@ -70,7 +70,11 @@ work="$CACHE/.$NAME.build"
 rm -rf -- "$work"
 mkdir -p "$work/out/bin"
 tar -xzf "$ARCHIVE" -C "$work" --no-same-owner
-src="$work/forma-$COMMIT"
+# GitHub names the archive's directory after the repository. Upstream renamed
+# it (forma -> sculta, 2026-12), which changed the archive's bytes but not the
+# commit: the directory is found by the commit, whatever the name before it.
+src=$(find "$work" -mindepth 1 -maxdepth 1 -type d -name "*-$COMMIT")
+[[ -n $src && $src != *$'\n'* ]] || { echo 'forma: source archive has no directory of the pinned commit' >&2; exit 1; }
 [[ -f $src/Cargo.lock ]] || { echo 'forma: source archive has no Cargo.lock' >&2; exit 1; }
 # Builds run on the CPUs that are not the models' (AGENTS.md).
 pin=()

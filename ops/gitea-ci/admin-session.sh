@@ -15,6 +15,14 @@ sweep_admins() {
   < <(cli list --admin 2>/dev/null | awk '$2 ~ /^mag-ci-setup-[0-9a-f]+$/ {print $2}')
  rm -rf -- "$run"/mag-gitea-admin.????????
 }
+# Gitea never deletes its last administrator. A fresh installation has none,
+# so the first temporary one could not be taken away again and every later
+# session stopped at the sweep. One standing administrator of the host is made
+# then: its random password is not kept anywhere. The owner sets one with
+# "gitea admin user change-password --username mag-admin" to use the account.
+if ! cli list --admin 2>/dev/null | awk 'NR>1 && $2 !~ /^mag-ci-setup-[0-9a-f]+$/ {found=1} END {exit !found}'; then
+ cli create --username mag-admin --email mag-admin@mag.local --random-password --random-password-length 48 --admin --must-change-password=true >/dev/null
+fi
 sweep_admins
 session=$(mktemp -d "$run/mag-gitea-admin.XXXXXXXX");chmod 700 "$session"
 admin="mag-ci-setup-$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')"

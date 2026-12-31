@@ -106,19 +106,42 @@ class Interruptions(unittest.TestCase):
         self.migrate('abort','--yes')
         journal(self.root,self.before,'restored')
 
-    def test_lan_exchanges_and_retry(self):
-        self.migrate('prepare','--yes')
+    # Not Chris's file, which only root reads: the same kind of rule, the old
+    # board's port with the productive address, route and other name servers.
+    OLD_LAN = """network:
+  version: 2
+  ethernets:
+    eno1:
+      dhcp4: false
+      addresses: [192.168.0.65/24]
+      routes:
+        - {to: default, via: 192.168.0.1}
+      nameservers: {addresses: [192.168.0.1, 9.9.9.9]}
+"""
+
+    def lan_trial(self, old='eno1 192.0.2.1 192.0.2.71', held='enp2s0 192.0.2.1 192.0.2.47', legacy=None):
+        """lan.sh in a disposable root. `old` is the old host's port, gateway
+        and address, `held` what the new board has after the hold, before the
+        switch; its port keeps the name. netplan get is imitated (files in
+        order, lists appended), so nothing here says how netplan itself merges."""
         root=self.root
+        self.legacy=root/'etc/netplan/50-cloud-init.yaml'
+        if legacy:
+            self.legacy.write_text(legacy)
+            self.legacy.chmod(0o600)
+        self.migrate('prepare','--yes')
         state=root/'var/lib/mag-hardware/before'
         d=root/'trial-bin'
         d.mkdir()
-        (state/'lan-before').write_text('eno1 192.0.2.1 192.0.2.71/24\n')
+        (state/'lan-before').write_text(old+'/24\n')
+        (root/'old').write_text(old+'\n')
+        (root/'held').write_text(held+'\n')
         snap=base.OPS/'hardware/snapshot.py'
         # Attach a synthetic, known-good initial route to this disposable fixture.
         m=runpy.run_path(str(snap))
         m['write'](state/'manifest.json',m['describe'](state))
         subprocess.run(['python3',snap,'stage',root,state],check=True)
-        (root/'sys/class/net/enp2s0/device').mkdir(parents=True,exist_ok=True)
+        (root/'sys/class/net'/held.split()[0]/'device').mkdir(parents=True,exist_ok=True)
         script=(base.OPS/'network/lan.sh').read_text()
         script=script.replace('/etc/netplan','etc/netplan').replace('$state/files$','$state/files/$')
         script=script.replace('state=/var/lib/mag-hardware/before','state='+str(state))
@@ -127,17 +150,14 @@ class Interruptions(unittest.TestCase):
         script=script.replace('$here/lan-check.py',str(base.OPS/'network/lan-check.py'))
         script=script.replace('$here/../hardware/snapshot.py',str(snap)).replace('"$1" / "$state"','"$1" "$PWD" "$state"')
         self.assertNotIn('/etc/netplan',script)
-        for name in ['ping','arping','getent','curl','netplan','ip']:
+        for name in ['ping','arping','getent','curl','ip']:
             p=d/name
             p.write_text("""#!/bin/bash
 case ${0##*/} in
-  netplan)
-    if [[ $1 == get ]]; then cat etc/netplan/95-mag-lan.yaml; fi
-    if [[ $1 == try && -e fail ]]; then exit 1; fi ;;
   ip)
-    if [[ -e etc/netplan/95-mag-lan.yaml ]]; then dev=enp2s0; ip=192.168.0.65; gw=192.168.0.1
-    elif [[ -e etc/netplan/90-mag-any-port.yaml ]]; then dev=enp2s0; ip=192.0.2.47; gw=192.0.2.1
-    else dev=eno1; ip=192.0.2.71; gw=192.0.2.1; fi
+    if [[ -e etc/netplan/95-mag-lan.yaml ]]; then read -r dev _ < held; ip=192.168.0.65; gw=192.168.0.1
+    elif [[ -e etc/netplan/90-mag-any-port.yaml ]]; then read -r dev gw ip < held
+    else read -r dev gw ip < old; fi
     if [[ $3 == route ]]; then
       printf '[{"dev":"%s","gateway":"%s"}]' "$dev" "$gw"
     else printf '[{"addr_info":[{"local":"%s","scope":"global","prefixlen":24}]}]' "$ip"; fi ;;
@@ -145,6 +165,22 @@ case ${0##*/} in
 esac
 """)
             p.chmod(0o755)
+        (d/'netplan').write_text("""#!/usr/bin/python3 -I
+import glob, os, sys, yaml
+def merge(a,b):
+    for k,v in b.items():
+        if isinstance(v,dict) and isinstance(a.get(k),dict): merge(a[k],v)
+        elif isinstance(v,list) and isinstance(a.get(k),list): a[k] = a[k]+v
+        else: a[k] = v
+if sys.argv[1] == 'get':
+    out = {}
+    for name in sorted(glob.glob('etc/netplan/*.yaml')):
+        merge(out,yaml.safe_load(open(name)) or {})
+    print(yaml.safe_dump(out))
+elif sys.argv[1] == 'try' and os.path.exists('fail'):
+    sys.exit(1)
+""")
+        (d/'netplan').chmod(0o755)
         def run(*args,ok=True,cut=''):
             body = script
             if cut:
@@ -156,13 +192,104 @@ esac
                 self.assertEqual(r.returncode,-signal.SIGKILL,r.stderr)
             else:
                 self.assertEqual(r.returncode==0,ok,r.stderr)
+            return r.stderr
+        return run, state, snap
+
+    STEPS = ['  mv "$tmp/static" "$file"','  rm -f "$dhcp"','  if [[ ${#paths[@]} == 3 ]]; then rm -f "$legacy"; fi']
+
+    def old_lan_file(self, held):
+        """The move with the old host's LAN file on the disk: a2 of the third review."""
+        old = 'eno1 192.168.0.1 192.168.0.65'
+        run, state, snap = self.lan_trial(old=old,held=held,legacy=self.OLD_LAN)
+        root = self.root
+        legacy = self.legacy
+        lan = root/'etc/netplan/95-mag-lan.yaml'
+        dhcp = root/'etc/netplan/90-mag-any-port.yaml'
+        saved = state/'files/etc/netplan/50-cloud-init.yaml'
+        self.assertIn('/etc/netplan/50-cloud-init.yaml',(state/'managed').read_text().splitlines())
+        self.assertEqual(saved.read_text(),self.OLD_LAN)
+        def as_before():
+            self.assertEqual(legacy.read_text(),self.OLD_LAN)
+            self.assertEqual(legacy.stat().st_mode & 0o777,0o600)
+        # The hold leaves the old file where it is: the old board still needs it.
+        as_before()
+        self.assertTrue(dhcp.exists())
+        # A refused netplan try puts all three files back.
+        (root/'fail').touch()
+        run('--console',ok=False)
+        as_before()
+        self.assertTrue(dhcp.exists() and not lan.exists())
+        (root/'fail').unlink()
+        # A change made by hand is never thrown away with the switch.
+        legacy.write_text(self.OLD_LAN+'# local\n')
+        self.assertIn('local drift',run('--console',ok=False))
+        self.assertTrue(dhcp.exists() and not lan.exists())
+        legacy.write_text(self.OLD_LAN)
+        for step in self.STEPS:
+            run('--console',cut=step)
+            for _ in range(2):
+                run('--console')
+                run('--check')
+                self.assertTrue(lan.exists() and not dhcp.exists() and not legacy.exists())
+            # Beside the new file the old one is a second rule for the address:
+            # the check that used to end the move here stays as strict as it was.
+            shutil.copy2(saved,legacy)
+            merged = subprocess.run(['netplan','get'],cwd=root,capture_output=True,text=True,check=True,
+                                    env=dict(os.environ,PATH=str(root/'trial-bin')+':'+os.environ['PATH'])).stdout
+            r = subprocess.run(['python3','-I',base.OPS/'network/lan-check.py',held.split()[0]],input=merged,text=True,capture_output=True)
+            self.assertNotEqual(r.returncode,0)
+            self.assertIn('old LAN file still in force',run('--check',ok=False))
+            run('--console')
+            run('--check')
+            self.assertFalse(legacy.exists())
+            run('--restore',str(state),cut='netplan generate')
+            for _ in range(2):
+                run('--restore',str(state))
+                as_before()
+                self.assertFalse(lan.exists() or dhcp.exists())
+                subprocess.run(['python3',snap,'pre-restore',root,state],check=True)
+            subprocess.run(['python3',snap,'stage',root,state],check=True)
+        # Back on the old board with the switch still in place.
+        run('--console')
+        (root/'fail').touch()
+        run('--restore',str(state),ok=False)
+        self.assertTrue(lan.exists() and not legacy.exists())
+        (root/'fail').unlink()
+        run('--restore',str(state))
+        as_before()
+        subprocess.run(['python3',snap,'pre-restore',root,state],check=True)
+
+    def test_old_lan_file_and_a_port_of_another_name(self):
+        self.old_lan_file('enp2s0 192.0.2.1 192.0.2.47')
+
+    def test_old_lan_file_and_a_port_of_the_same_name(self):
+        # The old rule fits the new port: it has the fixed address at once.
+        self.old_lan_file('eno1 192.168.0.1 192.168.0.65')
+
+    def test_a_host_without_the_old_lan_file(self):
+        self.legacy = self.root/'etc/netplan/50-cloud-init.yaml'
+        self.legacy.unlink()
+        run, state, snap = self.lan_trial()
+        run('--console')
+        run('--check')
+        self.assertFalse(self.legacy.exists())
+        # One that appears later was never part of this host.
+        self.legacy.write_text(self.OLD_LAN)
+        self.assertIn('local drift',run('--check',ok=False))
+        self.legacy.unlink()
+        run('--restore',str(state))
+        self.assertFalse(self.legacy.exists())
+
+    def test_lan_exchanges_and_retry(self):
+        run, state, snap = self.lan_trial()
+        root=self.root
         lan=root/'etc/netplan/95-mag-lan.yaml'
         dhcp=root/'etc/netplan/90-mag-any-port.yaml'
         (root/'fail').touch()
         run('--console',ok=False)
         assert not lan.exists() and dhcp.exists()
         (root/'fail').unlink()
-        for step in ['  mv "$tmp/static" "$file"','  rm -f "$dhcp"']:
+        for step in self.STEPS:
             run('--console',cut=step)
             for _ in range(2):
                 run('--console')

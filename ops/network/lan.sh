@@ -5,6 +5,9 @@ here=$(cd -- "$(dirname -- "$0")" && pwd)
 state=/var/lib/mag-hardware/before
 file=/etc/netplan/95-mag-lan.yaml
 dhcp=/etc/netplan/90-mag-any-port.yaml
+# The old host's installer file: its port (on another board perhaps no port at
+# all, perhaps the same name) with this very address and a default route.
+legacy=/etc/netplan/50-cloud-init.yaml
 for tool in netplan ip arping ping jq curl getent python3; do
   command -v "$tool" >/dev/null || { echo "LAN: $tool fehlt" >&2; exit 1; }
 done
@@ -36,13 +39,19 @@ case ${1:-} in
   *) exit 2 ;;
 esac
 umask 077
+# Only a move knows the old file (its inventory names it and holds the copy):
+# then it leaves with the switch and comes back with the way back. Without
+# that inventory nothing here touches it.
+paths=("$file" "$dhcp")
+if [[ -f $state/managed ]] && grep -Fxq "/${legacy#/}" "$state/managed"; then paths+=("$legacy"); fi
+as_saved() { { [[ ! -e $1 && ! -e $state/files$1 ]]; } || cmp -s "$1" "$state/files$1"; }
 if [[ $1 == --restore ]]; then
   [[ ${2:-} == "$state" ]]
   journal pre-restore
   read -r old gateway oldip < "$state/lan-before"
   expected="$old $gateway"
-  if [[ ! -e $dhcp ]] && { { [[ ! -e $file && ! -e $state/files$file ]]; } ||
-       cmp -s "$file" "$state/files$file"; } && check "$expected" "$oldip"; then exit 0; fi
+  if [[ ! -e $dhcp ]] && as_saved "$file" && { [[ ${#paths[@]} == 2 ]] || as_saved "$legacy"; } &&
+       check "$expected" "$oldip"; then exit 0; fi
 elif [[ $1 == --console && -d $state ]]; then
   journal pre-restore
 fi
@@ -64,7 +73,7 @@ if [[ $1 != --restore ]]; then
 fi
 tmp=$(mktemp -d /etc/netplan/.mag.XXXXXXXX)
 trap 'rm -rf -- "$tmp"' EXIT
-for path in "$file" "$dhcp"; do
+for path in "${paths[@]}"; do
   [[ ! -L $path ]]
   if [[ -e $path ]]; then cp -a "$path" "$tmp/"; fi
 done
@@ -74,7 +83,7 @@ replace() {
 }
 rollback() {
   trap - EXIT
-  for path in "$file" "$dhcp"; do
+  for path in "${paths[@]}"; do
     if [[ -f $tmp/${path##*/} ]]; then replace "$tmp/${path##*/}" "$path"; else rm -f "$path"; fi
   done
   netplan generate && netplan apply && [[ -n $ip0 ]] && check "$original" "$ip0" ||
@@ -84,7 +93,7 @@ rollback() {
 }
 if [[ $1 == --restore ]]; then
   trap rollback EXIT
-  for path in "$file" "$dhcp"; do
+  for path in "${paths[@]}"; do
     if [[ -f $state/files$path ]]; then replace "$state/files$path" "$path"; else rm -f "$path"; fi
   done
 else
@@ -108,10 +117,14 @@ YAML
     fi
   fi
   if [[ -e $dhcp ]]; then [[ -d $state && ! -e $state/files$dhcp ]]; fi
+  if [[ ${#paths[@]} == 3 && -e $legacy ]]; then
+    cmp -s "$legacy" "$state/files$legacy" || { echo "LAN: $legacy weicht von der gesicherten Kopie ab" >&2; exit 1; }
+  fi
   if [[ $ip0 != 192.168.0.65/24 ]]; then arping -D -c 3 -I "$dev" 192.168.0.65; fi
   trap rollback EXIT
   mv "$tmp/static" "$file"
   rm -f "$dhcp"
+  if [[ ${#paths[@]} == 3 ]]; then rm -f "$legacy"; fi
 fi
 netplan generate
 netplan try --timeout 120

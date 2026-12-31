@@ -12,6 +12,11 @@ import time
 
 LAN = '/etc/netplan/95-mag-lan.yaml'
 DHCP = '/etc/netplan/90-mag-any-port.yaml'
+# The installer's own file on the old host: the old board's port with the
+# productive address and the default route. Beside the new LAN file it is a
+# second rule for the same address, so lan.sh sets it aside with the switch;
+# the copy in files/ is what the way back restores.
+LEGACY = '/etc/netplan/50-cloud-init.yaml'
 
 
 def record(path):
@@ -66,6 +71,8 @@ def describe(base):
     planned = {name:record(base/'desired'/name[1:]) for name in files}
     if not planned[DHCP] or saved[DHCP]:
         raise ValueError('unexpected DHCP file')
+    if planned.get(LEGACY):
+        raise ValueError('unexpected replacement of the old LAN file')
     return dict(saved=saved,metadata=metadata,planned=planned)
 
 
@@ -122,19 +129,25 @@ def journal(root,base,mode,candidate=None):
     data = validate(base)
     planned = data['planned']
     receipt = base/'lan.json'
-    if receipt.exists():
+    switched = receipt.exists()
+    if switched:
         planned[LAN] = json.loads(read(receipt))
     # Validate the whole set before the first change. Never learn a digest
     # from a live file after installation.
     pending = []
     for name, old in data['saved'].items():
         now = record(root/name[1:])
-        if now != old and (not planned[name] or now != planned[name]):
+        # Absent is the one planned state of the old LAN file, and only once
+        # the switch is recorded. Any other content is drift as everywhere.
+        aside = name == LEGACY and switched and now is None
+        if now != old and not aside and (not planned[name] or now != planned[name]):
             raise ValueError(f'local drift: {name}')
         if mode == 'restored' and now != old:
             raise ValueError(f'restore incomplete: {name}')
         if mode == 'check-lan' and name == LAN and (not now or now != planned[name]):
             raise ValueError('LAN outside journal')
+        if mode == 'check-lan' and name == LEGACY and now:
+            raise ValueError('old LAN file still in force')
         if name != LAN and planned[name] and now != planned[name]:
             pending.append(name)
     if mode == 'lan':

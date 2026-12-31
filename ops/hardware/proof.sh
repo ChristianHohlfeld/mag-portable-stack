@@ -144,7 +144,7 @@ save_host() {
     echo "$u $enabled $active"
   done > "$dst/units"
   if [[ -z $R ]]; then bash "$REPO/ops/network/lan.sh" --snapshot > "$dst/lan-before"; fi
-  for f in /etc/netplan/95-mag-lan.yaml "$NETPLAN" /etc/mag-stack/printer.mac \
+  for f in /etc/netplan/95-mag-lan.yaml "$NETPLAN" /etc/netplan/50-cloud-init.yaml /etc/mag-stack/printer.mac \
       /etc/systemd/system/mag-bambu{,-dhcp}.service /etc/systemd/system/mag-{hw-wacht,absturz-bericht}.{timer,service} \
       /etc/systemd/system/mag-bambu{,-ap}.service.d/{90-local,90-portable}.conf /usr/local/lib/mag-network/bambu.py \
       /etc/mag-stack/bambu.json /etc/modules-load.d/hw-sensors.conf /usr/local/lib/mag-hw-wacht/mag-hw-wacht.py \

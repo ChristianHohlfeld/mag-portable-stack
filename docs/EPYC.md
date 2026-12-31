@@ -146,6 +146,12 @@ Gateway `sudo bash ops/network/lan.sh --console` ausführen. Nach jedem Boot
 `sudo bash ops/network/lan.sh --check` prüfen. Siehe [LAN und Bambu](REBUILD.md).
 Keine neue Tailscale-Identität anfordern, solange
 die übernommene funktioniert. Die folgenden Befehle setzen eine M10 voraus.
+Die alte `50-cloud-init.yaml` des Installers nennt den Anschluss des alten
+Boards mit derselben Adresse. Sie bleibt beim `hold` liegen. Trägt der neue
+Anschluss denselben Namen, gilt deshalb schon vor dem Wechsel die feste
+Adresse. `lan.sh --console` legt sie zusammen mit der DHCP-Regel beiseite,
+die Kopie liegt im Inventar. Der Rückweg legt sie unverändert zurück. Nie
+von Hand ändern oder löschen: eine Abweichung stoppt Wechsel und Rückweg.
 Der LAN-Wechsel protokolliert die Zieldatei vor dem Austausch. Bei Unterbrechung
 an der Konsole denselben Befehl wiederholen. Die Prüfung kontrolliert das
 zusammengeführte Netplan-Ergebnis für den aktiven Port, Adresse mit Präfix,

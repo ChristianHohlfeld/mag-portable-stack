@@ -229,6 +229,24 @@ class Network(unittest.TestCase):
                     self.assertEqual(bambu.device(root), name)
             with self.assertRaises(ValueError):
                 bambu.device(root)
+        # The layout of the real stick: the network device hangs on the USB
+        # device, the driver is bound to the interface below it.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            usb = root/'usb3/3-2.1'
+            (usb/'3-2.1:1.0/driver').mkdir(parents=True)
+            (usb/'3-2.1:1.0/driver/module').symlink_to(root/'aic8800_fdrv')
+            (usb/'driver').mkdir()
+            (usb/'idVendor').write_text('368b')
+            (usb/'idProduct').write_text('8d85')
+            (root/'net/wlx0').mkdir(parents=True)
+            (root/'net/wlx0/device').symlink_to(usb)
+            (root/'net/eno1/device/driver').mkdir(parents=True)
+            (root/'net/eno1/device/driver/module').symlink_to(root/'igb')
+            self.assertEqual(bambu.device(root/'net'), 'wlx0')
+            (usb/'idProduct').write_text('8d86')
+            with self.assertRaises(ValueError):
+                bambu.device(root/'net')
 
     def test_teacher_cannot_replace_or_publish_a_listener(self):
         cfg = {'TCP': {'8443': {'HTTPS': True}}, 'Web': {}}

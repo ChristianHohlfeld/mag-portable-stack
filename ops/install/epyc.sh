@@ -1,6 +1,7 @@
 # shellcheck shell=bash
 # Sourced by run.sh. A fresh EPYC installation never needs the old machine's
 # manifest or /var/lib/mag-hardware/before. Use the same tests as the move.
+INTERIM=${INTERIM:-0}
 fresh_memory() {
     [[ -s /etc/mag-stack/memory-passed && ! -L /etc/mag-stack/memory-passed &&
        $(stat -c '%u:%a' /etc/mag-stack/memory-passed) == 0:600 &&

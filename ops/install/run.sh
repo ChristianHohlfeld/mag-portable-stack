@@ -397,7 +397,7 @@ for a in "$@"; do [[ $a == --probe || $a == --epyc || $a == --interim ]] || args
 set -- "${args[@]}"
 case ${1:-} in
   --recheck)
-    [[ $# == 1 && ${EPYC:-0} == 1 && $INTERIM == 0 ]] || exit 2
+    [[ $# == 1 && ${EPYC:-0} == 1 && ${INTERIM:-0} == 0 ]] || exit 2
     phase=recheck
     recheck_hardware
     exit 0 ;;
@@ -412,7 +412,7 @@ esac
 version=$(git -C "$REPO" rev-parse HEAD 2>/dev/null || echo source)
 binding="$profile:${M10:-4}:$version:v2"
 # The finished installation is another one: every phase runs again with the cards.
-if (( INTERIM )); then binding+=:interim; fi
+if (( ${INTERIM:-0} )); then binding+=:interim; fi
 if [[ ! -f $DONE/binding || $(cat "$DONE/binding") != "$binding" ]]; then
   for p in "${PHASES[@]}"; do rm -f "$DONE/$p"; done
 fi

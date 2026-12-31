@@ -266,11 +266,13 @@ p_validate_interim() {
     (( SECONDS < deadline )) || stop 'Model is still unavailable. Check download and resume.'
     sleep 10
   done
+  local room="https://$MAG_TS_NAME:$MAG_TS_ROOM_PORT" dns="DNS and certificates for $MAG_DOMAIN, "
+  if [[ -s /etc/mag-nginx/tls/cert.pem && -L /etc/nginx/sites-enabled/mag-room.conf ]]; then room="https://$MAG_DOMAIN" dns=; fi
   cat <<EOF
 
-MAG runs without its cards. https://$MAG_TS_NAME:$MAG_TS_ROOM_PORT from a device of the tailnet.
+MAG runs without its cards. $room from a device of the tailnet.
 Still to come (docs/REBUILD.md, Zwischenstand): the cards with the memory
-test, DNS and certificates for $MAG_DOMAIN, the reviewed tailnet grants,
-the phone. Then: sudo ./install.sh --epyc
+test, ${dns}the reviewed tailnet grants, the phone.
+Then: sudo ./install.sh --epyc
 EOF
 }

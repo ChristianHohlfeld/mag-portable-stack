@@ -15,6 +15,9 @@ hand, a minor version for new features, a patch for fixes.
   same owner check as under its domain. `sudo ./install.sh --epyc` finishes
   the installation later. The models' tailnet port is the host's
   (`MAG_LLM_PORT`), so a serve another service already has on 8447 stays.
+- The first deploy with the domain no longer rolls back: the ingress check
+  asks again while nginx's old workers, which do not know the new vhost yet,
+  still answer after the reload.
 - MAG-BAMBU finds the real stick: the driver hangs its network device on the
   USB device, not on the interface, and the service refused to start on the
   MZ32-AR0. A hotspot NetworkManager ran on the stick is handed over. A Bambu

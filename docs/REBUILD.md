@@ -91,6 +91,9 @@ sudo ./install.sh --epyc --interim
   Besitzerprüfung wie unter der Domain (`ops/tailscale/room-by-name.sh`). Die
   Seiten der Bots brauchen die Wildcard und fehlen bis dahin. Spätere Deploys
   in diesem Zustand mit `sudo MAG_DEPLOY_NO_INGRESS=1 bash ops/deploy.sh`.
+  Sind die Einträge gesetzt, holen `sudo ./install.sh --epyc --interim --only tls`
+  und danach `--only deploy` die beiden Zertifikate, den vhost der Domain und
+  die Seiten der Bots nach; Karten braucht das nicht.
 - Hat ein anderer Dienst des Rechners schon Tailscale Serve auf 8447, die
   Modell-API mit `MAG_LLM_PORT` in `host.env` auf einen freien Port legen. Ein
   fremder Eintrag bleibt unverändert.

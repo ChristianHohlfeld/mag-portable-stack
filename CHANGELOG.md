@@ -21,6 +21,13 @@ hand, a minor version for new features, a patch for fixes.
   Gateway set up by hand from the pinned source is taken over, with the patch
   that lets it print a sliced 3MF without a slicer service, and a printer may
   stand in the house network.
+- A machine that never had the weights gets them: the supervisor no longer
+  downloads by itself, so the installation starts the download of what is
+  missing once. A fresh Gitea gets one standing administrator
+  (`mag-admin`, random password that is kept nowhere), because Gitea would not
+  take the last temporary one away again and no bot got its computer. The
+  crash report no longer fails on a machine whose journal begins with the
+  running boot.
 - The bots answer again. "ok", "Test", "Antworte mir doch mal" or "Warum
   antwortest du nicht?" sent them looking around in their computer for up to
   ten minutes without a word; talk is now answered at once. A new message ends

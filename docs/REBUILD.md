@@ -102,6 +102,13 @@ sudo ./install.sh --epyc --interim
 - Ein von Hand eingerichtetes Bambu Gateway aus demselben Quellstand wird
   übernommen und nicht neu gebaut oder gestartet. `ops/host/gateway/parse-3mf.patch`
   gehört zum Quellstand.
+- Vor `peripherals` sperrt der Filter TCP 4844 und UDP 2021 für alles außer
+  Loopback; das Gateway ist danach nur noch über seinen Serve-Port im Tailnet
+  erreichbar. Die Prüfung (Probe von einer fremden Schnittstelle, siehe
+  „Gateway“ unten) machen und erst dann
+  `/etc/mag-stack/gateway-firewall-reviewed` anlegen.
+- Die Gewichte des Modells lädt die Phase `deploy` einmal, wenn sie fehlen
+  (rund 27 GB). Der Raum meldet den Bot bis dahin als „downloading“.
 - Ohne Zugang zu den beiden privaten S23-Repos: Git-Bundles als
   `s23-agent-control.bundle` und `mag-s23-remote.bundle` in ein Verzeichnis
   legen und `MAG_SOURCE_BUNDLES=/pfad` beim Aufruf mitgeben. Die Commits

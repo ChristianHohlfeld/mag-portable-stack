@@ -339,6 +339,24 @@ p_deploy() {
   if (( INTERIM )) && [[ ! -s /etc/mag-nginx/tls/cert.pem ]]; then no_ingress=1; fi
   MAG_DEPLOY_NO_INGRESS=$no_ingress MAG_BUILD_JOBS=$JOBS MAG_BUILD_CPUS=$CPUS bash "$REPO/ops/deploy.sh"
   if (( INTERIM && no_ingress )); then systemctl enable --now mag-stack-check.timer mag-bot-saves.timer; fi
+  fetch_models
+}
+
+# models.json keeps the supervisor from downloading by itself
+# (auto_download: false), so a machine without the weights would wait for
+# them for ever. The installation fetches what is missing, once, with the
+# supervisor's own unit; the supervisor checks the SHA-256 and starts.
+fetch_models() {
+  local conf=/usr/local/lib/mag-models/models.json status=/run/mag-models/status.json bot kind path
+  if (( PROBE )) || [[ -e /etc/mag-stack/no-model-download ]]; then return; fi
+  for _ in {1..30}; do [[ -s $status ]] && break; sleep 2; done
+  while read -r bot kind path; do
+    # A file that is there may be half of one: the supervisor says so.
+    if [[ -e $path ]] && ! jq -e --arg b "$bot" '.bots[$b].state | IN("missing", "downloading")' "$status" >/dev/null 2>&1; then continue; fi
+    systemctl start --no-block "mag-model-fetch@$bot-$kind.service"
+  done < <(jq -r '.bots | to_entries[] | .key as $b | .value | to_entries[]
+    | select(.value | type == "object" and ((.url // "") | startswith("https://")) and has("path"))
+    | "\($b) \(.key) \(.value.path)"' "$conf")
 }
 
 # The room creates and binds a dedicated Golden Image guest for each bot.

@@ -54,7 +54,7 @@ grep -qx 'IPAddressDeny=any' ops/promptgraph/mag-promptgraph-mcp.service
 grep -qx 'AllowedCPUs=28-55' ops/promptgraph/mag-promptgraph-mcp.service
 grep -Fq -- 'cli.js mcp --http 18791' ops/promptgraph/mag-promptgraph-mcp.service
 grep -Eq '^# commit [0-9a-f]{40}$' ops/promptgraph/promptgraph.lock
-[[ $(grep -cE '^[0-9a-f]{64}  [a-z/]+\.js$' ops/promptgraph/promptgraph.lock) == 9 ]]
+[[ $(grep -cE '^[0-9a-f]{64}  [a-z/]+\.js$' ops/promptgraph/promptgraph.lock) == 11 ]]
 grep -Fq 'proxy_pass http://127.0.0.1:18791;' ops/gitea-ci/public.nginx.in
 # A restart of the Idol worker must leave a running stage alone.
 grep -qx 'KillMode=process' ops/idol/mag-idol.service

@@ -6,6 +6,8 @@ import hashlib, http.server, json, os, pathlib, socket, subprocess, sys, tempfil
 
 ROOT = pathlib.Path(__file__).resolve().parents[3]
 BIN = pathlib.Path(os.environ.get("MAG_MODELD_BIN", ROOT / "build/mag-modeld"))
+# The reference host's sets, whatever plan the machine running the test has.
+os.environ["MAG_HARDWARE_ENV"] = "/nonexistent/hardware.env"
 
 
 def free_port():

@@ -8,6 +8,10 @@ hand, a minor version for new features, a patch for fixes.
 
 ## Unreleased
 
+- Promptgraph for Grok follows the site: the lock stands at promptgraph.de
+  `31819a5f` (2026-12-18) and has eleven files, `abo.js` and `src/protocol.js`
+  are new there. A host installed after that day had no `mag-promptgraph-mcp`
+  at all, because nothing the site served matched the old lock.
 - A node renamed in the Tailscale admin console takes everything along:
   `apply-gitea-funnel.sh` moves the serves that still stand under the former
   MagicDNS name (also another service's, like a gateway on 8447) to the node's
